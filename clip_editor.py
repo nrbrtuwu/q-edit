@@ -707,6 +707,67 @@ def astreams(m):
     return m.get("astreams", 1 if m.get("audio") else 0)
 
 
+def strip_file(path, what):
+    """Where the filmstrip / waveform of a file is kept between sessions; another name as soon as
+    the file changes."""
+    st = os.stat(path)
+    key = hashlib.md5(f"{path}|{st.st_size}|{st.st_mtime_ns}|{what}".encode("utf-8")).hexdigest()
+    return CACHE_DIR / "strips" / key
+
+
+def saved_thumbs(path, m):
+    """extract_thumbs(), from the cache when this file was on a timeline before. The pictures are
+    kept side by side in one JPEG."""
+    if m["image"]:
+        return extract_thumbs(path, m)
+    try:
+        base = strip_file(path, "thumbs2")
+        f = next(iter(base.parent.glob(base.name + "_*.jpg")), None)
+        if f:
+            with Image.open(f) as im:
+                n, sheet = int(f.stem.split("_")[1]), im.convert("RGB")
+            os.utime(f)
+            w = sheet.width // n
+            return max(0.25, m["dur"] / 240), [sheet.crop((i * w, 0, i * w + w, sheet.height))
+                                               for i in range(n)]
+    except (OSError, ValueError, ZeroDivisionError):
+        base = None
+    step, imgs = extract_thumbs(path, m)
+    if base and imgs and imgs[0].width * len(imgs) < 65000:   # as wide as a JPEG can be
+        try:
+            w, h = imgs[0].size
+            sheet = Image.new("RGB", (w * len(imgs), h))
+            for i, im in enumerate(imgs):
+                sheet.paste(im, (i * w, 0))
+            base.parent.mkdir(parents=True, exist_ok=True)
+            sheet.save(f"{base}.tmp", "JPEG", quality=85, subsampling=0)
+            os.replace(f"{base}.tmp", f"{base}_{len(imgs)}.jpg")
+        except (OSError, ValueError):
+            pass
+    return step, imgs
+
+
+def saved_peaks(path, stream=0):
+    """extract_peaks(), from the cache when it is there."""
+    try:
+        f = strip_file(path, f"peaks{stream}").with_suffix(".peaks")
+        if f.exists():
+            os.utime(f)
+            return f.read_bytes()
+    except OSError:
+        f = None
+    peaks = extract_peaks(path, stream)
+    if f and peaks:
+        try:
+            f.parent.mkdir(parents=True, exist_ok=True)
+            tmp = f.with_suffix(f".{os.getpid()}.tmp")
+            tmp.write_bytes(peaks)
+            os.replace(tmp, f)
+        except OSError:
+            pass
+    return peaks
+
+
 # a folder of files would otherwise start one FFmpeg for each at the same moment
 MEDIA_JOBS = threading.Semaphore(3)
 
@@ -1848,10 +1909,11 @@ def flash_window(win):
 
 def clean_cache():
     """Removes the files old renders left behind."""
-    for pattern in ("cap_*.ass", "captions_*.wav", "graph_*.txt", "export_*"):
+    for pattern, days in (("cap_*.ass", 1), ("captions_*.wav", 1), ("graph_*.txt", 1), ("export_*", 1),
+                          ("strips/*", 60)):
         for f in CACHE_DIR.glob(pattern):
             try:
-                if time.time() - f.stat().st_mtime > 86400:
+                if time.time() - f.stat().st_mtime > days * 86400:
                     f.unlink()
             except OSError:
                 pass
@@ -6008,7 +6070,7 @@ class App:
             self.src_pending.discard(key)
             if img is not None:
                 self.src_cache[key] = img
-                while len(self.src_cache) > 40:   # oldest first
+                while len(self.src_cache) > 12:   # oldest first; each one is a few MB
                     self.src_cache.pop(next(iter(self.src_cache)))
                 if self.live_wanted:
                     self.live_preview()
@@ -6351,9 +6413,9 @@ class App:
         def work():
             with MEDIA_JOBS:
                 if m["video"]:
-                    self.q.put(("thumbs", path, extract_thumbs(path, m)))
+                    self.q.put(("thumbs", path, saved_thumbs(path, m)))
                 for k in range(astreams(m)):   # waveforms are keyed (path, audio stream)
-                    self.q.put(("peaks", (path, k), extract_peaks(path, k)))
+                    self.q.put(("peaks", (path, k), saved_peaks(path, k)))
         threading.Thread(target=work, daemon=True).start()
 
     def add_media(self, paths=None, drop=None):
@@ -7706,6 +7768,7 @@ class App:
         self.project_no += 1
         if self.cap_proc is not None:
             self.cancel_captions()
+        self.src_cache.clear()
         self.clips, self.sel = [], set()
         self.vtracks, self.atracks = [{"hidden": False}], [{"muted": False}]
         self.vw = self.vh = 0
@@ -7952,8 +8015,15 @@ class App:
             (tmp / ("template" + PROJECT_EXT)).write_text(json.dumps(data, indent=1),
                                                          encoding="utf-8")
             self.template_preview(kept, tmp / "preview.png")
-            shutil.rmtree(dest, ignore_errors=True)
-            tmp.rename(dest)
+            for attempt in range(10):   # a virus scanner may still be looking at the new files
+                shutil.rmtree(dest, ignore_errors=True)
+                try:
+                    tmp.rename(dest)
+                    break
+                except PermissionError:
+                    if attempt == 9:
+                        raise
+                    time.sleep(0.1)
         except OSError as e:
             shutil.rmtree(tmp, ignore_errors=True)
             messagebox.showerror("Save as template", f"Could not save the template:\n{e}")
