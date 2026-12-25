@@ -136,7 +136,7 @@ fn add(app: &mut App, new: NewClip) {
 }
 
 fn still(app: &App) -> Time {
-    Time::from_secs(app.settings.editing.still)
+    Time::from_secs(app.settings.editing.title)
 }
 
 /// The selected text clips.

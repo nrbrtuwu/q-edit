@@ -474,8 +474,25 @@ fn wait(app: &mut App, ui: &Ui) {
     }
 }
 
+/// The first audio track where these files find nothing in their way, or one more; None if they aren't only sound.
+fn room_for_sound(p: &Project, ids: &[MediaId], at: Time, rules: &Rules) -> Option<TrackRef> {
+    if ids.iter().any(|id| p.media(*id).is_none_or(|m| m.kind != MediaKind::Audio)) {
+        return None;
+    }
+    let new = half(p, ids, TrackKind::Audio, rules.still);
+    let tracks = &p.seq().audio;
+    let free = |n: usize| {
+        new.iter().all(|(r, c)| {
+            let clash = |o: &Clip| o.start < c.end() + at && o.end() > c.start + at;
+            tracks.get(r.index + n).is_none_or(|t| !t.lock && !t.clips.iter().any(clash))
+        })
+    };
+    (0..=tracks.len()).find(|n| free(*n)).map(TrackRef::audio)
+}
+
 /// Puts media on the timeline as people want it (length of pictures, size in the frame) and selects it. `track` says
-/// where: picture on Vn, sound on An. `at` is ignored for Append.
+/// where: picture on Vn, sound on An. `at` is ignored for Append. Without a track, sound that would cover other sound
+/// goes to the first track that is free there, or to a new one.
 pub fn add_media(
     app: &mut App,
     ids: &[MediaId],
@@ -485,7 +502,10 @@ pub fn add_media(
     mode: Place,
 ) -> Vec<ClipId> {
     let rules = Rules::of(app);
-    let new = app.ed.edit("Add clips", |p| media(p, ids, part, (at, track, mode), &rules));
+    let new = app.ed.edit("Add clips", |p| {
+        let track = track.or_else(|| (mode == Place::Overwrite).then(|| room_for_sound(p, ids, at, &rules))?);
+        media(p, ids, part, (at, track, mode), &rules)
+    });
     if new.is_empty() && !ids.is_empty() {
         app.toasts.warn("Nothing was added: the track is locked.");
     }

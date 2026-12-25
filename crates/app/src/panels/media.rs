@@ -292,7 +292,7 @@ const MENU: &[&str] = &[
     "delete",
 ];
 const EMPTY_MENU: &[&str] =
-    &["import", "-", "media-bin", "media-title", "media-solid", "media-adjustment", "media-sequence"];
+    &["import", "-", "media-bin", "title-add", "blur-box", "media-solid", "media-adjustment", "media-sequence"];
 const LABELS: [(Label, &str); 10] = [
     (Label::None, "None"),
     (Label::Red, "Red"),
@@ -1054,16 +1054,24 @@ pub const CMDS: &[Cmd] = &[
         ..Cmd::NEW
     },
     Cmd {
-        id: "media-title",
-        name: "Title",
+        id: "blur-box",
+        name: "Blur box",
+        help: "Hides a face or a name: drag it over what nobody should see.",
         menu: "Add",
-        at: 800,
-        icon: Some(Icon::Text),
+        at: 110,
+        icon: Some(Icon::BlurBox),
+        keys: &["Shift+B"],
         on: open,
         run: |app| {
-            let seconds = app.settings.editing.title;
-            let text = qedit_core::Text { text: "Title".into(), ..Default::default() };
-            new_clip(app, "Add title", Source::Text(Box::new(text)), seconds);
+            // for as long as the picture under it
+            let (at, p) = (app.playhead, app.ed.project());
+            let under = p.seq().video.iter().filter_map(|t| t.at(at));
+            let end = under.filter(|c| !matches!(c.source, Source::Text(_))).map(|c| c.end()).max();
+            let seconds = end.map_or(app.settings.editing.still, |e| (e - at).secs().max(0.5));
+            let style = qedit_core::HideStyle::Blur;
+            let hide = Source::Hide { style, ellipse: false, color: qedit_core::Color::BLACK };
+            new_clip(app, "Add blur box", hide, seconds);
+            app.dock.show_panel(Panel::Inspector);
         },
         ..Cmd::NEW
     },

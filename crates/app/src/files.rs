@@ -74,6 +74,10 @@ impl App {
         self.ui.timeline.forget();
         self.ui.history = Default::default();
     }
+    /// Whether there is a project; else the start screen is shown.
+    pub fn has_project(&self) -> bool {
+        self.start.is_none()
+    }
     /// Whether [`App::leave`] would ask something.
     pub fn asks_before_leaving(&self) -> bool {
         self.start.is_none() && self.ed.dirty() && self.settings.general.ask_before_closing
