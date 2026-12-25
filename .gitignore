@@ -25,3 +25,4 @@ packaging/dist_arm64/
 /target/
 *.png.new
 *.diff.png
+packaging/stage/
