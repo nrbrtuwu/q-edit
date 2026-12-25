@@ -232,13 +232,13 @@ const README: &[Shot] = &[
     ("readme-main", FULL, 2.0, |_| {}),
     ("readme-captions", FULL, 2.0, |s| {
         at(s, "Captions");
-        pick(s, TrackKind::Video, 2, 2);
-        seek(s, 7.4);
+        pick(s, TrackKind::Video, 2, 1);
+        seek(s, 5.0);
     }),
     ("readme-colour", FULL, 2.0, |s| {
         at(s, "Colour");
         pick(s, TrackKind::Video, 0, 1);
-        seek(s, 11.0);
+        seek(s, 10.8);
         let id = s.app().ed.project().seq().video[0].clips[1].id;
         s.app().ed.edit("Grade", |p| {
             let c = p.seq_mut().clip_mut(id).expect("the sea");

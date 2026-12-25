@@ -93,7 +93,7 @@ fn one(app: &mut App, ui: &mut Ui, m: &Map, p: &Shown, row: &Row) {
 
     // the code: lit on the track where things are added and pasted
     let (badge, mut name) = w::cut_left(first, 26.0);
-    let badge = Rect::from_center_size(badge.center(), vec2(26.0, 17.0));
+    let badge = Rect::from_center_size(badge.center(), vec2(26.0, (all.height() - 3.0).clamp(10.0, 17.0)));
     let (ground, ink) = if target { (t.accent_fill, t.on_accent) } else { (t.control, t.dim) };
     paint.rect_filled(badge, 3.0, ground);
     w::text_in(&paint, badge, code.as_str(), theme::bold(11.0), ink, Align::Center);

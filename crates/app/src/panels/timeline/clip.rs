@@ -211,11 +211,11 @@ pub(super) fn draw(cx: &Cx, paint: &Painter, textures: &mut Textures, row: &Row,
         Source::Text(x) => words(cx, paint, r, seen, x, ink),
         _ => {
             // too low for two parts: the content gets it all, with a plate under the name
-            let low = p.body.height() < 10.0 && r.height() >= 20.0;
+            let low = p.body.height() < 10.0;
             if audio {
                 sound(cx, paint, c, r, p, fill, (on, hover));
             } else {
-                picture(cx, paint, textures, c, if low { r } else { p.body }, fill, on);
+                picture(cx, paint, textures, c, if low && r.height() >= 20.0 { r } else { p.body }, fill, on);
             }
             let plate = low.then(|| paint.add(egui::Shape::Noop));
             // on low clips the name starts after the transition, which has the whole height there
@@ -272,7 +272,10 @@ fn words(cx: &Cx, paint: &Painter, r: Rect, seen: Rect, x: &Text, ink: Color32) 
     let text = x.text.split_whitespace().collect::<Vec<_>>().join(" ");
     let text = if text.is_empty() { "Empty text".to_owned() } else { text };
     let mut job = LayoutJob::simple(text, theme::small(), ink, area.width());
-    job.wrap.max_rows = ((area.height() + 2.0) / 14.0).floor().max(1.0) as usize;
+    // words that are wider than the clip would be broken: then rather one line of it
+    let fits = |w: &str| w::text_width(paint, w, theme::small()) <= area.width();
+    let whole = x.text.split_whitespace().all(fits);
+    job.wrap.max_rows = if whole { ((area.height() + 2.0) / 14.0).floor().max(1.0) as usize } else { 1 };
     // a single line is filled to its end, several break between words
     job.wrap.break_anywhere = job.wrap.max_rows == 1;
     let g = paint.layout_job(job);
