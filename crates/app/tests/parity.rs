@@ -181,3 +181,23 @@ fn a_blur_box_hides_what_is_under_it() {
     assert!(differ(&part(&sharp, 270, 170), &part(&blurred, 270, 170)) > 3.0, "it is still to be seen");
     assert!(differ(&part(&sharp, 0, 0), &part(&blurred, 0, 0)) < 0.5, "only the box");
 }
+
+#[test]
+fn files_dropped_on_the_start_screen_are_a_project() {
+    let demo = testing::demo();
+    if !demo.join("forest_fog.mp4").exists() {
+        return;
+    }
+    let mut s = Stage::with_gpu(vec2(1500.0, 900.0), 1.0, |_| {});
+    assert!(!s.app().has_project() && s.has("Start from your files…"));
+    s.app().open_files(["forest_fog.mp4", "dunes.png", "music.wav"].map(|f| demo.join(f)).to_vec());
+    wait(&mut s, "the import", |app| app.ed.project().media.len() == 3 && app.jobs.list().is_empty());
+    let seq = s.app().ed.project().seq().clone();
+    assert_eq!((seq.width, seq.height, seq.fps), (1080, 1920, Fps::new(30, 1)));
+    assert_eq!((seq.video[0].clips.len(), seq.audio[1].clips.len()), (2, 1));
+    assert_eq!(seq.audio[1].clips[0].start, Time::ZERO);
+    // media that comes later only goes into the pool
+    s.app().open_files(vec![demo.join("logo.png")]);
+    wait(&mut s, "the import", |app| app.ed.project().media.len() == 4);
+    assert_eq!(s.app().ed.project().seq().clips().count(), 4);
+}

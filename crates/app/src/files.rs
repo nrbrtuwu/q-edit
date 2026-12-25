@@ -249,11 +249,18 @@ impl App {
             return self.open_project(&p.clone());
         }
         if !files.is_empty() {
-            if let Some(s) = self.start.take() {
-                self.set_project(s.form.project(), None);
+            if self.start.is_some() {
+                return self.begin_with(files);
             }
             self.incoming.extend(files);
         }
+    }
+    /// A new project made of these files: the first video says how large the picture is, and they are on the timeline.
+    pub fn begin_with(&mut self, files: Vec<PathBuf>) {
+        let form = crate::dialogs::FrameForm::new(&self.memory, self.settings.editing.first_sets_fps);
+        self.set_project(form.project(), None);
+        self.ui.media.begin = true;
+        self.incoming = files;
     }
     fn remember_project(&mut self, f: &Path) {
         let recent = &mut self.memory.recent;
@@ -426,6 +433,20 @@ pub const CMDS: &[Cmd] = &[
         run: |app| {
             let d = NewProject::new(&app.memory, app.settings.editing.first_sets_fps);
             app.open(d);
+        },
+        ..Cmd::NEW
+    },
+    Cmd {
+        id: "new-from-files",
+        name: "New project from files…",
+        help: "The first video sets the size of the picture, and everything is put on the timeline.",
+        menu: "File",
+        at: 101,
+        icon: Some(Icon::Film),
+        run: |app| {
+            crate::panels::media::import::ask_files(app, "Start with these files", |app, files| {
+                app.leave(move |app| app.begin_with(files));
+            });
         },
         ..Cmd::NEW
     },

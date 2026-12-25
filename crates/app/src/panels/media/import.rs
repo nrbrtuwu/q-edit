@@ -1,7 +1,10 @@
 //! Bringing files into the project: probed in the background, folders become bins.
 use crate::files::probe;
+use crate::drag::Part;
+use crate::panels::timeline;
 use crate::{App, files};
-use qedit_core::{Bin, BinId, Label, Media, MediaId, MediaInfo, MediaKind, Project};
+use qedit_core::edit::{self, Place};
+use qedit_core::{Bin, BinId, Label, Media, MediaId, MediaInfo, MediaKind, Project, Time};
 use std::path::{Path, PathBuf};
 
 /// A file to read, and the folders it came in, outermost first.
@@ -117,8 +120,19 @@ pub fn import(app: &mut App, paths: Vec<PathBuf>, into: Option<BinId>) {
             let new = found
                 .iter()
                 .any(|f| f.2.is_some() && !app.ed.project().media.iter().any(|m| m.path == f.0));
+            let begin = std::mem::take(&mut app.ui.media.begin);
             if new {
-                let ids = app.ed.edit("Import media", |p| add(p, found, into));
+                let video = found.iter().filter_map(|f| f.2.as_ref()).find(|m| m.0 == MediaKind::Video);
+                let size = video.map(|m| (m.1.width / 2 * 2, m.1.height / 2 * 2)).filter(|_| begin);
+                let ids = app.ed.edit("Import media", |p| {
+                    if let Some((w, h)) = size {
+                        edit::set_frame(p, w, h);
+                    }
+                    add(p, found, into)
+                });
+                if begin {
+                    on_timeline(app, &ids);
+                }
                 app.sel.media.set(ids.clone());
                 super::proxies_for_large(app, &ids);
             }
@@ -126,8 +140,31 @@ pub fn import(app: &mut App, paths: Vec<PathBuf>, into: Option<BinId>) {
     );
 }
 
+/// Pictures one after another, sound beside them from the start.
+fn on_timeline(app: &mut App, ids: &[MediaId]) {
+    let kind = |id: &MediaId| app.ed.project().media(*id).map(|m| m.kind);
+    let (sound, seen): (Vec<_>, Vec<_>) = ids.iter().copied().partition(|id| kind(id) == Some(MediaKind::Audio));
+    if !seen.is_empty() {
+        timeline::add_media(app, &seen, Part::Both, Time::ZERO, None, Place::Append);
+    }
+    for id in sound {
+        let track = timeline::drops::room(app, &[id], Time::ZERO);
+        timeline::add_media(app, &[id], Part::Both, Time::ZERO, Some(track), Place::Overwrite);
+    }
+    app.seek(Time::ZERO);
+    app.run("zoom-fit");
+}
+
 /// Asks for files to import.
 pub fn ask(app: &mut App) {
+    ask_files(app, "Import media", |app, files| {
+        let into = app.ui.media.bin;
+        import(app, files, into);
+    });
+}
+
+/// Asks for videos, pictures and sound.
+pub fn ask_files(app: &mut App, title: &str, then: impl FnOnce(&mut App, Vec<PathBuf>) + Send + 'static) {
     let all: Vec<&str> = [qedit_media::VIDEO_EXT, qedit_media::IMAGE_EXT, qedit_media::AUDIO_EXT].concat();
     let kinds: &[(&str, &[&str])] = &[
         ("Video, pictures and sound", &all),
@@ -136,10 +173,7 @@ pub fn ask(app: &mut App) {
         ("Sound", qedit_media::AUDIO_EXT),
         ("Every file", &["*"]),
     ];
-    app.ask_open("import", "Import media", kinds, |app, files| {
-        let into = app.ui.media.bin;
-        import(app, files, into);
-    });
+    app.ask_open("import", title, kinds, then);
 }
 
 /// Every frame: what was dropped or given at the start and nobody else took.

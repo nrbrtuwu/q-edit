@@ -68,6 +68,9 @@ pub struct State {
     /// The open bin; None = the top.
     #[serde(skip)]
     pub bin: Option<BinId>,
+    /// The next files to come in start a project: they go onto the timeline, too.
+    #[serde(skip)]
+    pub begin: bool,
     /// Files being read.
     #[serde(skip)]
     pub pending: Vec<PathBuf>,
@@ -83,6 +86,7 @@ pub struct State {
 impl Default for State {
     fn default() -> State {
         State {
+            begin: false,
             list: false,
             size: 128.0,
             filter: Filter::All,

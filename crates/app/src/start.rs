@@ -121,6 +121,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 ui.add_space(6.0);
                 let wide = ui.available_width();
                 create = Btn::new("Create project").primary().width(wide).show(ui).clicked();
+                commands::cmd_text_button(ui, app, "new-from-files", "Start from your files…");
             });
         ui.add_space(12.0);
         ui.horizontal(|ui| {
