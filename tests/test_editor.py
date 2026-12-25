@@ -1353,6 +1353,96 @@ class Inspector(Case):
         self.pump(0.7)
         self.assertEqual(len(self.app.undo_stack), n + 1)
 
+    @staticmethod
+    def swipe(widget, up=0, left=0, state=0, x=400, y=60):
+        """An event like Tk 9 sends for a touchpad."""
+        e = tk.Event()
+        e.widget, e.state, e.x, e.y = widget, state, x, y
+        packed = (left << 16) + (up & 0xFFFF)
+        e.delta = packed if packed < 1 << 31 else packed - (1 << 32)
+        return e
+
+    def test_touchpad_movements_are_unpacked_and_collected(self):
+        got = []
+        f = ce.touchpad(lambda e: got.append(("up", e.delta)), 12, lambda e: got.append(("left", e.delta)))
+        for up, left in ((5, 0), (5, 0), (5, 0), (-3, 0), (-30, 0), (0, -25), (0, 13), (-14, 24), (0, 0)):
+            f(self.swipe(None, up, left))
+        self.assertEqual(got, [("up", 12), ("up", -24), ("left", -24), ("left", 12), ("up", -12), ("left", 24)])
+        for total in (1200, -1200):   # tiny steps add up to exactly the same way in both directions
+            got.clear()
+            f = ce.touchpad(lambda e: got.append(e.delta))
+            for _ in range(400):
+                f(self.swipe(None, total // 400))
+            self.assertEqual(got, [total // 10] * 10)
+        got.clear()
+        f(self.swipe(None, 100))
+        f(self.swipe(None, 100, 700))   # nobody asked for sideways
+        self.assertEqual(got, [120])
+
+    def test_touchpad_on_the_timeline(self):
+        a = self.app
+        self.add("wide30.mp4", "wide30.mp4")
+        a.pps, a.view_t = 200.0, 2.0
+        f = ce.touchpad(a.on_tl_wheel, 6, a.on_tl_sideways)
+        for _ in range(24):
+            f(self.swipe(a.tl, left=-5))
+        self.assertAlmostEqual(a.view_t, 2.0 + 60 / 200, places=6)     # as far as one notch
+        for _ in range(24):
+            f(self.swipe(a.tl, up=5))
+        self.assertAlmostEqual(a.view_t, 2.0, places=6)
+        at = a.x2t(400)
+        for _ in range(24):
+            f(self.swipe(a.tl, up=5, state=4))    # two fingers apart: Windows sends Ctrl + wheel
+        self.assertAlmostEqual(a.pps, 250.0, places=6)
+        self.assertAlmostEqual(a.x2t(400), at, places=6)
+
+    def test_touchpad_in_the_inspector(self):
+        a = self.app
+        self.pick(*self.add("wide30.mp4"))
+        a.refresh_inspector(force=True)
+        field = a.fields[("v", "zoom")]
+        old = field.value
+        f = ce.touchpad(field.wheel, 30)
+        for _ in range(24):
+            f(self.swipe(field.box, up=5))
+        self.assertAlmostEqual(field.value, old + 4 * field.step, places=6)
+        self.pump(0.1)
+        cv = tk.Canvas(self.root, width=100, height=200, scrollregion=(0, 0, 0, 1000))
+        cv.place(x=0, y=0)
+        self.pump(0.1)
+        f = ce.touchpad(lambda e: ce.scroll_list(cv, e), 12)
+        for _ in range(48):
+            f(self.swipe(cv, up=-5))
+        two = cv.yview()[0]
+        cv.yview_moveto(0)
+        e = tk.Event()
+        e.delta = -240
+        ce.scroll_list(cv, e)
+        self.assertGreater(two, 0.0)
+        self.assertAlmostEqual(two, cv.yview()[0], delta=0.01)   # the same way as two notches
+        cv.destroy()
+
+    def test_every_wheel_also_listens_to_touchpads(self):
+        source = (ce.APP_DIR / "clip_editor.py").read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r'\w*bind\w*\("<MouseWheel>"', source), ['bind("<MouseWheel>"'])
+        bound = []
+
+        class Widget:
+            def bind(self, event, fn):
+                bound.append(event)
+
+            def bind_all(self, event, fn, add):
+                bound.append((event, add))
+        old = tk.TkVersion
+        try:
+            for tk.TkVersion in (8.6, 9.0):
+                ce.on_wheel(Widget(), print)
+                ce.on_wheel(Widget(), print, everywhere=True)
+        finally:
+            tk.TkVersion = old
+        self.assertEqual(bound, ["<MouseWheel>", ("<MouseWheel>", "+"), "<MouseWheel>", "<TouchpadScroll>",
+                                 ("<MouseWheel>", "+"), ("<TouchpadScroll>", "+")])
+
     def test_caption_box_follows_the_selection(self):
         one, two = self.caption("one"), self.caption("two")
         self.app.cap_text.focus_force()
