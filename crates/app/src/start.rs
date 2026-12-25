@@ -54,14 +54,13 @@ impl State {
                 when: 0,
             })
             .filter(|o| o.file.exists());
-        let recovered = entries(paths::recovery_dir())
-            .filter(|f| f.extension().is_some_and(|e| e == files::PROJECT))
-            .map(|f| Offer {
-                name: name_of(&f),
-                picture: f.with_extension("jpg"),
-                when: changed(&f),
-                file: f,
-            });
+        // only what no running q-edit still works on
+        let recovered = qedit_core::autosave::leftovers().into_iter().map(|l| Offer {
+            name: name_of(l.project.as_deref().unwrap_or(Path::new("Unsaved project"))),
+            picture: l.file.with_extension("jpg"),
+            when: changed(&l.file),
+            file: l.file,
+        });
         let mut s = State {
             form: FrameForm::new(memory),
             templates: templates.collect(),

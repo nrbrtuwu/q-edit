@@ -70,6 +70,7 @@ impl App {
         self.sel = Default::default();
         self.playhead = Time::ZERO;
         self.ui.timeline.forget();
+        self.ui.history = Default::default();
     }
     /// Whether [`App::leave`] would ask something.
     pub fn asks_before_leaving(&self) -> bool {
@@ -108,7 +109,10 @@ impl App {
             }
             return;
         }
-        let name = format!("{}.{PROJECT}", self.name());
+        let name = match self.file {
+            Some(_) => format!("{}.{PROJECT}", self.name()),
+            None => format!("{}.{PROJECT}", crate::keeping::new_name(&self.settings.files.project_name)),
+        };
         self.ask_save("project", "Save project", &[("q-edit project", &[PROJECT])], &name, |app, f| {
             if app.save_to(&f) {
                 then(app);
@@ -122,6 +126,7 @@ impl App {
                 self.ed.mark_saved();
                 self.file = Some(f.to_owned());
                 self.remember_project(f);
+                self.keep_backup(f);
                 pictures::forget(&self.ctx, &poster(f));
                 true
             }
@@ -143,8 +148,12 @@ impl App {
                 move |_| read(&path),
                 move |app, p| match p {
                     Ok(p) => {
-                        app.set_project(p, Some(f.clone()));
-                        app.remember_project(&f);
+                        // recovered work has no file yet: saving must not write into the recovery folder
+                        let recovered = f.starts_with(paths::recovery_dir());
+                        app.set_project(p, (!recovered).then(|| f.clone()));
+                        if !recovered {
+                            app.remember_project(&f);
+                        }
                     }
                     Err(e) => {
                         log::error!("opening: {e:#}");
@@ -195,6 +204,7 @@ impl App {
             d = d.add_filter(*name, ends);
         }
         let usual = match purpose {
+            "import" => self.settings.files.import_folder.clone(),
             "project" => self.settings.files.project_folder.clone(),
             "export" => self.settings.files.export_folder.clone(),
             _ => None,
@@ -393,10 +403,7 @@ pub const CMDS: &[Cmd] = &[
         keys: &["Ctrl+Q"],
         typing: true,
         run: |app| {
-            app.leave(|app| {
-                app.quitting = true;
-                app.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            });
+            app.leave(crate::keeping::quit);
         },
         ..Cmd::NEW
     },
