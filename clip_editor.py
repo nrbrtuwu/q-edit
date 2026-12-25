@@ -32,6 +32,7 @@ import tkinter as tk
 import traceback
 import urllib.request
 import wave
+import webbrowser
 import tkinter.font as tkfont
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -59,6 +60,7 @@ BGWIN = NOWIN | (subprocess.BELOW_NORMAL_PRIORITY_CLASS if os.name == "nt" else 
 RESOLUTIONS = ["1920x1080   16:9 Full HD", "1080x1920   9:16 vertical (TikTok, Reels, Shorts)",
                "3840x2160   16:9 4K", "2560x1440   16:9 1440p", "1280x720   16:9 HD",
                "1080x1080   1:1 square", "1080x1350   4:5 portrait", "1440x1080   4:3"]
+WEBSITE = "https://github.com/nrbrtuwu/q-edit"
 RATIOS = {"Free": None, "16:9": 16 / 9, "9:16": 9 / 16, "1:1": 1.0, "4:5": 4 / 5, "4:3": 4 / 3}
 HANDLE = 6
 MIN_CROP = 32
@@ -1971,7 +1973,7 @@ def flash_window(win):
 def clean_cache():
     """Removes the files old renders left behind."""
     for pattern, days in (("cap_*.ass", 1), ("captions_*.wav", 1), ("graph_*.txt", 1), ("export_*", 1),
-                          ("strips/*", 60)):
+                          ("strips/*", 60), ("projects/*", 400)):
         for f in CACHE_DIR.glob(pattern):
             try:
                 if time.time() - f.stat().st_mtime > days * 86400:
@@ -2116,10 +2118,32 @@ class TemplateSaveDialog(tk.Toplevel):
             self.destroy()
 
 
+def project_picture(path):
+    """Where the small picture of a project for the Projects window is kept."""
+    key = hashlib.md5(os.path.normcase(str(path)).encode("utf-8")).hexdigest()
+    return CACHE_DIR / "projects" / f"{key}.jpg"
+
+
+def ago(t):
+    """'3 hours ago' for a time in the past."""
+    m = max(0, time.time() - t) / 60
+    for size, name in ((1440, "day"), (60, "hour"), (1, "minute")):
+        n = int(m // size)
+        if n > 30 and name == "day":
+            return time.strftime("%d %B %Y", time.localtime(t))
+        if n:
+            return f"{n} {name}{'' if n == 1 else 's'} ago"
+    return "just now"
+
+
 class ProjectPicker(tk.Toplevel):
-    """The project window (also shown at startup): recent projects, Open, and a new project
-    that is blank or made from one of the saved templates."""
-    TW, TH = 192, 108
+    """The project window (also shown at startup): recent projects, a new one in some shape, from a
+    video or from one of the saved templates."""
+    TW, TH = 176, 99
+    SHAPES = [((1920, 1080), "Wide", "16:9   YouTube, screens"),
+              ((1080, 1920), "Tall", "9:16   TikTok, Shorts, Reels"),
+              ((1080, 1080), "Square", "1:1   Instagram, Facebook"),
+              ((1080, 1350), "Portrait", "4:5   Instagram feed")]
 
     def __init__(self, app):
         super().__init__(app.root)
@@ -2127,50 +2151,26 @@ class ProjectPicker(tk.Toplevel):
         self.title("Projects")
         self.configure(bg=BG)
         self.transient(app.root)
-        self.geometry("830x640")
+        self.geometry(f"{min(1080, self.winfo_screenwidth() - 40)}x{min(720, self.winfo_screenheight() - 90)}")
         self.minsize(520, 380)
-        self.choice = None          # None = blank, else template folder
-        self.tiles, self.photos, self.frames = {}, [], {}
-        body = ttk.Frame(self, padding=(18, 16, 18, 14))
+        self.choice = None          # ("size", (w, h)) or ("template", folder)
+        body = ttk.Frame(self, padding=(18, 14, 18, 14))
         body.pack(fill="both", expand=True)
-        recent = [p for p in app.settings.get("recent", []) if os.path.exists(p)][:5]
-        if recent:
-            ttk.Label(body, text="Recent projects", style="Head.TLabel").pack(anchor="w")
-            for path in recent:
-                row = tk.Label(body, text=f"{Path(path).stem}", bg=BG, fg=FG, cursor="hand2",
-                               font=("Segoe UI Semibold", 10), anchor="w")
-                row.pack(anchor="w", fill="x")
-                folder = str(Path(path).parent)
-                if len(folder) > 80:   # keep the start (drive) and the end (the project's folder)
-                    folder = folder[:30] + " … " + folder[-46:]
-                where = tk.Label(body, text=folder, bg=BG, fg=MUTED,
-                                 font=SMALL_FONT, anchor="w", cursor="hand2")
-                where.pack(anchor="w", fill="x", pady=(0, 4))
-                for w in (row, where):
-                    w.bind("<Button-1>", lambda e, p=path: self.open(p))
-                    w.bind("<Enter>", lambda e, r=row: r.config(fg=ACCENT))
-                    w.bind("<Leave>", lambda e, r=row: r.config(fg=FG))
-            ttk.Separator(body).pack(fill="x", pady=(6, 12))
-        ttk.Label(body, text="Start a new project", style="Head.TLabel").pack(anchor="w")
-        ttk.Label(body, text="Pick a template, or start blank. Save any project as a template "
-                             "with File > Save as template.", style="Muted.TLabel",
-                  wraplength=640, justify="left").pack(anchor="w", pady=(0, 10))
         btns = ttk.Frame(body)
         btns.pack(side="bottom", fill="x", pady=(12, 0))
         res = ttk.Frame(body)
         res.pack(side="bottom", fill="x", pady=(10, 0))
         ttk.Label(res, text="Resolution").pack(side="left", padx=(0, 8))
         last = app.settings.get("frame") or (1920, 1080)
-        self.res = tk.StringVar(value=next((r for r in RESOLUTIONS if size_of(r) == tuple(last)),
-                                           f"{last[0]}x{last[1]}"))
-        ttk.Combobox(res, textvariable=self.res, values=RESOLUTIONS, width=44).pack(side="left")
-        ttk.Label(res, text="pick one or type any size, like 1440x1800", style="Muted.TLabel"
+        self.res = tk.StringVar(value=self.res_name(last))
+        cb = ttk.Combobox(res, textvariable=self.res, values=RESOLUTIONS, width=38)
+        cb.pack(side="left")
+        ttk.Label(res, text="or type any size, like 1440x1800", style="Muted.TLabel"
                   ).pack(side="left", padx=(10, 0))
+        ttk.Button(btns, text="Open project…", command=lambda: self.open(None),
+                   takefocus=False).pack(side="left")
         self.del_btn = ttk.Button(btns, text="Delete template", command=self.delete,
                                   takefocus=False)
-        self.del_btn.pack(side="left")
-        ttk.Button(btns, text="Open project…", command=lambda: self.open(None),
-                   takefocus=False).pack(side="left", padx=(8, 0))
         ttk.Button(btns, text="Create", style="Accent.TButton", command=self.create,
                    takefocus=False).pack(side="right")
         ttk.Button(btns, text="Cancel", command=self.destroy, takefocus=False).pack(side="right",
@@ -2185,35 +2185,82 @@ class ProjectPicker(tk.Toplevel):
         self.grid = ttk.Frame(self.cv)
         self.cv.create_window(0, 0, window=self.grid, anchor="nw")
         self.cv.bind("<Configure>", lambda e: self.layout())
-        self.cv.bind("<MouseWheel>", lambda e: self.cv.yview_scroll(-e.delta // 120, "units"))
+        self.bind("<MouseWheel>", self.wheel)
         self.fill()
+        self.res.trace_add("write", lambda *a: self.show_shape())
         self.bind("<Escape>", lambda e: self.destroy())
         self.bind("<Return>", lambda e: self.create())
         dark_titlebar(self)
         center_on(self, app.root)
         self.grab_set()
 
+    @staticmethod
+    def res_name(size):
+        """A size as the Resolution box shows it."""
+        return next((r for r in RESOLUTIONS if size_of(r) == tuple(size)), f"{size[0]}x{size[1]}")
+
+    def wheel(self, e):
+        if e.widget.winfo_class() != "TCombobox" and self.cv.yview() != (0.0, 1.0):
+            self.cv.yview_scroll(-e.delta // 120, "units")
+
     def fill(self):
         for w in self.grid.winfo_children():
             w.destroy()
-        self.tiles, self.photos, self.frames = {}, [], {}
-        self.tile(None, "Blank project", "Empty timeline", None)
-        for folder, d in list_templates():
+        self.tiles, self.photos, self.frames, self.sections = {}, [], {}, []
+        recent = [p for p in self.app.settings.get("recent", []) if os.path.exists(p)][:8]
+        if recent:
+            self.section("Recent projects", "")
+            for path in recent:
+                self.tile(("recent", path), Path(path).stem, ago(os.path.getmtime(path)),
+                          project_picture(path))
+        self.section("New project", "Which shape should the video have? It can be changed later.")
+        for size, name, use in self.SHAPES:
+            self.tile(("size", size), name, use, self.shape_picture(*size))
+        self.tile(("video", None), "From a video…", "in the shape of the video", self.plus_picture())
+        templates = list_templates()
+        if templates:
+            self.section("Templates", "Made with File > Save as template")
+        for folder, d in templates:
             t = d.get("template", {})
             w, h = d.get("frame") or (0, 0)
             if w:
                 self.frames[folder] = (int(w), int(h))
             n = len(d.get("clips", []))
             info = (f"{w} x {h}   ·   " if w else "") + f"{n} clip{'' if n == 1 else 's'}"
-            self.tile(folder, t.get("name", folder.name), info, folder / "preview.png")
-        self.select(self.choice if self.choice in self.tiles else None)
+            self.tile(("template", folder), t.get("name", folder.name), info, folder / "preview.png")
+        self.select(None)
         self.layout()
 
-    def tile(self, key, title, info, thumb):
-        f = tk.Frame(self.grid, bg=PANEL, highlightthickness=2, highlightbackground=PANEL,
-                     cursor="hand2", padx=8, pady=8)
+    def section(self, title, hint):
+        head = ttk.Frame(self.grid)
+        head.pack(anchor="w", pady=(16 if self.sections else 0, 8))
+        ttk.Label(head, text=title, style="Head.TLabel").pack(side="left")
+        ttk.Label(head, text=hint, style="Muted.TLabel", font=SMALL_FONT).pack(side="left", padx=(12, 0))
+        f = ttk.Frame(self.grid)
+        f.pack(anchor="w")
+        self.sections.append((f, []))
+
+    def shape_picture(self, w, h):
+        img = Image.new("RGB", (self.TW * 2, self.TH * 2), "#0e0e11")
+        k = min(self.TW * 1.5 / w, self.TH * 1.56 / h)
+        x, y = self.TW - w * k / 2, self.TH - h * k / 2
+        ImageDraw.Draw(img).rounded_rectangle((x, y, x + w * k, y + h * k), 8, fill="#23232c",
+                                              outline="#6b6b7c", width=3)
+        return img.resize((self.TW, self.TH), Image.LANCZOS)
+
+    def plus_picture(self):
         img = Image.new("RGB", (self.TW, self.TH), "#0e0e11")
-        if thumb is not None:
+        d, x, y = ImageDraw.Draw(img), self.TW // 2, self.TH // 2
+        d.line((x - 11, y, x + 11, y), fill=ACCENT, width=2)
+        d.line((x, y - 11, x, y + 11), fill=ACCENT, width=2)
+        return img
+
+    def tile(self, key, title, info, thumb):
+        parent, tiles = self.sections[-1]
+        f = tk.Frame(parent, bg=PANEL, highlightthickness=2, highlightbackground=PANEL,
+                     cursor="hand2", padx=6, pady=6)
+        img = thumb if isinstance(thumb, Image.Image) else Image.new("RGB", (self.TW, self.TH), "#0e0e11")
+        if img is not thumb:
             try:
                 with Image.open(thumb) as im:
                     im = im.convert("RGB")
@@ -2221,49 +2268,95 @@ class ProjectPicker(tk.Toplevel):
                     img.paste(im, ((self.TW - im.width) // 2, (self.TH - im.height) // 2))
             except OSError:
                 pass
-        ph = ImageTk.PhotoImage(img)
+        ph = ImageTk.PhotoImage(img, master=self)
         self.photos.append(ph)
         pic = tk.Label(f, image=ph, bg=PANEL, bd=0)
-        if key is None:
-            pic.config(text="+", compound="center", fg=MUTED, font=("Segoe UI", 28))
         pic.pack()
-        t = tk.Label(f, text=title, bg=PANEL, fg=FG, font=("Segoe UI Semibold", 10), anchor="w",
-                     width=24)
-        t.pack(fill="x", pady=(6, 0))
-        i = tk.Label(f, text=info, bg=PANEL, fg=MUTED, font=SMALL_FONT, anchor="w")
+        font = tkfont.Font(root=self, font=("Segoe UI Semibold", 10))
+        while title and font.measure(title) > self.TW:
+            title = title.rstrip("…")[:-1] + "…" if len(title) > 2 else ""
+        t = tk.Label(f, text=title, bg=PANEL, fg=FG, font=("Segoe UI Semibold", 10), anchor="w")
+        t.pack(fill="x", pady=(5, 0))
+        i = tk.Label(f, text=info, bg=PANEL, fg=MUTED, font=("Segoe UI", 8), anchor="w")
         i.pack(fill="x")
         for w in (f, pic, t, i):
-            w.bind("<Button-1>", lambda e, k=key: self.select(k))
-            w.bind("<Double-Button-1>", lambda e, k=key: (self.select(k), self.create()))
-            w.bind("<MouseWheel>", lambda e: self.cv.yview_scroll(-e.delta // 120, "units"))
+            w.bind("<Button-1>", lambda e, k=key: self.click(k))
+            w.bind("<Double-Button-1>", lambda e, k=key: self.create() if k == self.choice else None)
+            w.bind("<Enter>", lambda e, f=f, k=key: f.config(
+                highlightbackground=ACCENT if k == self.choice else "#4c4c5c"))
+            w.bind("<Leave>", lambda e, f=f, k=key: f.config(
+                highlightbackground=ACCENT if k == self.choice else PANEL))
+            if key[0] == "recent":
+                w.bind("<Button-3>", lambda e, p=key[1]: self.recent_menu(e, p))
+        if key[0] == "recent":
+            Tip(f, key[1])
         self.tiles[key] = f
+        tiles.append(f)
 
     def layout(self):
-        tw = max((f.winfo_reqwidth() for f in self.tiles.values()), default=self.TW) + 12
-        cols = max(1, (self.cv.winfo_width() + 12) // tw)
-        for n, f in enumerate(self.tiles.values()):
-            f.grid(row=n // cols, column=n % cols, padx=(0, 12), pady=(0, 12), sticky="nw")
+        for _, tiles in self.sections:
+            tw = max(f.winfo_reqwidth() for f in tiles) + 10 if tiles else 1
+            cols = max(1, (self.cv.winfo_width() + 10) // tw)
+            for n, f in enumerate(tiles):
+                f.grid(row=n // cols, column=n % cols, padx=(0, 10), pady=(0, 10), sticky="nw")
         self.grid.update_idletasks()
         self.cv.configure(scrollregion=(0, 0, 0, self.grid.winfo_reqheight()))
 
+    def click(self, key):
+        if key[0] == "recent":
+            self.open(key[1])
+        elif key[0] == "video":
+            exts = " ".join(f"*{e}" for e in sorted(MEDIA_EXT))
+            path = filedialog.askopenfilename(parent=self, initialdir=self.app.last_dir, filetypes=[
+                ("Videos and pictures", exts)] + MEDIA_TYPES)
+            if path:
+                self.destroy()
+                self.app.open_any(path)
+        else:
+            self.select(key)
+
     def select(self, key):
-        if key != self.choice and key is not None:   # a template suggests its own size
-            frame = self.frames.get(key)
-            if frame:
-                self.res.set(next((r for r in RESOLUTIONS if size_of(r) == frame),
-                                  f"{frame[0]}x{frame[1]}"))
+        """The key of a shape or template tile; None = the shape of the size in the Resolution box."""
+        kind, what = key or (None, None)
+        if kind == "size":
+            now = size_of(self.res.get())
+            if not now or abs(now[0] / now[1] - what[0] / what[1]) > 0.01:
+                self.res.set(self.res_name(what))   # 4K stays 4K when it has that shape already
+        elif what in self.frames:   # a template suggests its own size
+            self.res.set(self.res_name(self.frames[what]))
         self.choice = key
+        self.show_shape()
+        if kind == "template":
+            self.del_btn.pack(side="left", padx=(8, 0))
+        else:
+            self.del_btn.pack_forget()
+
+    def show_shape(self):
+        """Marks the tile that is chosen: a template, or the shape of the resolution."""
+        if not self.choice or self.choice[0] != "template":
+            w, h = size_of(self.res.get()) or (0, 1)
+            self.choice = next((k for k in self.tiles if k[0] == "size"
+                                and abs(k[1][0] / k[1][1] - w / h) < 0.01), None)
         for k, f in self.tiles.items():
-            f.config(highlightbackground=ACCENT if k == key else PANEL)
-        self.del_btn.state(["disabled"] if key is None else ["!disabled"])
+            f.config(highlightbackground=ACCENT if k == self.choice else PANEL)
+
+    def recent_menu(self, e, path):
+        menu = tk.Menu(self, tearoff=0, bg=FIELD, fg=FG, activebackground=ACCENT,
+                       activeforeground="white", bd=0, font=UI_FONT)
+        menu.add_command(label="Open", command=lambda: self.open(path))
+        menu.add_command(label="Show in folder", command=lambda: show_file(path))
+        menu.add_command(label="Remove from this list", command=lambda: (
+            self.app.drop_recent(path), self.fill()))
+        menu.tk_popup(e.x_root, e.y_root)
 
     def delete(self):
-        if self.choice is None:
+        if not self.choice or self.choice[0] != "template":
             return
-        if messagebox.askyesno("Delete template", f"Delete the template {self.choice.name}?\n"
+        folder = self.choice[1]
+        if messagebox.askyesno("Delete template", f"Delete the template {folder.name}?\n"
                                                   "Projects made from it are not affected.",
                                parent=self):
-            shutil.rmtree(self.choice, ignore_errors=True)
+            shutil.rmtree(folder, ignore_errors=True)
             self.choice = None
             self.fill()
 
@@ -2273,7 +2366,7 @@ class ProjectPicker(tk.Toplevel):
             messagebox.showerror("Resolution", "Type a size like 1920x1080 (16 to 8192 px).",
                                  parent=self)
             return
-        choice = self.choice
+        choice = self.choice[1] if self.choice and self.choice[0] == "template" else None
         self.destroy()
         self.app.settings["frame"] = list(size)
         save_settings(self.app.settings)
@@ -2281,11 +2374,47 @@ class ProjectPicker(tk.Toplevel):
 
     def open(self, path):
         """A recent project, or (None) pick one / a video with the Open dialog."""
+        if not path:
+            path = filedialog.askopenfilename(
+                parent=self, initialdir=self.app.last_dir, filetypes=PROJECT_TYPES)
+            if not path:
+                return
         self.destroy()
-        if path:
-            self.app.open_project(path)
-        else:
-            self.app.open_any()
+        self.app.open_any(path)
+
+
+class AboutDialog(tk.Toplevel):
+    """Help > About q-edit."""
+
+    def __init__(self, app):
+        super().__init__(app.root)
+        self.title("About q-edit")
+        self.configure(bg=BG)
+        self.transient(app.root)
+        self.resizable(False, False)
+        body = ttk.Frame(self, padding=(24, 20, 24, 16))
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text="q-edit", font=("Segoe UI Semibold", 18)).pack(anchor="w")
+        ttk.Label(body, text=f"Version {APP_VERSION}", style="Muted.TLabel").pack(anchor="w")
+        ttk.Label(body, text="A small video editor: cut, layer, caption and export. Everything happens "
+                             "on this computer; no video or sound is sent anywhere.",
+                  wraplength=430, justify="left").pack(anchor="w", pady=(12, 12))
+        ttk.Label(body, text="Made with", style="Head.TLabel").pack(anchor="w")
+        ttk.Label(body, text="FFmpeg (GPL)  ·  whisper.cpp (MIT)  ·  Pillow (MIT-CMU)  ·  tkinterdnd2 "
+                             "(MIT)  ·  Montserrat font (SIL OFL)  ·  Python and Tk",
+                  style="Muted.TLabel", wraplength=430, justify="left").pack(anchor="w", pady=(2, 14))
+        btns = ttk.Frame(body)
+        btns.pack(fill="x")
+        ttk.Button(btns, text="Close", style="Accent.TButton", command=self.destroy,
+                   takefocus=False).pack(side="right")
+        ttk.Button(btns, text="Website and new versions", takefocus=False,
+                   command=lambda: webbrowser.open(WEBSITE)).pack(side="left")
+        ttk.Button(btns, text="Settings folder", takefocus=False,
+                   command=lambda: open_file(SETTINGS_FILE.parent)).pack(side="left", padx=8)
+        self.bind("<Escape>", lambda e: self.destroy())
+        dark_titlebar(self)
+        center_on(self, app.root)
+        self.focus_set()
 
 
 class CaptionDialog(tk.Toplevel):
@@ -2489,7 +2618,7 @@ class CaptionsWindow(tk.Toplevel):
         body.pack(fill="both", expand=True)
         ttk.Label(body, text="One line per caption. Change the text after the bar; delete a line to "
                              "delete its caption. \u201c / \u201d is a line break.",
-                  style="Muted.TLabel").pack(anchor="w", pady=(0, 8))
+                  style="Muted.TLabel", wraplength=700, justify="left").pack(anchor="w", pady=(0, 8))
         find = ttk.Frame(body)
         find.pack(fill="x", pady=(0, 8))
         self.old, self.new = tk.StringVar(), tk.StringVar()
@@ -3106,7 +3235,8 @@ class App:
                                        ("Zoom to the selection", "Z", self.zoom_sel), None,
                                        ("check", "Loop playback", "", self.loop),
                                        ("check", "Mute preview", "", self.mute, self.restart_if_playing)])
-        menu("Help", [("Keyboard shortcuts", "F1", self.show_shortcuts)])
+        menu("Help", [("Keyboard shortcuts", "F1", self.show_shortcuts), None,
+                      ("About q-edit", "", lambda: AboutDialog(self))])
 
         self.export_btn = self.btn(bar, "Export", self.export, style="Small.Accent.TButton",
                                    tip="Export video  (Ctrl+E)")
@@ -8092,9 +8222,23 @@ class App:
         self.saved_key = self.state_key()
         self.clear_recovery()
         self.add_recent(path)
+        self.keep_picture(path)
         self.update_title()
         self.status.config(text=f"Saved {Path(path).name}")
         return True
+
+    def keep_picture(self, path):
+        """The frame in the preview becomes the project's picture in the Projects window."""
+        if self.frame is None or not self.clips:
+            return
+        try:
+            im = self.frame.convert("RGB")
+            im.thumbnail((ProjectPicker.TW * 2, ProjectPicker.TH * 2))
+            f = project_picture(Path(path).resolve())
+            f.parent.mkdir(parents=True, exist_ok=True)
+            im.save(f, "JPEG", quality=88)
+        except OSError:
+            pass
 
     def open_any(self, path=None):
         """Ctrl+O: a project opens as is, a media file starts a new project."""

@@ -812,6 +812,52 @@ class Projects(Case):
         self.assertFalse(list(ce.strip_file(path, "thumbs2").parent.glob(
             ce.strip_file(path, "thumbs2").name + "*")))
 
+    def test_projects_window(self):
+        a = self.app
+        self.add("wide30.mp4")
+        a.frame = Image.new("RGB", (320, 180), "red")
+        a.project_path = str(TMP / "with picture.qedit")
+        a.save_project()
+        self.assertTrue(ce.project_picture(Path(a.project_path).resolve()).exists())
+        self.assertTrue(a.save_template(ce.TEMPLATES_DIR / "tall", "tall one", list(a.clips), False))
+        a.settings["frame"] = [3840, 2160]
+
+        def window():
+            a.new_project()
+            self.root.update()
+            return next(w for w in self.root.winfo_children() if isinstance(w, ce.ProjectPicker))
+        w = window()
+        self.assertEqual(w.choice, ("size", (1920, 1080)))   # 4K is wide
+        w.click(("size", (1080, 1920)))
+        self.assertEqual(ce.size_of(w.res.get()), (1080, 1920))
+        w.res.set("1000x1000")
+        self.assertEqual(w.choice, ("size", (1080, 1080)))
+        w.res.set("1000x700")
+        self.assertIsNone(w.choice)
+        w.click(("template", ce.TEMPLATES_DIR / "tall"))
+        self.assertEqual((ce.size_of(w.res.get()), w.del_btn.winfo_manager()), ((640, 360), "pack"))
+        w.click(("size", (1080, 1350)))
+        w.create()
+        self.assertEqual(((a.vw, a.vh), a.clips), ((1080, 1350), []))
+        path = a.settings["recent"][0]
+        w = window()
+        w.click(("recent", path))
+        self.assertEqual((len(a.clips), a.project_path), (2, path))
+        old, ce.filedialog.askopenfilename = ce.filedialog.askopenfilename, lambda **k: media("tall30_silent.mp4")
+        try:
+            window().click(("video", None))
+        finally:
+            ce.filedialog.askopenfilename = old
+        self.assertEqual((a.vw, a.vh), ce.probe(media("tall30_silent.mp4"))["size"])
+        self.assertIsNone(a.project_path)
+        shutil.rmtree(ce.TEMPLATES_DIR / "tall")
+
+    def test_ago(self):
+        now = time.time()
+        for secs, text in ((5, "just now"), (90, "1 minute ago"), (7300, "2 hours ago"), (90000, "1 day ago")):
+            self.assertEqual(ce.ago(now - secs), text)
+        self.assertRegex(ce.ago(now - 86400 * 100), r"\d\d \w+ \d{4}")
+
 
 class Picture(Case):
     def test_preview_matches_export(self):
