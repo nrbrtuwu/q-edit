@@ -494,6 +494,30 @@ fn cancelled_and_failed_exports_leave_nothing() {
     assert_eq!((done.frames, done.notes.len()), (180, 1));
 }
 
+#[test]
+fn odd_names_and_frame_rates() {
+    let mut s = Stage::new();
+    let a = s.add("a.mov");
+    s.clip(a, 0, 0, 60, |_| {});
+    let long = format!("{}.mkv", "ű%d '1'".repeat(31));
+    let done = s.export(&long, exact());
+    assert_eq!((done.frames, done.path.file_name().unwrap().to_str().unwrap()), (60, long.as_str()));
+    same(&numbers(&done.path), 0..60);
+    for fps in
+        [Fps::new(24000, 1001), Fps::new(25, 2), Fps::new(30000, 1001), Fps::new(1, 1), Fps::new(120, 1)]
+    {
+        s.0.seq_mut().fps = fps;
+        edit::check(&mut s.0);
+        let done = s.export("odd.mkv", exact());
+        let (_, info) = probe(&done.path).unwrap();
+        assert_eq!(done.frames, fps.frame(s.0.seq().end()), "{fps:?}");
+        assert!(
+            (info.dur.secs() - s.0.seq().end().secs()).abs() < 1.1 / fps.as_f64().min(30.0),
+            "{fps:?} {info:?}"
+        );
+    }
+}
+
 /// Speed on real footage: `cargo test --release -p qedit-engine --test export speed -- --ignored --nocapture`
 /// with QEDIT_DEMO set to the folder of tools/make_demo.py.
 #[test]

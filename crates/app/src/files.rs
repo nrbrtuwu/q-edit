@@ -208,12 +208,36 @@ impl App {
                     log::error!("opening: {e:#}");
                     let name = f.file_name().unwrap_or_default().to_string_lossy().into_owned();
                     let gone = !f.exists();
+                    if let Some(b) = autosave::backups(&f).first().cloned().filter(|_| !gone) {
+                        let text =
+                            format!("The file can't be read. q-edit kept a copy of it {}.", ago(written(&b)));
+                        let ask = Ask::new(format!("{name} is damaged"), text);
+                        return app.open(ask.button("Open the copy", move |app| app.open_earlier(f, b)));
+                    }
                     app.memory.recent.retain(|r| !(gone && r.path == f));
                     app.toasts.error(if gone {
                         format!("{name} isn't there any more. It may have been moved or renamed.")
                     } else {
                         format!("{name} couldn't be opened. It may be damaged or from a newer q-edit.")
                     });
+                }
+            },
+        );
+    }
+    /// Shows a kept older version of a project; saving puts it in the place of the newer one.
+    fn open_earlier(&mut self, project: PathBuf, version: PathBuf) {
+        self.jobs.quietly(
+            move |_| Ok((file::open(&version, &probe)?.0, project)),
+            |app, r| match r {
+                Ok((p, project)) => {
+                    app.set_project(p, Some(project.clone()));
+                    safety::opened(app, Some(&project));
+                    app.ed.mark_unsaved();
+                    app.toasts.info("This is an earlier version. Save to go on from here.");
+                }
+                Err(e) => {
+                    log::error!("earlier version: {e:#}");
+                    app.toasts.error("This version can't be read.");
                 }
             },
         );
@@ -354,6 +378,34 @@ pub(crate) const RECENT_MENU: Sub = Sub {
         w::menu_line(ui);
         if MenuItem::new("Clear list").show(ui).clicked() {
             app.memory.recent.clear();
+        }
+    },
+};
+
+/// "today at 14:05"-like names would need the time zone; how long ago says it as well.
+fn written(f: &Path) -> i64 {
+    let t = std::fs::metadata(f).and_then(|m| m.modified()).ok();
+    t.and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64)
+}
+
+pub(crate) const EARLIER_MENU: Sub = Sub {
+    menu: "File/Earlier versions",
+    at: 215,
+    show: |app, ui| {
+        // the newest one is the file itself
+        let file = app.file.clone().filter(|_| app.has_project());
+        let list = file.as_ref().map(|f| autosave::backups(f)).unwrap_or_default();
+        if list.len() < 2 {
+            MenuItem::new("None yet: every save keeps one").enabled(false).show(ui);
+            return;
+        }
+        for b in &list[1..] {
+            if MenuItem::new(&ago(written(b))).show(ui).clicked()
+                && let Some(f) = file.clone()
+            {
+                let b = b.clone();
+                app.leave(move |app| app.open_earlier(f, b));
+            }
         }
     },
 };
@@ -554,6 +606,66 @@ mod tests {
         assert!(find().is_some(), "it isn't saved yet");
         assert!(app.run("save") && !app.ed.dirty() && project.exists());
         assert!(find().is_none(), "it is offered again");
+    }
+
+    #[test]
+    fn a_damaged_project_has_a_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("film.qedit");
+        let wait = |s: &mut testing::Stage, f: &dyn Fn(&App) -> bool| {
+            for _ in 0..400 {
+                if f(s.app()) {
+                    return s.run();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                s.run();
+            }
+            panic!("waited too long");
+        };
+        let mut s = testing::Stage::new(|app| app.set_project(testing::sample(), None));
+        for name in ["One", "Two"] {
+            s.app().ed.edit("Rename", |p| p.seq_mut().name = name.into());
+            assert!(s.app().save_to(&f));
+            wait(&mut s, &|app| app.jobs.list().is_empty());
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert_eq!(autosave::backups(&f).len(), 2);
+        // half of the file is lost
+        let data = std::fs::read(&f).unwrap();
+        std::fs::write(&f, &data[..data.len() / 2]).unwrap();
+        s.app().close_project();
+        s.app().open_project(&f);
+        for _ in 0..200 {
+            if s.has("Open the copy") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            s.run();
+        }
+        s.click("Open the copy");
+        wait(&mut s, &|app| app.has_project());
+        assert_eq!(s.app().ed.project().seq().name, "Two");
+        assert!(s.app().ed.dirty() && s.app().file.as_ref() == Some(&f));
+        for b in autosave::backups(&f) {
+            std::fs::remove_file(b).unwrap();
+        }
+    }
+
+    #[test]
+    fn what_cannot_be_saved_is_still_there() {
+        let mut app = testing::app(testing::sample());
+        app.ed.edit("Rename", |p| p.seq_mut().name = "Main".into());
+        let dir = tempfile::tempdir().unwrap();
+        // a file is in the way of the folder
+        std::fs::write(dir.path().join("x"), "").unwrap();
+        assert!(!app.save_to(&dir.path().join("x/film.qedit")));
+        assert!(app.ed.dirty() && app.file.is_none());
+        // the longest name Windows allows
+        let long = dir.path().join(format!("{}.qedit", "ő".repeat(249)));
+        assert!(app.save_to(&long) && !app.ed.dirty());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+        let mut s = testing::Stage::new(move |app| app.set_project(testing::sample(), Some(long)));
+        s.run();
     }
 
     #[test]
