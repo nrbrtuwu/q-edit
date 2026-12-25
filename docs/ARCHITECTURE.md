@@ -94,8 +94,18 @@ it with everything it started; none of that waits.
 
 ## crates/engine
 
-- `Engine`: `set_project(Arc<Project>)` after every edit, `seek`, `play(rate)`, `pause`, `position`, `frame()` (texture to show),
-  `meters()`, `stats()`. Keeps decoders running ahead of the playhead, also over cuts, and caches frames for scrubbing.
+- `Engine::new(gpu, project, Output, Options, on_frame)`: `set_project(Arc<Project>)` after every edit, `open_project` for another
+  one, `set_sequence`, `seek`, `play(rate, until)`, `pause`, `loop_range`, `position`, `set_view(size, part)`, `frame() -> Picture`
+  (texture, time, whether it is exact), `meters()`, `stats()`. `on_frame` wakes the interface. Nothing waits, except
+  `snapshot(gpu, project, sequence, t, w, h)`: one picture from the original files.
+- `engine.rs` has the clock: the sound card's position decides which picture is shown. `director.rs` is one thread that draws
+  three pictures ahead, leaves out what is too late, and halves the size (`Quality::Auto`) if that happens often.
+- `feed.rs`: what will be needed is a list of moments; each decoder ("lane") delivers one file in even steps. A lane that gets to
+  a wanted picture soon goes on, else a new one is opened there. Playing, cuts, nested sequences, stepping and dragging are the
+  same thing to it. `frames.rs` keeps decoded pictures by file and number; a quarter of the memory is for small ones around a
+  standing playhead, so that dragging it shows the right moment at once and the sharp picture right after.
+- Proxies are for playing and moving; when the playhead rests, the original is shown.
+- `QEDIT_SILENT=1`: nothing is ever heard, only the clock runs. Tests use `Output::silent()`.
 - `export(...) -> Job`: renders to FFmpeg's encoder; progress, time left, cancel. Written to a temporary name and renamed
   when complete.
 

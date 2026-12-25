@@ -49,6 +49,10 @@ until the button is let go. Labels are written like commands: "Move clip".
 one), `track`, `gap`, `transition`, `marker`. What is deleted drops out by itself. `app.sel.lead(p)` is the clip to show
 values of. `app.playhead`, `app.seek(t)`, `app.play()`, `app.pause()`, `app.transport.playing()`, `app.fps()`.
 
+`app.picture(size, part)` gives the engine's picture as a texture for egui, `app.engine()` the engine itself (snapshots,
+statistics); it follows the project, the playhead and the settings by itself (playback.rs). It wakes the interface for every
+picture, so nobody has to repaint while playing.
+
 ## Commands
 
 Everything that can be done is a `Cmd` in `CMDS` of the file it belongs to; menus, shortcuts, tooltips, Ctrl+K and the
