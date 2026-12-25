@@ -221,7 +221,7 @@ impl TextEngine {
         let l = layout::layout(&self.inner.fonts, text, line_px(text, frame) as f32, wrap as f32);
         let mut letters: Vec<(f32, f32, usize)> = vec![];
         for (i, line) in l.lines.iter().enumerate() {
-            for g in &line.glyphs {
+            for g in line.glyphs.iter().filter(|g| !g.space) {
                 letters.resize(letters.len().max(g.letter + 1), (f32::MAX, f32::MIN, i));
                 let (a, b) = (line.x + g.x, line.x + g.x + g.advance);
                 let x = &mut letters[g.letter];

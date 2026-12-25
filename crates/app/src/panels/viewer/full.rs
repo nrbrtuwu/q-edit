@@ -4,7 +4,7 @@ use super::{bar, draw_picture};
 use crate::App;
 use crate::theme::{self, theme};
 use crate::widgets as w;
-use egui::{Color32, Context, CursorIcon, Key, Modifiers, Rect, Sense, Ui, ViewportBuilder, ViewportCommand, ViewportId, pos2, vec2};
+use egui::{Color32, Context, CursorIcon, Key, Rect, Sense, Ui, ViewportBuilder, ViewportCommand, ViewportId, pos2, vec2};
 
 /// Full screen in this window.
 #[derive(Default)]
@@ -38,7 +38,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     ui.painter().rect_filled(all, 0.0, Color32::BLACK);
     let r = ui.interact(all, ui.scope_id().with("cinema"), Sense::click());
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Picture in full screen"));
-    if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) || r.double_clicked() {
+    if r.double_clicked() {
         return toggle(app);
     }
     if r.clicked() {

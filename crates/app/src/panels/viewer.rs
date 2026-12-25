@@ -350,13 +350,25 @@ pub(crate) fn offline(app: &mut App, ui: &mut Ui, room: Rect, name: &str) {
     });
 }
 
+/// Esc leaves full screen and the eyedropper; to be asked before the commands, where it means "select nothing".
+pub(crate) fn keys(app: &mut App, ctx: &egui::Context) {
+    let picking = w::eyedropper(ctx);
+    if !(picking || app.ui.viewer.cinema.on) || egui::Popup::is_any_open(ctx) {
+        return;
+    }
+    if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+        if picking {
+            app.ui.viewer.pixels = None;
+            w::pick_color(ctx, None);
+        } else {
+            full::toggle(app);
+        }
+    }
+}
+
 /// The eyedropper: a cross, the colour under it, and a click that takes it.
 fn eyedropper(app: &mut App, ui: &Ui, r: &Response, view: &View) {
     let ctx = ui.ctx().clone();
-    if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-        app.ui.viewer.pixels = None;
-        return w::pick_color(&ctx, None);
-    }
     let (Some((_, shot)), Some(e)) = (app.shown_picture().cloned(), app.engine()) else { return };
     if app.ui.viewer.pixels.as_ref().is_none_or(|p| p.0.number != shot.number) {
         let (card, s) = (e.gpu().clone(), shot.clone());

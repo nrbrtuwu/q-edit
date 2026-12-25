@@ -2,7 +2,7 @@
 use egui::{Event, Key, Modifiers, PointerButton, pos2, vec2};
 use q_edit::testing::{self, Stage};
 use q_edit::{App, Panel};
-use qedit_core::{ClipId, HideStyle, Prop, Source, Time};
+use qedit_core::{Clip, ClipId, Color, Fps, HideStyle, Project, Prop, Source, Time};
 use std::time::{Duration, Instant};
 
 fn sample(app: &mut App) {
@@ -245,6 +245,25 @@ fn marks_in_the_source_say_what_goes_onto_the_timeline() {
     assert_eq!(s.app().ed.project().seq().mark_in, Some(Time::from_secs(3.0)));
 }
 
+/// Full screen and the picture on another screen, which is a window inside this one here.
+#[test]
+fn the_picture_on_whole_screens() {
+    let mut s = Stage::new(logo);
+    s.key(Modifiers::NONE, Key::F11);
+    assert!(s.has("Picture in full screen") && !s.has("Picture"));
+    let head = s.app().playhead;
+    s.key(Modifiers::NONE, Key::Period);
+    assert!(s.app().playhead > head);
+    s.key(Modifiers::NONE, Key::Escape);
+    assert!(s.has("Picture") && !s.app().ui.viewer.cinema.on);
+    s.app().ui.viewer.second.on = true;
+    s.run();
+    assert!(s.app().ui.viewer.second.size().is_some());
+    s.app().ui.viewer.second.on = false;
+    s.run();
+    assert!(s.app().ui.viewer.second.size().is_none() && s.has("Picture"));
+}
+
 /// Until the source has its picture; engines work in the background.
 fn wait(s: &mut Stage, secs: f64) {
     let end = Instant::now() + Duration::from_secs_f64(secs);
@@ -252,6 +271,59 @@ fn wait(s: &mut Stage, secs: f64) {
         std::thread::sleep(Duration::from_millis(15));
         s.harness().step();
     }
+}
+
+/// The colours a quarter and three quarters across the picture that is shown, once it is the exact one.
+fn colors(s: &mut Stage) -> [[u8; 3]; 2] {
+    wait(s, 0.2);
+    settle(s);
+    let gpu = s.app().engine().unwrap().gpu().clone();
+    let p = s.app().shown_picture().unwrap().1.clone();
+    assert!(p.exact);
+    let data = qedit_render::read_rgba(&gpu, &p.surface.texture).unwrap();
+    let (w, h) = (p.surface.texture.width() as usize, p.surface.texture.height() as usize);
+    [w / 4, w * 3 / 4].map(|x| {
+        let i = (h / 2 * w + x) * 4;
+        [data[i], data[i + 1], data[i + 2]]
+    })
+}
+
+#[test]
+fn before_and_after_come_from_the_engine() {
+    let mut s = Stage::with_gpu(vec2(1200.0, 700.0), 1.0, |app| {
+        let mut p = Project::new(320, 180, Fps::new(30, 1), 1, 1);
+        let red = Source::Solid { color: Color::rgb(220, 40, 40) };
+        let mut c = Clip::new(ClipId(p.new_id()), red, Time::ZERO, Time::from_secs(2.0));
+        c.props.set(Prop::Saturation, Time::ZERO, -100.0);
+        p.seq_mut().video[0].clips.push(c);
+        app.set_project(p, None);
+        app.dock.show_panel(Panel::Viewer);
+    });
+    let red = |c: [u8; 3]| c[0] > 200 && c[1] < 60;
+    let grey = |c: [u8; 3]| c[0].abs_diff(c[1]) < 4 && c[1].abs_diff(c[2]) < 4;
+    let c = colors(&mut s);
+    assert!(grey(c[0]) && grey(c[1]), "{c:?}");
+    // the scopes measure this very picture
+    let shown = s.app().shown_picture().unwrap().1.surface.texture.clone();
+    assert_eq!(q_edit::panels::color::viewer_picture(s.app()), Some(shown));
+    s.app().run("compare");
+    let c = colors(&mut s);
+    assert!(red(c[0]) && grey(c[1]), "{c:?}");
+    s.app().run("compare");
+    s.app().ui.color.before = true;
+    let c = colors(&mut s);
+    assert!(red(c[0]) && red(c[1]), "{c:?}");
+    s.app().ui.color.before = false;
+    // far into the picture only what is in view is drawn, a pixel for each of its own
+    for _ in 0..12 {
+        s.app().run("picture-closer");
+    }
+    colors(&mut s);
+    let p = s.app().shown_picture().unwrap().1.clone();
+    assert_eq!(s.app().ui.viewer.view().unwrap().zoom(), 8.0);
+    assert!(p.part.w < 320.0 && p.surface.texture.width() as f64 == p.part.w, "{:?}", p.part);
+    // the project itself was never touched
+    assert_eq!((s.app().ed.steps().1, s.app().ed.project().sequences.len()), (0, 1));
 }
 
 /// The engine's picture gets on the screen, and an edit changes it.
@@ -308,8 +380,8 @@ fn pictures() {
     s.app().ed.live(|p| p.seq_mut().video[0].clips[4].props.set(Prop::Saturation, Time::ZERO, -90.0));
     s.app().ed.live(|p| {
         let id = ClipId(p.new_id());
-        let hide = Source::Hide { style: HideStyle::Blur, ellipse: false, color: qedit_core::Color::BLACK };
-        let c = qedit_core::Clip::new(id, hide, Time::from_secs(20.0), Time::from_secs(3.0));
+        let hide = Source::Hide { style: HideStyle::Blur, ellipse: false, color: Color::BLACK };
+        let c = Clip::new(id, hide, Time::from_secs(20.0), Time::from_secs(3.0));
         p.seq_mut().video[1].clips.insert(1, c);
     });
     let id = clip(s.app(), 1, 1);
@@ -331,6 +403,25 @@ fn pictures() {
     s.hover(b.0, b.1);
     settle(&mut s);
     s.picture("viewer-crop");
+    let mut s = Stage::with_gpu(vec2(1100.0, 700.0), 1.5, logo);
+    s.app().seek(Time::from_secs(28.9));
+    s.app().dock.maximize(Some(Panel::Viewer));
+    settle(&mut s);
+    s.app().ctx.options_mut(|o| o.input_options.max_double_click_delay = 2.0);
+    let p = at(&mut s, 960.0, 540.0);
+    s.hover(p.0, p.1);
+    for pressed in [true, false, true, false] {
+        s.button(p, pressed);
+    }
+    s.run();
+    s.type_text("Wander far");
+    s.key(Modifiers::NONE, Key::Enter);
+    s.type_text("and away");
+    for _ in 0..4 {
+        s.key(Modifiers::SHIFT, Key::ArrowLeft);
+    }
+    wait(&mut s, 2.0); // Windows' software renderer is slow
+    s.picture("viewer-text");
     let mut s = Stage::with_gpu(vec2(1600.0, 950.0), 1.0, with_source);
     for (key, m) in [(Key::ArrowRight, Modifiers::SHIFT), (Key::I, Modifiers::NONE)] {
         s.key(m, key);

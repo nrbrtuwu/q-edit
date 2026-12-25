@@ -212,6 +212,7 @@ impl App {
             self.ed.cancel();
             self.drag_off = true;
         }
+        panels::viewer::keys(self, &ctx);
         panels::source::keys(self, &ctx);
         commands::keys(self, &ctx, true);
         self.tidy();

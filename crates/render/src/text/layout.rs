@@ -15,8 +15,9 @@ pub(crate) struct Glyph {
     pub advance: f32,
     /// Number of the whitespace separated word it belongs to.
     pub word: usize,
-    /// Number of its letter, not counting spaces.
+    /// Number of its letter, not counting spaces; a space has that of the letter after it.
     pub letter: usize,
+    pub space: bool,
 }
 
 #[derive(Default)]
@@ -44,6 +45,7 @@ pub(crate) struct Layout {
 struct Mark {
     word: usize,
     letter: usize,
+    space: bool,
     font: usize,
 }
 
@@ -207,6 +209,7 @@ fn shape(
                     advance: advance - extra,
                     word: mark.word,
                     letter: mark.letter,
+                    space: mark.space,
                 });
                 pen += advance;
             }
@@ -239,7 +242,12 @@ pub(crate) fn layout(fonts: &Fonts, text: &Text, fs: f32, wrap: f32) -> Layout {
             } else {
                 inside = true;
             }
-            marks.extend((0..c.len_utf8()).map(|b| Mark { word, letter, font: picked[i + b] }));
+            marks.extend((0..c.len_utf8()).map(|b| Mark {
+                word,
+                letter,
+                space: c.is_whitespace(),
+                font: picked[i + b],
+            }));
             if !c.is_whitespace() {
                 letter += 1;
             }
