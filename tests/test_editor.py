@@ -8,6 +8,7 @@ Nothing of yours is touched: settings, templates, cache and recovery files go to
 """
 import importlib.util
 import os
+import random
 import shutil
 import subprocess
 import sys
@@ -373,6 +374,127 @@ class Editing(Case):
         self.assertEqual([c["kind"] for c in right], ["v", "a"])
         self.assertEqual(right[0]["link"], right[1]["link"])
         self.assertIsNotNone(right[0]["link"])
+
+    def in_sync(self):
+        """Every linked pair must start together (they were imported that way)."""
+        groups = {}
+        for c in self.app.clips:
+            groups.setdefault(c["link"] or c["id"], []).append(c["start"] - c["inp"] / ce.spd(c))
+        return all(max(g) - min(g) < 1e-6 for g in groups.values())
+
+    def no_overlap(self):
+        for kind, tracks in (("v", self.app.vtracks), ("a", self.app.atracks)):
+            for i in range(len(tracks)):
+                t = self.track(kind, i)
+                if any(a[1] > b[0] + 0.011 for a, b in zip(t, t[1:])):
+                    return False
+        return True
+
+    def test_ripple_keeps_later_clips_in_sync(self):
+        self.add("wide30.mp4")
+        self.add("wide60_two_sounds.mp4")       # its second sound is on A2
+        first = [c for c in self.app.clips if c["start"] == 0]
+        first[1].update(start=1.0, inp=1.0, dur=3.0)   # its sound starts later than its picture
+        self.app.select({c["id"] for c in first})
+        self.app.delete_sel(ripple=True)
+        self.assertTrue(self.in_sync() and self.no_overlap())
+        self.assertEqual(self.track("a", 1), [(1, 7)])
+
+    def test_ripple_of_only_the_picture(self):
+        self.add("wide30.mp4", "wide30.mp4")
+        video = next(c for c in self.app.clips if c["kind"] == "v")
+        self.app.select({video["id"]})   # its sound stays, so the next clip can't move up
+        self.app.delete_sel(ripple=True)
+        self.assertEqual(self.track("v", 0), [(4, 8)])
+        self.assertTrue(self.in_sync() and self.no_overlap())
+        self.assertIn("gap stays", self.app.status.cget("text"))
+
+    def test_speed_moves_all_linked_tracks(self):
+        self.add("wide30.mp4", "wide60_two_sounds.mp4", "wide30.mp4")
+        a = [c for c in self.app.clips if c["start"] == 0]
+        for pct, end in ((50, 8), (200, 2)):
+            self.pick(*a)
+            self.app.insp_set("v", "speed", pct)
+            self.app.insp_end()
+            self.assertEqual(self.track("v", 0), [(0, end), (end, end + 6), (end + 6, end + 10)])
+            self.assertEqual(self.track("a", 1), [(end, end + 6)])
+            self.assertTrue(self.in_sync() and self.no_overlap())
+
+    def test_random_edits_keep_sync(self):
+        """Many ripples, trims, splits and speeds in a row: never out of sync, never overlapping."""
+        rnd = random.Random(7)
+        self.add("wide30.mp4", "wide60_two_sounds.mp4", "tall30_silent.mp4", "wide60_two_sounds.mp4")
+        for step in range(60):
+            if not self.app.clips:
+                break
+            self.app.cur = rnd.uniform(0, self.app.tl_end())
+            c = rnd.choice(self.app.clips)
+            self.app.sel = self.app.linked(c) if rnd.random() < 0.8 else {c["id"]}
+            what = rnd.choice(["split", "ripple", "q", "w", "dup", "speed", "gap"])
+            if what == "split":
+                self.app.sel = set()
+                self.app.split()
+            elif what == "ripple" and len(self.app.clips) > 6:
+                self.app.delete_sel(True)
+            elif what in "qw":
+                self.app.sel = set()
+                self.app.trim_to_playhead("left" if what == "q" else "right")
+            elif what == "dup" and len(self.app.clips) < 60:
+                self.app.duplicate()
+            elif what == "speed":
+                before = self.app.snapshot()
+                group = [o for o in self.app.clips if o["id"] in self.app.linked(c)]
+                self.app.set_speed(group, rnd.choice([50, 100, 150]))
+                self.app.commit(before)
+            elif what == "gap":
+                self.app.close_gap(c["kind"], c["track"], max(0, c["start"] - 0.05))
+            self.assertTrue(self.in_sync(), f"out of sync after step {step}: {what}")
+            self.assertTrue(self.no_overlap(), f"overlap after step {step}: {what}")
+
+    def test_click_in_a_selection_picks_one(self):
+        a, b = self.add("wide30.mp4"), self.add("tall30_silent.mp4")
+        self.app.select({c["id"] for c in a + b})
+        y = self.app.row_of("v", 0)[2] + 10
+        self.click(self.app.tl, self.app.t2x(2), y)
+        self.assertEqual(self.app.sel, {c["id"] for c in a})
+        self.click(self.app.tl, self.app.t2x(2), y, state=0x20000)   # Alt: without its sound
+        self.assertEqual(self.app.sel, {a[0]["id"]})
+
+    def test_trim_into_a_selected_neighbour(self):
+        self.add("wide30.mp4", "wide30.mp4")
+        self.app.pps = 100.0
+        self.app.view_t = 0.0
+        self.app.select({c["id"] for c in self.app.clips})
+        y = self.app.row_of("v", 0)[2] + 10
+        self.click(self.app.tl, self.app.t2x(4) - 2, y, to=(self.app.t2x(2) - 2, y))
+        self.assertEqual(self.track("v", 0), [(0, 2), (4, 8)])
+        self.app.snap.set(False)
+        self.click(self.app.tl, self.app.t2x(2) - 2, y, to=(self.app.t2x(3.5) - 2, y))
+        self.app.snap.set(True)
+        self.assertEqual(self.track("v", 0), [(0, 3.5), (4, 8)])
+        self.assertTrue(self.no_overlap())
+
+    def test_cuts_land_on_frames(self):
+        self.add("wide30.mp4")
+        self.click(self.app.tl, self.app.t2x(1.2345), 5)
+        self.assertAlmostEqual(self.app.cur * 30, round(self.app.cur * 30), places=6)
+
+    def test_long_timeline_fits(self):
+        self.add("logo.png")
+        self.app.clips[0]["dur"] = 7200
+        self.app.zoom_fit()
+        self.assertLess(self.app.t2x(7200), self.app.tl.winfo_width())
+
+    def test_import_ignores_a_selected_caption(self):
+        self.app.add_text()
+        self.assertEqual(self.app.clips[0]["track"], 0)
+        self.app.clips[0]["track"] = 1
+        self.app.vtracks.append({"hidden": False})
+        self.assertEqual(self.add("wide30.mp4")[0]["track"], 0)
+
+    def test_times(self):
+        self.assertEqual([ce.fmt_time(t) for t in (0, 59.996, 61.5, 3599.999)],
+                         ["0:00.00", "1:00.00", "1:01.50", "1:00:00.00"])
 
 
 class Projects(Case):
@@ -820,15 +942,16 @@ class Inspector(Case):
         self.assertEqual(self.app.pfps, 60)
 
 
-def run_all(parts=7):
+def run_all(parts=10):
     """Runs all tests spread over several processes, which share the generated media."""
     names = [f"{case.__name__}.{n}" for case in Case.__subclasses__()
              for n in unittest.TestLoader().getTestCaseNames(case)]
     env = dict(os.environ, QEDIT_TEST_MEDIA=str(TMP), PYTHONIOENCODING="utf-8")
     t0 = time.perf_counter()
-    procs = [subprocess.Popen([sys.executable, __file__, *names[k::parts]], env=env, text=True,
+    n = -(-len(names) // parts)   # neighbours together: each class starts the app once per process
+    procs = [subprocess.Popen([sys.executable, __file__, *names[k:k + n]], env=env, text=True,
                               encoding="utf-8", stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-             for k in range(parts) if names[k::parts]]
+             for k in range(0, len(names), n)]
     bad = 0
     for p in procs:
         out = p.communicate()[0]
