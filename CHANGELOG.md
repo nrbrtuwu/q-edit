@@ -4,7 +4,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Dat
 GitHub releases. Versions 1.1.1 to 1.7.1 were put on GitHub together when the code was published.
 There is no 1.6.0 installer.
 
-## [3.0.0] - not released yet
+## [3.0.0] - 2026-12-25
 
 q-edit is written anew in Rust. The window and the video are drawn by the graphics card, with Vulkan or, where
 that is missing, Direct3D 12. [docs/PARITY.md](docs/PARITY.md) compares every feature of version 2.
@@ -32,7 +32,7 @@ that is missing, Direct3D 12. [docs/PARITY.md](docs/PARITY.md) compares every fe
 - Strong colour settings look slightly different from version 2.
 - Export presets you made in version 2 have to be made again.
 
-### Not tested yet
+### Hardly or not tested yet
 - Real microphones, NVIDIA and Intel graphics cards, Windows on ARM, files over 4 GB.
 
 ## [2.0.1] - 2026-12-25

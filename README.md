@@ -112,10 +112,6 @@ professional editor:
 
 ## Download and install
 
-> [!NOTE]
-> Version 3, described on this page, has not been released yet. The installers on the releases page are
-> version 2.0.1, which was written in Python. To try version 3 now, [build it](docs/BUILDING.md).
-
 Get the installer from the [latest release](https://github.com/nrbrtuwu/q-edit/releases/latest):
 
 | Your PC | File |
