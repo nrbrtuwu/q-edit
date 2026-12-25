@@ -82,8 +82,6 @@ pub fn ffmpeg(background: bool) -> Result<Command> {
 
 /// How much a program may write ahead of its reader: enough that the two hardly ever wait for each other.
 const PIPE: u32 = 1 << 20;
-/// The same for what a program reads: a few whole pictures, so that it never waits for the rest of one.
-const FEED: u32 = 16 << 20;
 
 /// A running program and what it writes. It is ended when this is dropped, when its `Cancel` is
 /// used, and at the latest together with q-edit itself; none of that ever waits.
@@ -103,14 +101,14 @@ impl Program {
 
     /// Starts a program that reads what is written into the file; closing that is the end of its input.
     pub fn feed(mut cmd: Command, cancel: &Cancel) -> Result<(Program, File)> {
-        let (theirs, ours) = pipe(FEED)?;
+        let (theirs, ours) = pipe()?;
         cmd.stdin(Stdio::from(theirs));
         Ok((Program::spawn(cmd, cancel)?, File::from(ours)))
     }
 
     fn spawn(mut cmd: Command, cancel: &Cancel) -> Result<Program> {
         cancel.check()?;
-        let (out, theirs) = pipe(PIPE)?;
+        let (out, theirs) = pipe()?;
         cmd.stdout(theirs).stderr(Stdio::piped());
         let name =
             Path::new(cmd.get_program()).file_stem().unwrap_or_default().to_string_lossy().into_owned();
@@ -266,10 +264,10 @@ impl Log {
 }
 
 /// (our reading end, the program's writing end)
-fn pipe(size: u32) -> Result<(File, OwnedHandle)> {
+fn pipe() -> Result<(File, OwnedHandle)> {
     let (mut r, mut w): (*mut c_void, *mut c_void) =
         (null::<c_void>().cast_mut(), null::<c_void>().cast_mut());
-    if unsafe { CreatePipe(&mut r, &mut w, null(), size) } == 0 {
+    if unsafe { CreatePipe(&mut r, &mut w, null(), PIPE) } == 0 {
         return Err(anyhow!(io::Error::last_os_error()));
     }
     Ok(unsafe { (File::from(OwnedHandle::from_raw_handle(r)), OwnedHandle::from_raw_handle(w)) })
