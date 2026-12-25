@@ -474,25 +474,24 @@ fn wait(app: &mut App, ui: &Ui) {
     }
 }
 
-/// The first audio track where these files find nothing in their way, or one more; None if they aren't only sound.
-fn room_for_sound(p: &Project, ids: &[MediaId], at: Time, rules: &Rules) -> Option<TrackRef> {
-    if ids.iter().any(|id| p.media(*id).is_none_or(|m| m.kind != MediaKind::Audio)) {
-        return None;
-    }
-    let new = half(p, ids, TrackKind::Audio, rules.still);
-    let tracks = &p.seq().audio;
+/// The first tracks where these files find nothing in their way, or new ones.
+pub fn room(app: &App, ids: &[MediaId], at: Time) -> TrackRef {
+    let (p, rules) = (app.ed.project(), Rules::of(app));
+    let mut new = half(p, ids, TrackKind::Video, rules.still);
+    new.extend(half(p, ids, TrackKind::Audio, rules.still));
+    let seq = p.seq();
     let free = |n: usize| {
         new.iter().all(|(r, c)| {
             let clash = |o: &Clip| o.start < c.end() + at && o.end() > c.start + at;
-            tracks.get(r.index + n).is_none_or(|t| !t.lock && !t.clips.iter().any(clash))
+            seq.tracks(r.kind).get(r.index + n).is_none_or(|t| !t.lock && !t.clips.iter().any(clash))
         })
     };
-    (0..=tracks.len()).find(|n| free(*n)).map(TrackRef::audio)
+    let most = seq.video.len().max(seq.audio.len());
+    TrackRef::video((0..most).find(|n| free(*n)).unwrap_or(most))
 }
 
 /// Puts media on the timeline as people want it (length of pictures, size in the frame) and selects it. `track` says
-/// where: picture on Vn, sound on An. `at` is ignored for Append. Without a track, sound that would cover other sound
-/// goes to the first track that is free there, or to a new one.
+/// where: picture on Vn, sound on An. `at` is ignored for Append.
 pub fn add_media(
     app: &mut App,
     ids: &[MediaId],
@@ -503,7 +502,6 @@ pub fn add_media(
 ) -> Vec<ClipId> {
     let rules = Rules::of(app);
     let new = app.ed.edit("Add clips", |p| {
-        let track = track.or_else(|| (mode == Place::Overwrite).then(|| room_for_sound(p, ids, at, &rules))?);
         media(p, ids, part, (at, track, mode), &rules)
     });
     if new.is_empty() && !ids.is_empty() {

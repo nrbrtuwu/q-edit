@@ -9,7 +9,7 @@ use crate::{App, safety};
 use anyhow::Context as _;
 use egui::Ui;
 use qedit_core::templates::{self, Template};
-use qedit_core::{ClipId, MediaId, Project, file};
+use qedit_core::{ClipId, MediaId, Project, Time, file};
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
@@ -230,6 +230,25 @@ impl SaveTemplate {
     }
 }
 
+/// A small PNG of only these clips, in the middle of the first one that can be seen.
+fn preview(p: &Project, clips: &[ClipId]) -> anyhow::Result<Vec<u8>> {
+    let mut p = p.clone();
+    for (_, t) in p.seq_mut().all_tracks_mut() {
+        t.clips.retain(|c| clips.contains(&c.id));
+    }
+    let seq = p.seq();
+    let first = seq.video.iter().flat_map(|t| &t.clips).min_by_key(|c| c.start).context("nothing to see")?;
+    let size = qedit_engine::export::Size::Short(270);
+    let frame = qedit_engine::export::Settings { size, ..Default::default() }.frame(seq, first.dur);
+    let t = seq.fps.floor(first.start + Time(first.dur.0 / 2));
+    let shot = qedit_engine::export::still(&p, seq.id, t, &frame, false)?;
+    let shot =
+        image::RgbaImage::from_raw(shot.width, shot.height, shot.rgba.to_vec()).context("no picture")?;
+    let mut png = std::io::Cursor::new(vec![]);
+    shot.write_to(&mut png, image::ImageFormat::Png)?;
+    Ok(png.into_inner())
+}
+
 impl Dialog for SaveTemplate {
     fn title(&self) -> Cow<'static, str> {
         "Save as template".into()
@@ -254,7 +273,13 @@ impl Dialog for SaveTemplate {
                 let (p, name, stretch) = (app.ed.project().clone(), self.name.clone(), self.stretch);
                 app.jobs.start(
                     "Saving the template",
-                    move |_| templates::save(&p, &clips, &name, stretch, None),
+                    move |_| {
+                        let picture = preview(&p, &clips);
+                        if let Err(e) = &picture {
+                            log::warn!("picture of the template: {e:#}");
+                        }
+                        templates::save(&p, &clips, &name, stretch, picture.ok().as_deref())
+                    },
                     |app, r| match r {
                         Ok(t) => app.toasts.good(format!("Template {} saved", t.name)),
                         Err(e) => app.toasts.error(e.to_string()),

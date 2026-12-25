@@ -891,7 +891,9 @@ fn open(app: &App) -> bool {
 fn put(app: &mut App, mode: Place) {
     let ids: Vec<MediaId> = app.sel.media.iter().collect();
     let at = app.playhead;
-    timeline::drops::add_media(app, &ids, Part::Both, at, None, mode);
+    // without a chosen track, nothing that is there gets lost
+    let track = app.sel.track.or_else(|| Some(timeline::drops::room(app, &ids, at)));
+    timeline::drops::add_media(app, &ids, Part::Both, at, track, mode);
 }
 
 /// Commands of this panel.
@@ -911,7 +913,7 @@ pub const CMDS: &[Cmd] = &[
     Cmd {
         id: "media-add",
         name: "Add at the playhead",
-        help: "Puts the selected media on the timeline, over what is there.",
+        help: "Puts the selected media on the chosen track, or on the first one with room for it.",
         menu: "Clip",
         at: 800,
         on: any,

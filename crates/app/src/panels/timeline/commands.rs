@@ -784,15 +784,11 @@ fn freeze(app: &mut App) {
         return;
     };
     let Some(m) = p.media_of(c) else { return };
-    let Some(tools) = qedit_media::Tools::get() else {
-        app.toasts.error("FFmpeg is missing.");
-        return;
-    };
-    // half a frame earlier, so that rounding never gives the next one
-    let half = m.info.fps.map_or(0.0, |f| 0.5 / f.as_f64());
-    let at = (c.source_time(t).secs() - half).max(0.0);
-    let (id, path, name) = (c.id, m.path.clone(), m.name.clone());
-    let (width, height) = (m.info.width, m.info.height);
+    // the same picture, in the same colours, as the viewer shows
+    let size = (m.info.width, m.info.height);
+    let spec = qedit_media::FrameSpec::of(m, false, c.source_time(t), m.info.fps.unwrap_or(seq.fps), size);
+    let (id, name) = (c.id, m.name.clone());
+    let info = MediaInfo { width: size.0, height: size.1, alpha: m.info.alpha, ..Default::default() };
     let still = format!("{} {}", name.rsplit_once('.').map_or(&*name, |x| x.0), clock(c.source_time(t)));
     app.jobs.start(
         "Freeze frame",
@@ -801,20 +797,15 @@ fn freeze(app: &mut App) {
             std::fs::create_dir_all(&dir)?;
             let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
             let file = dir.join(format!("frame-{}.png", stamp.as_millis()));
-            let done = qedit_media::command(&tools.ffmpeg, true)
-                .args(["-v", "error", "-y", "-ss", &format!("{at:.6}"), "-i"])
-                .arg(&path)
-                .args(["-frames:v", "1"])
-                .arg(&file)
-                .output()?;
-            anyhow::ensure!(file.exists(), "{}", String::from_utf8_lossy(&done.stderr).trim());
+            let frame = qedit_media::still(&spec)?;
+            let picture = image::RgbaImage::from_raw(frame.width, frame.height, frame.rgba());
+            picture.ok_or_else(|| anyhow::anyhow!("the picture is empty"))?.save(&file)?;
             Ok(file)
         },
         move |app, file| match file {
             Ok(file) => {
                 let new = app.ed.edit("Freeze frame", |p| {
                     let image = MediaId(p.new_id());
-                    let info = MediaInfo { width, height, ..Default::default() };
                     p.media.push(Media {
                         id: image,
                         path: file,
