@@ -35,6 +35,10 @@ ce.MODELS_DIR = TMP / "models"
 ce.RECOVERY_DIR = TMP / "recovery"
 
 
+REAL_DETECT = ce.detect_encoders   # test-encodes with every GPU encoder: once is enough
+ce.detect_encoders = lambda: ([c for c in ce.CODECS if c[1] in ("libx264", "libx265")], "libopus")
+
+
 def make_media():
     """Small test files: what each one is for is in its name."""
     def ff(out, *args):
@@ -55,6 +59,14 @@ def make_media():
        "-c:v", "libx264", "-crf", "8", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac",
        "-b:a", "192k")
     ff("white.mp4", "-f", "lavfi", "-i", "color=c=white:s=320x180:r=30:d=6", *x264)
+    # white flash and beep at 3.0 s. "screen": no new frames from 0.5 to 3 s (a still screen);
+    # "late": the sound only starts at 0.5 s
+    flash = "color=black:s=320x180:r=30:d=5,drawbox=c=white:t=fill:enable='between(t,2.99,3.3)'"
+    beep = "aevalsrc='0.6*sin(2*PI*1000*t)*between(t,{0},{0}+0.3)':d={1}:s=48000"
+    ff("screen.mp4", "-f", "lavfi", "-i", flash + ",select='lt(t,0.5)+gte(t,2.99)'", "-f", "lavfi",
+       "-i", beep.format(3, 5), "-fps_mode", "vfr", *x264, "-c:a", "aac")
+    ff("late.mp4", "-f", "lavfi", "-i", flash, "-itsoffset", "0.5", "-f", "lavfi",
+       "-i", beep.format(2.5, 4.5), *x264, "-c:a", "aac")
     Image.new("RGB", (400, 300), "#ff8800").save(TMP / "logo.png")
     Image.new("RGB", (64, 64), "red").save(TMP / "cover.png")
     ff("song with cover.mp3", "-i", media("music.wav"), "-i", media("cover.png"), "-map", "0", "-map",
@@ -199,14 +211,14 @@ class Case(unittest.TestCase):
         diff = max(ImageStat.Stat(ImageChops.difference(a, b)).mean)
         self.assertLess(diff, limit, f"preview and export differ by {diff:.1f}")
 
-    def export(self, name="out.mp4", **settings):
+    def export(self, name="out.mp4", kbps=0, **settings):
         """Exports through the app and returns the file's probe."""
         out = TMP / name
         s = dict(preset="Custom", container="mp4", codec="libx264", speed=0, mode="quality",
                  quality=60, target="9.5", fps="Source", audio="AAC", abr="128")
         s.update(settings)
         codec = next(c for c in ce.CODECS if c[1] == s["codec"])
-        self.app.start_export(str(out), s, codec, 0)
+        self.app.start_export(str(out), s, codec, kbps)
         self.wait(lambda: self.app.export_proc is None, 60)
         self.assertEqual([b for b in self.boxes if b[0] == "showerror"], [])
         return ce.probe(str(out))
@@ -509,6 +521,12 @@ class Picture(Case):
         self.app.fetch_frame()
         self.wait(lambda: self.app.frame is not None)
 
+    def test_big_text_and_backslashes(self):
+        self.add("white.mp4")
+        self.app.add_text()
+        self.app.clips[-1].update(caption="D:\\new", zoom=2.5)
+        self.assertSamePicture(1.0, limit=4.0)
+
 
 class Export(Case):
     def test_export(self):
@@ -588,6 +606,72 @@ class Export(Case):
                                ["-filter_complex", "x" * 40000, "out"])
         self.assertLess(len(subprocess.list2cmdline(cmd)), 30000)
         self.assertEqual(os.path.normcase(cwd), os.path.normcase(str(TMP)))
+
+    def flash_and_beep(self, path):
+        """When the picture turns white and when the beep starts, in seconds."""
+        greys = self.greys(path)
+        raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-ac", "1", "-af",
+                              "aresample=48000:async=1:first_pts=0", "-f", "s16le", "-"],
+                             capture_output=True).stdout
+        a = ce.array("h", raw)
+        return (next(i for i, g in enumerate(greys) if g > 128) / 30,
+                next(i for i, v in enumerate(a) if abs(v) > 3000) / 48000)
+
+    def test_picture_and_sound_stay_in_sync(self):
+        for name in ("screen.mp4", "late.mp4"):
+            for inp in (0.0, 1.5):
+                self.app.reset_project()
+                self.app.start_project(None, (320, 180))
+                for c in self.add(name):
+                    c.update(inp=inp, dur=c["dur"] - inp)
+                self.app.pfps = 30.0
+                self.export("sync.mp4")
+                flash, beep = self.flash_and_beep(TMP / "sync.mp4")
+                self.assertAlmostEqual(flash, 3.0 - inp, delta=0.05, msg=f"{name} from {inp}")
+                self.assertAlmostEqual(beep, 3.0 - inp, delta=0.05, msg=f"{name} from {inp}")
+
+    def test_waveform_of_late_sound(self):
+        peaks = ce.extract_peaks(media("late.mp4"))
+        self.assertAlmostEqual(next(i for i, v in enumerate(peaks) if v > 60) / ce.PEAKS_PER_SEC, 3.0,
+                               delta=0.05)
+
+    def test_colours(self):
+        """A picture and a normal video keep their colour, and the file says how to read it."""
+        color = (200, 60, 40)
+        Image.new("RGB", (1280, 720), color).save(TMP / "flat.png")
+        self.app.set_frame((1280, 720))
+        self.add("flat.png")
+        self.app.clips[0]["dur"] = 0.5
+        for opacity in (100, 99.9):   # 99.9: the way through RGBA
+            self.app.clips[0]["opacity"] = opacity
+            self.export("flat.mp4", quality=95)
+            tags = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=color_space,"
+                                   "color_transfer,color_primaries,color_range", "-of", "csv=p=0",
+                                   str(TMP / "flat.mp4")], capture_output=True, text=True).stdout
+            self.assertEqual(tags.strip(), "tv,bt709,bt709,bt709")
+            got = ce.grab_frame(str(TMP / "flat.mp4"), 0.2).getpixel((640, 360))
+            self.assertLess(max(abs(a - b) for a, b in zip(got, color)), 5, got)
+
+    def test_too_big_for_the_target_is_done_again(self):
+        self.add("wide60_two_sounds.mp4")
+        real, sizes = os.path.getsize, []
+
+        def getsize(p):   # the first try comes out twice as big as asked for
+            if "exporting" in str(p):
+                sizes.append(1)
+                return 2 * 1048576 if len(sizes) == 1 else real(p)
+            return real(p)
+        ce.os.path.getsize = getsize
+        try:
+            self.export("small.mp4", mode="size", target="1", kbps=900)
+        finally:
+            ce.os.path.getsize = real
+        self.assertEqual(len(sizes), 2)
+        self.assertLess(self.app.export_args[3], 500)
+
+    def test_encoders_are_found(self):
+        codecs, _ = REAL_DETECT()
+        self.assertIn("libx264", [c[1] for c in codecs])
 
 
 class Inspector(Case):
