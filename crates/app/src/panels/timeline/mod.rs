@@ -7,7 +7,7 @@ mod clip;
 mod commands;
 mod dialogs;
 mod draw;
-mod drops;
+pub(crate) mod drops;
 mod heads;
 mod menus;
 mod mouse;
