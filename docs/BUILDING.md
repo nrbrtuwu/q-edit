@@ -23,6 +23,9 @@ Set `QEDIT_HOME` to a folder of your own to keep a development build away from t
 `%APPDATA%\q-edit`. The C runtime is linked into the program (`.cargo/config.toml`), so q-edit.exe needs no
 Visual C++ package. Its icons, version and manifest are written by `crates/app/build.rs`.
 
+The release profile uses thin LTO with 4 code units: full LTO with one unit made q-edit.exe only 5 % smaller
+(23.8 instead of 25.2 million bytes) and took twice as long to build.
+
 ## Installers
 
 ```powershell
