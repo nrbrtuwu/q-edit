@@ -162,6 +162,8 @@ settings! {
         snap_marks: bool = true;
         /// Selecting a video also selects its sound, and the other way round.
         linked: bool = true;
+        /// A click on an empty place also moves the playhead there.
+        click_seeks: bool = true;
         /// What the ruler counts in.
         ruler: Ruler = Ruler::Auto;
     }

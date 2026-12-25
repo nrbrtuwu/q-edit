@@ -241,7 +241,7 @@ pub(crate) fn keys(app: &mut App, ctx: &Context, before_panels: bool) {
     if before_panels != (typing || focused.is_none()) || app.dialogs.any() || Popup::is_any_open(ctx) {
         return;
     }
-    let dragging = app.ed.editing() && ctx.input(|i| i.pointer.any_down());
+    let dragging = (app.ed.editing() || app.drag_cancelled()) && ctx.input(|i| i.pointer.any_down());
     let passed = ctx.data(|d| d.get_temp::<Id>(Id::unique("pass keys")));
     let taken = |k: Key| {
         use Key::*;

@@ -278,6 +278,9 @@ pub struct Track {
     pub pan: f64,
     /// Music: gets quieter while the other audio tracks are heard.
     pub duck: bool,
+    /// Colour of its header, and of its clips for those who like it that way.
+    #[serde(skip_serializing_if = "is_default")]
+    pub label: Label,
     /// Height on the timeline, in points.
     pub height: f32,
     /// Sorted by start; two clips never overlap.
@@ -295,6 +298,7 @@ impl Default for Track {
             gain: 0.0,
             pan: 0.0,
             duck: false,
+            label: Label::None,
             height: 56.0,
             clips: vec![],
         }
