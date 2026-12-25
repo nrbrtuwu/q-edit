@@ -1198,6 +1198,81 @@ class Inspector(Case):
         self.assertEqual(self.app.pfps, 60)
 
 
+class Transitions(Case):
+    def two(self, kind="Dissolve", secs=1.0):
+        """A white clip, then a video, that comes in at 2.0 s."""
+        self.add("white.mp4", "wide30.mp4")
+        a, b = sorted((c for c in self.app.clips if c["kind"] == "v"), key=lambda c: c["start"])
+        a["dur"] = b["start"] = 2.0
+        for c in self.app.clips:
+            if c["link"] == b["link"]:
+                c.update(start=2.0, trans=secs, trans_kind=kind)
+        return a, b
+
+    def test_transitions_match_the_export(self):
+        a, b = self.two()
+        for kind in ce.TRANSITIONS:
+            b["trans_kind"] = kind
+            for t in (2.0, 2.3, 2.7, 3.1):
+                with self.subTest(kind, t=t):
+                    self.assertSamePicture(t, limit=5.0)
+
+    def test_dissolve_is_even_and_has_the_right_length(self):
+        self.add("white.mp4", "numbered.mp4")
+        a, b = sorted((c for c in self.app.clips if c["kind"] == "v"), key=lambda c: c["start"])
+        a["dur"] = 2.0
+        self.app.clips = [a, b]
+        b.update(start=2.0, dur=2.0, inp=10.0, trans=1.0)   # greys 20, 24, 28, ... from its start
+        self.export("dissolve.mp4")
+        g = self.greys(media("dissolve.mp4"))
+        self.assertEqual(len(g), 120)
+        self.assertGreater(min(g[:60]), 230)
+        for n in (6, 15, 24):   # 235 (white) goes over into the grey of that frame
+            grey = 20 + 4 * n
+            self.assertAlmostEqual(g[60 + n], 235 + (grey - 235) * n / 30, delta=9)
+        self.assertAlmostEqual(g[95], 20 + 4 * 35, delta=4)
+
+    def test_long_edit_with_transitions(self):
+        self.cuts([(i * 0.4, 0.3) for i in range(30)])
+        self.app.select({c["id"] for c in self.app.clips})
+        self.app.add_transition(seconds=0.1)
+        self.assertEqual(sum(1 for c in self.app.clips if c["kind"] == "v" and c.get("trans")), 29)
+        p = self.export("many dissolves.mp4")
+        self.assertAlmostEqual(p["dur"], 9.0, delta=0.05)
+
+    def test_sound_fades_over(self):
+        self.add("tone.wav", drop=(0, 0))
+        self.add("music.wav", drop=(2, 0))
+        self.app.clips[1].update(trans=1.0)
+        self.export("mix.wav", container="wav")
+        with wave.open(media("mix.wav")) as w:
+            a = array("h")
+            a.frombytes(w.readframes(w.getnframes()))
+
+        def level(t):
+            return max(map(abs, a[int(t * 48000) * 2:int((t + 0.02) * 48000) * 2])) / 32768
+        old, new = level(1.9), level(3.1)
+        self.assertGreater(old, 3 * new)
+        self.assertAlmostEqual(level(2.5), (old + new) / 2, delta=0.02)
+
+    def test_add_and_remove(self):
+        self.add("wide30.mp4", "wide30.mp4")
+        self.app.cur = 3.5
+        self.app.add_transition()
+        self.assertEqual([c.get("trans") for c in self.app.clips], [None, None, 0.5, 0.5])
+        self.app.cur = 5.0
+        self.app.split()   # the piece on the right doesn't dissolve again
+        self.assertEqual(sum(1 for c in self.app.clips if c.get("trans")), 2)
+        self.app.cur = 4.0
+        self.app.add_transition()
+        self.assertFalse(any(c.get("trans") for c in self.app.clips))
+        self.app.undo()
+        self.assertEqual(sum(1 for c in self.app.clips if c.get("trans")), 2)
+        self.app.select({self.app.clips[0]["id"]})
+        self.app.add_transition()
+        self.assertIn("two clips that touch", self.app.status.cget("text"))
+
+
 class Sound(Case):
     def level(self, t0, t1, path=None):
         """Loudest sample (0-1) of an exported sound between two times."""
@@ -1448,7 +1523,7 @@ class Captions(Case):
 
 def run_all(parts=11):
     """Runs all tests spread over several processes, which share the generated media."""
-    slow = {"Picture", "Export", "Sound"}   # these render: about three times as long as the others
+    slow = {"Picture", "Export", "Sound", "Transitions"}   # these render: about three times as long as the others
     names = [(f"{case.__name__}.{n}", 3 if case.__name__ in slow else 1)
              for case in Case.__subclasses__() for n in unittest.TestLoader().getTestCaseNames(case)]
     # neighbours together, as each class starts the app once per process

@@ -252,7 +252,7 @@ CLIP_DEFAULTS = {"zoom": 1.0, "pos_x": 0.0, "pos_y": 0.0, "rotation": 0.0, "flip
                  "flip_v": False, "crop_l": 0.0, "crop_r": 0.0, "crop_t": 0.0, "crop_b": 0.0,
                  "opacity": 100.0, "fade_in": 0.0, "fade_out": 0.0, "volume": 0.0, "pan": 0.0,
                  "bright": 0.0, "contrast": 0.0, "satur": 0.0, "temp": 0.0, "blur_bg": False,
-                 "slow_zoom": 0.0, "clean": False, "speed": 100.0, "keep_pitch": True, "highlight": True, "hl_color": "Yellow",
+                 "slow_zoom": 0.0, "trans": 0.0, "trans_kind": "Dissolve", "clean": False, "speed": 100.0, "keep_pitch": True, "highlight": True, "hl_color": "Yellow",
                  "font": "Montserrat SemiBold", "text_color": "#FFFFFF", "outline": 100.0,
                  "outline_color": "#000000", "box": 0.0, "box_color": "#000000", "upper": False}
 THUMB_H = 72          # height thumbnails are extracted at
@@ -271,6 +271,9 @@ FILTERS = {"None": {}, "Vivid": {"contrast": 12.0, "satur": 30.0},
            "Faded": {"contrast": -25.0, "bright": 8.0, "satur": -20.0},
            "Night": {"bright": -20.0, "contrast": 10.0, "temp": -30.0},
            "Old film": {"satur": -65.0, "temp": 60.0, "contrast": -8.0}}
+# how a clip comes in over the one before it: which way it slides, as shares of the frame
+TRANSITIONS = {"Dissolve": None, "Slide from the right": (1, 0), "Slide from the left": (-1, 0),
+               "Slide from below": (0, 1), "Slide from above": (0, -1)}
 TRACK_DB = (6, 3, 0, -3, -6, -10, -15, -20, -30)
 # glyphs from Segoe Fluent Icons / Segoe MDL2 Assets (built into Windows 10/11)
 ICON = {k: chr(int(v, 16)) for k, v in dict(
@@ -565,8 +568,21 @@ def open_picture(path):
 
 
 def fades(c):
-    """(fade in, fade out) in seconds, never longer than the clip: FFmpeg refuses that."""
-    return min(cp(c, "fade_in"), c["dur"]), min(cp(c, "fade_out"), c["dur"])
+    """(fade in, fade out) in seconds, never longer than the clip: FFmpeg refuses that. The new
+    clip of a dissolve fades in over the old one, and so does the sound of any transition."""
+    fi = cp(c, "fade_in")
+    if c["kind"] == "a" or cp(c, "trans_kind") == "Dissolve":
+        fi = max(fi, cp(c, "trans"))
+    return min(fi, c["dur"]), min(cp(c, "fade_out"), c["dur"])
+
+
+def slide_in(c, local):
+    """(x, y) share of the frame a clip is still away from its place, `local` s after its start."""
+    way, d = TRANSITIONS.get(cp(c, "trans_kind")), min(cp(c, "trans"), c["dur"])
+    if not way or not d or local >= d:
+        return 0.0, 0.0
+    rest = (1 - max(local, 0.0) / d) ** 3
+    return way[0] * rest, way[1] * rest
 
 
 def long_cmd(cmd):
@@ -2860,6 +2876,7 @@ class App:
                       ("Add text", "T", self.add_text),
                       ("Auto captions…", "", self.auto_captions),
                       ("Edit all captions…", "", self.edit_captions), None,
+                      ("Add / remove a transition", "Ctrl+T", self.add_transition),
                       ("Cut out pauses…", "", self.cut_pauses),
                       ("Auto volume", "", self.auto_volume),
                       ("Cut out the marked part", "Ctrl+Shift+X", self.cut_marked),
@@ -3087,6 +3104,7 @@ class App:
                 ("Ctrl+C", "Copy", self.copy_sel),
                 ("Ctrl+X", "Cut", lambda: self.copy_sel(True)),
                 ("Ctrl+V", "Paste at the playhead", self.paste),
+                ("Ctrl+T", "Add or remove a transition at the cut", self.add_transition),
                 ("Ctrl+Shift+X", "Cut out everything between the in and out marks", self.cut_marked),
                 ("Ctrl+Z", "Undo", self.undo),
                 ("Ctrl+Y / Ctrl+Shift+Z", "Redo", self.redo)]),
@@ -3366,7 +3384,7 @@ class App:
                 link = self.cut_links.setdefault(c["link"], self.new_id()) if c["link"] else None
                 right = dict(c, id=self.new_id(), start=e, inp=c["inp"] + (e - cs) * spd(c),
                              dur=ce - e, link=link)
-                right.pop("fade_in", None)
+                [right.pop(k, None) for k in ("fade_in", "trans", "trans_kind")]
                 self.clips.append(right)
                 c["dur"] = s - cs
                 c.pop("fade_out", None)
@@ -3395,6 +3413,35 @@ class App:
                 c["track"] -= 1
         self.commit(before)
 
+    def add_transition(self, kind="Dissolve", seconds=0.5):
+        """Edit > Transition: the selected clips (or the one that starts nearest to the playhead)
+        come in over the clip before them. Again with the same kind takes it away; kind None too."""
+        clips = [c for c in self.clips if c["kind"] == "v" and "caption" not in c]
+        if not any(c["id"] in self.sel for c in clips):
+            clips = sorted((c for c in clips if self.before_it(c)),
+                           key=lambda c: abs(c["start"] - self.cur))[:1]
+        else:
+            clips = [c for c in clips if c["id"] in self.sel]
+        clips = [c for c in clips if self.before_it(c) or c.get("trans")]
+        if not clips:
+            self.status.config(text="A transition goes between two clips that touch: click the second "
+                                    "one first")
+            return
+        self.pause()
+        before = self.snapshot()
+        if all(c.get("trans") and cp(c, "trans_kind") == kind for c in clips):
+            kind = None
+        for i in {i for c in clips for i in self.linked(c)}:
+            c = self.by_id(i)
+            self.set_prop(c, "trans", min(c.get("trans") or seconds, c["dur"]) if kind else 0.0)
+            self.set_prop(c, "trans_kind", kind or "Dissolve")
+        self.commit(before)
+        self.refresh_inspector(force=True)
+        n = len(clips)
+        if kind:
+            self.status.config(text=f"{n} transition{'' if n == 1 else 's'} added   ·   its length is in "
+                                    f"the inspector under Fade")
+
     def split(self):
         t = self.cur
         hit = [c for c in self.clips if c["start"] + 0.01 < t < c["start"] + c["dur"] - 0.01]
@@ -3409,7 +3456,7 @@ class App:
             link = newlink.setdefault(c["link"], self.new_id()) if c["link"] else None
             right = dict(c, id=self.new_id(), start=t, inp=c["inp"] + k * spd(c),
                          dur=c["dur"] - k, link=link)
-            right.pop("fade_in", None)   # each fade stays at its own end; none at the cut
+            [right.pop(k, None) for k in ("fade_in", "trans", "trans_kind")]   # each fade stays at its own end; none at the cut
             self.clips.append(right)
             c["dur"] = k
             c.pop("fade_out", None)
@@ -3800,7 +3847,8 @@ class App:
                           ("temp", "Temperature", -100, 100, 1, "{:+.0f}", True)]),
               ("Composite", [("opacity", "Opacity", 0, 100, 0.5, "{:.0f}%", True)]),
               ("Fade", [("fade_in", "Fade in", 0, 10, 0.02, "{:.2f} s", True),
-                        ("fade_out", "Fade out", 0, 10, 0.02, "{:.2f} s", True)]),
+                        ("fade_out", "Fade out", 0, 10, 0.02, "{:.2f} s", True),
+                        ("trans", "Transition", 0, 3, 0.02, "{:.2f} s", True)]),
               ("Motion", [("speed", "Speed", 10, 400, 0.5, "{:.0f}%", True),
                           ("slow_zoom", "Slow zoom", -60, 60, 1, "{:+.0f}%", True)])],
         "c": [("Caption", []),
@@ -3985,6 +4033,14 @@ class App:
                     self.btn(row, "Cut out pauses…", self.cut_pauses, style="ToolText.TButton",
                              tip="Removes the parts where nobody talks").pack(side="left", padx=(4, 0))
                     r += 2
+                if kind == "v" and title == "Fade":
+                    self.trans_var = tk.StringVar(value="Dissolve")
+                    tb = ttk.Combobox(body, textvariable=self.trans_var, values=list(TRANSITIONS),
+                                      state="readonly", width=20)
+                    tb.grid(row=r, column=1, columnspan=3, sticky="ew", pady=(2, 0))
+                    tb.bind("<<ComboboxSelected>>", lambda e: self.pick_transition())
+                    Tip(tb, "How this clip comes in over the one before it")
+                    r += 1
                 if title == "Colour":
                     ttk.Label(body, text="Filter", style="PanelMuted.TLabel").grid(row=r, column=0,
                                                                                    sticky="w")
@@ -4096,6 +4152,7 @@ class App:
                 f.hi = max(0.1, min(10.0, c["dur"]))
             f.show(cp(c, key))
         if self.insp_kind == "v":
+            self.trans_var.set(cp(c, "trans_kind"))
             self.filter_var.set(next((n for n, f in FILTERS.items()
                                       if all(cp(c, k) == f.get(k, 0.0) for k in COLOURS)), "Own"))
         if self.insp_kind == "c":
@@ -4133,13 +4190,16 @@ class App:
             return
         if isinstance(CLIP_DEFAULTS[key], float):
             value = float(value)
-            if key in ("fade_in", "fade_out"):
+            if key in ("fade_in", "fade_out", "trans"):
                 value = min(max(value, 0.0), min(c["dur"] for c in clips))
         if self.insp_before is None:
             self.insp_before = self.snapshot()
         if key in ("speed", "keep_pitch"):   # a clip's picture and sound stay in sync
             ids = {i for c in clips for i in self.linked(c)}
             clips = [c for c in self.clips if c["id"] in ids and not self.media[c["path"]]["image"]]
+        if key in ("trans", "trans_kind"):
+            ids = {i for c in clips for i in self.linked(c)}
+            clips = [c for c in self.clips if c["id"] in ids]
         if key == "speed":
             self.set_speed(clips, value)
         for c in clips:
@@ -4148,7 +4208,7 @@ class App:
         if self.insp_job:
             self.root.after_cancel(self.insp_job)
         self.insp_job = self.root.after(500, self.insp_commit)
-        if key in ("volume", "fade_in", "fade_out", "speed"):   # the ones drawn on the timeline
+        if key in ("volume", "fade_in", "fade_out", "speed", "trans"):   # the ones drawn on the timeline
             self.draw_timeline_soon()
         if self.player:
             # restarting playback on every slider step would stall it; wait until it rests
@@ -4157,6 +4217,14 @@ class App:
             self.replay_job = self.root.after(300, self.replay)
         elif kind in ("v", "c"):
             self.queue_live()
+
+    def pick_transition(self):
+        clips = self.insp_clips("v")
+        if clips and not clips[0].get("trans"):
+            self.insp_set("v", "trans", 0.5)
+        self.insp_set("v", "trans_kind", self.trans_var.get())
+        self.insp_end()
+        self.refresh_inspector(force=True)
 
     def pick_filter(self):
         look = FILTERS[self.filter_var.get()]
@@ -4304,7 +4372,7 @@ class App:
         before = self.snapshot()
         keys = {k for _, rows in self.INSPECTOR[kind] for k, *_ in rows} | {"keep_pitch", "clean"}
         keys |= set(TEXT_LOOK) if kind == "c" else set()
-        keys |= {"flip_h", "flip_v", "blur_bg"} if kind == "v" else set()
+        keys |= {"flip_h", "flip_v", "blur_bg", "trans_kind"} if kind == "v" else set()
         keys -= {"pos_y"} if kind == "c" else set()   # captions belong near the bottom
         ids = {i for c in clips for i in self.linked(c)}
         self.set_speed([c for c in self.clips if c["id"] in ids], 100.0)   # back to full length
@@ -4437,6 +4505,11 @@ class App:
                     xa, xb = self.t2x(a), self.t2x(b)
                     c.create_polygon(xa, cy0, xb, cy0, xa, cy1, fill="#000000", stipple="gray50",
                                      outline="")
+            if cl.get("trans"):   # a bow tie: the old clip gets thinner while the new one grows
+                xb = min(self.t2x(cl["start"] + cl["trans"]), x1)
+                if xb > HEAD_W and X0 >= HEAD_W - 1:
+                    c.create_polygon(X0 + 1, cy0, xb, cy1, xb, cy0, X0 + 1, cy1, fill="#ffffff",
+                                     stipple="gray50", outline="")
             if name_h:
                 c.create_rectangle(x0 + 1, cy1 - name_h, x1 - 1, cy1, fill=dark, outline="")
             if off:
@@ -4937,6 +5010,14 @@ class App:
             menu.add_command(label="Unlink" if any(c["link"] for c in chosen) else
                              "Link selected clips", command=self.toggle_link,
                              state="normal" if len(chosen) > 1 or cl["link"] else "disabled")
+            if any(c["kind"] == "v" and "caption" not in c and (self.before_it(c) or c.get("trans"))
+                   for c in chosen):
+                trans = tk.Menu(menu, tearoff=0, bg=FIELD, fg=FG, activebackground=ACCENT,
+                                activeforeground="white", bd=0, font=UI_FONT)
+                for name in TRANSITIONS:
+                    trans.add_command(label=name, command=lambda n=name: self.add_transition(n))
+                trans.add_command(label="None", command=lambda: self.add_transition(None))
+                menu.add_cascade(label="Transition from the clip before", menu=trans)
             sound = "normal" if self.sounds_of(chosen) else "disabled"
             menu.add_command(label="Auto captions…", command=self.auto_captions,
                              state="normal" if self.caption_sources() else "disabled")
@@ -4998,7 +5079,7 @@ class App:
         frames or clicks. Clips that follow each other on a track and look alike (same size and
         place) are joined into one stream first: an overlay per clip made long edits slow and took
         gigabytes of memory."""
-        inputs, parts, seen = [], [], {}
+        inputs, parts, seen, tails = [], [], {}, self.tails()
         rate = Fraction(fps)
         tb = f"{rate.denominator}/{rate.numerator}"   # one frame
 
@@ -5027,7 +5108,7 @@ class App:
         def spans(kind, i):
             for c in sorted((c for c in self.clips if (c["kind"], c["track"]) == (kind, i)),
                             key=lambda c: c["start"]):
-                s, e = max(c["start"], t0), min(c["start"] + c["dur"], t1)
+                s, e = max(c["start"], t0), min(c["start"] + c["dur"] + tails.get(c["id"], 0), t1)
                 if e > s and not self.offline(c):
                     yield c, s, e
 
@@ -5072,8 +5153,13 @@ class App:
                     # position is in frame pixels (Y up, like DaVinci); scaled for small previews
                     c, k = run["clips"][0][0], W / max(self.vw, 1)
                     px, py = run["look"][1:] if run["look"] else (cp(c, "pos_x"), cp(c, "pos_y"))
-                    parts.append(f"{vout}[v{n}]overlay=(W-w)/2+{px * k:.2f}:"
-                                 f"(H-h)/2-{py * k:.2f}:eof_action=pass[o{n}]")
+                    way, sx, sy = TRANSITIONS.get(cp(c, "trans_kind")), "", ""
+                    if way and c.get("trans"):   # like slide_in()
+                        rest = (f"pow(1-clip((t+{t0 - c['start']:.4f})/{min(c['trans'], c['dur']):.4f}"
+                                f",0,1),3)")
+                        sx, sy = (f"+{side}*{by}*{rest}" if by else "" for side, by in zip("WH", way))
+                    parts.append(f"{vout}[v{n}]overlay=x='(W-w)/2+{px * k:.2f}{sx}':"
+                                 f"y='(H-h)/2-{py * k:.2f}{sy}':eof_action=pass[o{n}]")
                     vout = f"[o{n}]"
                     n += 1
                 if caps:
@@ -5097,7 +5183,7 @@ class App:
                     i, skip = source(c, s, e)
                     chain = (f"[{i}:a:{c.get('stream', 0)}]aresample=48000:async=1:first_pts=0,"
                              f"atrim=start={skip:.6f},asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:"
-                             f"channel_layouts=stereo,{self.audio_chain(c, s)}apad,"
+                             f"channel_layouts=stereo,{self.audio_chain(c, s, tails.get(c['id'], 0))}apad,"
                              f"atrim=end_sample={b - a}")
                     if runs and runs[-1]["end"] == a:
                         runs[-1]["chains"].append(chain)
@@ -5130,6 +5216,22 @@ class App:
             mix(labels or music, "[amix]", "," + LIMIT)
             aout = "[amix]"
         return inputs, parts, vout, aout, len(seen)
+
+    def before_it(self, c):
+        """The clip that ends where this one starts, on the same track."""
+        return next((o for o in self.clips if (o["kind"], o["track"]) == (c["kind"], c["track"])
+                     and o is not c and "caption" not in o
+                     and abs(o["start"] + o["dur"] - c["start"]) < 0.4 / max(self.pfps, 1)), None)
+
+    def tails(self):
+        """{clip id: seconds it goes on under the next clip, while that one comes in}."""
+        out = {}
+        for c in self.clips:
+            if c.get("trans") and "caption" not in c:
+                o = self.before_it(c)
+                if o:
+                    out[o["id"]] = min(c["trans"], c["dur"])
+        return out
 
     def windows(self, t0, t1, fps, kinds="va", first=6, most=12):
         """Cuts t0..t1 into stretches that need only a few files open at a time (the first one
@@ -5299,9 +5401,8 @@ class App:
         f.append(f"scale={w}:{h}:in_color_matrix={matrix}"
                  f"{'' if rgba and not zooms and not own_bg else ':' + to709},setsar=1")
         if zooms:
-            total = max(1, round(c["dur"] * float(Fraction(fps))) - 1)
-            k = zooms / 100
-            at = f"min(1,(on-1+{first})/{total})"
+            rate, k = float(Fraction(fps)), zooms / 100
+            at = f"min(1,(on-1+{(s - c['start']) * rate:.3f})/{c['dur'] * rate:.3f})"
             z = f"(1+{k:.4f}*{at})" if k > 0 else f"(1+{-k:.4f}*(1-{at}))"
             lo, hi = f"(0.5-0.5/{z})", f"(0.5+0.5/{z})"
             f.append(f"format={'yuva420p' if m.get('alpha') else 'yuv420p'},perspective=eval=frame:"
@@ -5340,8 +5441,9 @@ class App:
             f.append(f"lutyuv=y='clip((val-125.5)*{k:.4f}+{125.5 + add * 219:.3f},16,235)':u={uv}:v={uv}")
         return ",".join(f)
 
-    def audio_chain(self, c, s):
-        """Speed, volume, pan and fades for one audio clip ('' or filters ending in a comma)."""
+    def audio_chain(self, c, s, tail=0):
+        """Speed, volume, pan and fades for one audio clip ('' or filters ending in a comma).
+        tail = seconds it goes on, getting quieter, while the next clip comes in."""
         f = speed_filters(c)
         if cp(c, "clean"):
             f += CLEAN_VOICE
@@ -5352,12 +5454,14 @@ class App:
         if pan:
             f.append(f"pan=stereo|c0={min(1.0, 1 - pan):.3f}*c0|c1={min(1.0, 1 + pan):.3f}*c1")
         fi, fo = fades(c)
-        if fi or fo:   # on clip time, then back to 0 so adelay / amix line up as before
+        if fi or fo or tail:   # on clip time, then back to 0 so adelay / amix line up as before
             f.append(f"asetpts=PTS-STARTPTS+{s - c['start']:.3f}/TB")
             if fi:
                 f.append(f"afade=t=in:st=0:d={fi:.3f}")
             if fo:
                 f.append(f"afade=t=out:st={c['dur'] - fo:.3f}:d={fo:.3f}")
+            elif tail:
+                f.append(f"afade=t=out:st={c['dur']:.3f}:d={tail:.3f}")
             f.append("asetpts=PTS-STARTPTS")
         return "".join(x + "," for x in f)
 
@@ -5391,13 +5495,16 @@ class App:
     # ---------- live preview ----------
     def visible_layers(self, t):
         """Visual clips under time t, bottom track first: what graph() overlays there."""
+        tails, clips = self.tails(), sorted(self.clips, key=lambda c: c["start"])
         return [c for ti, tr in enumerate(self.vtracks) if not tr["hidden"]
-                for c in self.clips if c["kind"] == "v" and c["track"] == ti
-                and c["start"] <= t < c["start"] + c["dur"] and not self.offline(c)]
+                for c in clips if c["kind"] == "v" and c["track"] == ti
+                and c["start"] <= t < c["start"] + c["dur"] + tails.get(c["id"], 0)
+                and not self.offline(c)]
 
     def src_key(self, c, t):
-        image = self.media[c["path"]]["image"]
-        return c["path"], 0.0 if image else round(c["inp"] + (t - c["start"]) * spd(c), 3)
+        m = self.media[c["path"]]
+        at = min(c["inp"] + (t - c["start"]) * spd(c), max((m["dur"] or 0) - 0.05, 0.0))
+        return c["path"], 0.0 if m["image"] else round(at, 3)
 
     def live_preview(self):
         """Composites the preview frame in memory from cached source frames, following graph():
@@ -5438,6 +5545,7 @@ class App:
                 im = im.resize(size, Image.BILINEAR, box=(iw * i, ih * i, iw * (1 - i), ih * (1 - i)))
             place = (cp(c, "pos_x"), cp(c, "pos_y"))
             local = t - c["start"]
+            away = slide_in(c, local)
             alpha = cp(c, "opacity") / 100
             fi, fo = fades(c)
             if fi and local < fi:
@@ -5461,8 +5569,8 @@ class App:
                 mask = im
             elif im.mode == "RGBA":
                 mask = im
-            out.paste(im, (round((W - im.width) / 2 + place[0] * k),
-                           round((H - im.height) / 2 - place[1] * k)), mask)
+            out.paste(im, (round((W - im.width) / 2 + place[0] * k + away[0] * W),
+                           round((H - im.height) / 2 - place[1] * k + away[1] * H)), mask)
         self.req += 1   # an FFmpeg frame still on its way has the old settings; drop it
         self.frame = out
         self.redraw()
