@@ -73,6 +73,10 @@ impl Job {
     pub fn part(&self) -> Option<f32> {
         Some(f32::from_bits(self.0.progress.load(Relaxed))).filter(|p| *p >= 0.0)
     }
+    /// Whether this is the same task.
+    pub(crate) fn same(&self, other: &Job) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
     pub fn can_cancel(&self) -> bool {
         self.0.can_cancel
     }

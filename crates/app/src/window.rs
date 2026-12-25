@@ -149,7 +149,8 @@ impl eframe::App for Window {
         SHOWN.store(true, Relaxed);
         if ctx.input(|i| i.viewport().close_requested())
             && !self.app.quitting
-            && self.app.asks_before_leaving()
+            && (self.app.asks_before_leaving()
+                || self.app.settings.general.confirm_quit_jobs && !self.app.jobs.list().is_empty())
         {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             if !self.app.dialogs.any() {
@@ -333,7 +334,6 @@ fn open(backend: wgpu::Backends, settings: Settings, memory: Memory, files: Vec<
                 }
             }
         }
-        crate::safety::offer_recovery(&mut app);
         log::debug!("ready");
         Ok(Box::new(Window { app, title: String::new(), files: false, icons: 0.0 }) as Box<dyn eframe::App>)
     };

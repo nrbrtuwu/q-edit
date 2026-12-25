@@ -8,7 +8,7 @@ use crate::App;
 use crate::icons::Icon;
 use crate::panels::Panel;
 use crate::selection::{Edge as Cut, Gap};
-use crate::settings::{DropMode, Wheel, ZoomAt};
+use crate::settings::{DropMode, Wheel, ZoomAt, DoubleClick};
 use crate::widgets::{self as w, Picked};
 use egui::{CursorIcon, Modifiers, PointerButton, Pos2, Rangef, Response, Ui, Vec2, vec2};
 use qedit_core::edit::{self, Edge, Place, Trim};
@@ -468,7 +468,13 @@ fn twice(app: &mut App, here: Hit) {
                 }
             });
         }
-        Hit::Clip { id, .. } => commands::open_clip(app, id),
+        Hit::Clip { id, .. } => match app.settings.timeline.double_click {
+            DoubleClick::Open => commands::open_clip(app, id),
+            DoubleClick::Inspector => app.dock.show_panel(Panel::Inspector),
+            DoubleClick::Rename => drop(app.run("rename")),
+            DoubleClick::Speed => drop(app.run("clip-speed")),
+            DoubleClick::Nothing => {}
+        },
         Hit::Transition { edge, .. } => {
             app.sel.clear();
             app.sel.transition = Some(edge);
@@ -1138,6 +1144,11 @@ pub(super) fn scroll(app: &mut App, ui: &Ui, m: &Map) {
         return;
     }
     let s = &app.settings.timeline;
+    let turn = if s.wheel_reverse { -1.0 } else { 1.0 };
+    by *= turn * s.wheel_speed.clamp(0.1, 5.0);
+    if mods.command && s.wheel_reverse {
+        k = 1.0 / k;
+    }
     if s.wheel == Wheel::Zoom && pos.x >= m.lanes.left() {
         // the other way round: the plain wheel zooms, with Ctrl it scrolls
         if mods.command {

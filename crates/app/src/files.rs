@@ -9,7 +9,7 @@ use crate::settings::Recent;
 use crate::widgets::{self as w, MenuItem};
 use crate::{pictures, safety, start};
 use egui::Ui;
-use qedit_core::{Editor, MediaInfo, MediaKind, Project, Time, file, paths};
+use qedit_core::{Editor, MediaInfo, MediaKind, Project, Time, file, paths, templates};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -71,6 +71,7 @@ impl App {
         self.sel = Default::default();
         self.playhead = Time::ZERO;
         self.ui.timeline.forget();
+        self.ui.history = Default::default();
     }
     /// Whether [`App::leave`] would ask something.
     pub fn asks_before_leaving(&self) -> bool {
@@ -109,7 +110,10 @@ impl App {
             }
             return;
         }
-        let name = format!("{}.{PROJECT}", self.name());
+        let name = match self.file {
+            Some(_) => format!("{}.{PROJECT}", self.name()),
+            None => format!("{}.{PROJECT}", crate::keeping::new_name(&self.settings.files.project_name)),
+        };
         self.ask_save("project", "Save project", &[("q-edit project", &[PROJECT])], &name, |app, f| {
             if app.save_to(&f) {
                 then(app);
@@ -123,6 +127,7 @@ impl App {
                 self.ed.mark_saved();
                 self.file = Some(f.to_owned());
                 self.remember_project(f);
+                self.keep_backup(f);
                 pictures::forget(&self.ctx, &poster(f));
                 safety::saved(self, f);
                 true
@@ -148,14 +153,27 @@ impl App {
         self.jobs.quietly(
             move |_| {
                 let old = std::fs::read(&path).ok().is_some_and(|b| is_old(&b));
-                file::open(&path, &probe).map(|r| (r, old))
+                // a template is copied, so that saving doesn't write into it
+                let template = path.starts_with(templates::folder());
+                let found = if template {
+                    templates::list()
+                        .into_iter()
+                        .find(|t| path.starts_with(&t.dir))
+                        .map_or_else(|| file::open(&path, &probe), |t| templates::load(&t, &probe))
+                } else {
+                    file::open(&path, &probe)
+                };
+                // recovered work and templates have no file yet
+                let unsaved = old || template || path.starts_with(paths::recovery_dir());
+                found.map(|r| (r, old, unsaved))
             },
             move |app, r| match r {
-                Ok(((p, notes), old)) => {
-                    // a converted project has no file yet: saving must not write over the old one
-                    app.set_project(p, (!old).then(|| f.clone()));
-                    safety::opened(app, (!old).then_some(f.as_path()));
-                    app.remember_project(&f);
+                Ok(((p, notes), old, unsaved)) => {
+                    app.set_project(p, (!unsaved).then(|| f.clone()));
+                    safety::opened(app, (!unsaved).then_some(f.as_path()));
+                    if !unsaved || old {
+                        app.remember_project(&f);
+                    }
                     if old {
                         app.toasts.info(
                             "Made with an older q-edit. Saving keeps the old file and makes a new one.",
@@ -216,6 +234,7 @@ impl App {
             d = d.add_filter(*name, ends);
         }
         let usual = match purpose {
+            "import" => self.settings.files.import_folder.clone(),
             "project" => self.settings.files.project_folder.clone(),
             "export" => self.settings.files.export_folder.clone(),
             _ => None,
@@ -466,10 +485,7 @@ pub const CMDS: &[Cmd] = &[
         keys: &["Ctrl+Q"],
         typing: true,
         run: |app| {
-            app.leave(|app| {
-                app.quitting = true;
-                app.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            });
+            app.leave(crate::keeping::quit);
         },
         ..Cmd::NEW
     },

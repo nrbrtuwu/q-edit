@@ -59,6 +59,10 @@ pub struct App {
     pub(crate) safety: safety::Safety,
     /// Esc was pressed in a drag: the rest of it does nothing.
     drag_off: bool,
+    /// Where playing began with "play and go back".
+    pub(crate) played_from: Time,
+    /// Autosave and recovery.
+    pub(crate) keeping: crate::keeping::Keeping,
     look: Option<Look>,
     keys_for: BTreeMap<String, Vec<String>>,
     seen: u64,
@@ -99,6 +103,8 @@ impl App {
             opened: 0,
             safety: Default::default(),
             drag_off: false,
+            played_from: Time::ZERO,
+            keeping: Default::default(),
             look: None,
             keys_for: settings.shortcuts.clone(),
             seen: 0,
@@ -182,6 +188,7 @@ impl App {
             self.keys = Keymap::new(&self.settings.shortcuts);
             self.keys_for = self.settings.shortcuts.clone();
         }
+        self.ed.limit = self.settings.general.undo_steps.clamp(1, 10_000) as usize;
         for call in self.jobs.take_calls() {
             call(self);
         }
@@ -218,6 +225,10 @@ impl App {
             self.drag_off = false;
         }
         self.remember(&ctx);
+        if self.persist {
+            crate::keeping::tick(self, &ctx);
+        }
+        crate::keeping::follow(self);
     }
     /// After a change: selections of what is gone, a playhead before the start.
     fn tidy(&mut self) {
@@ -272,11 +283,11 @@ impl App {
     }
     /// At the very end, without waiting.
     pub(crate) fn save_all(&mut self) {
-        safety::close(self);
         if self.persist {
             self.gather();
             settings::save(&settings::settings_file(), &self.settings);
             settings::save(&settings::memory_file(), &self.memory);
+            crate::keeping::close(self);
         }
     }
 }
