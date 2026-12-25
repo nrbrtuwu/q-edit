@@ -555,7 +555,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let all = ui.max_rect();
     if app.ed.project().seq().clips().next().is_none() {
         let text = "The picture at the playhead appears here.";
-        commands::empty(ui, app, Icon::Monitor, "Nothing to show", text, "import");
+        commands::empty(ui, app, Icon::Monitor, "Nothing to show", text, "");
         return;
     }
     let t = theme(ui);
@@ -868,7 +868,7 @@ pub const CMDS: &[Cmd] = &[
         icon: Some(Icon::Camera),
         keys: &["Ctrl+Shift+E"],
         run: save_frame,
-        ..cmd("frame-save", "Save the picture…", "File", 610, "Saves the frame at the playhead as a PNG or JPEG.")
+        ..cmd("frame-save", "Save the picture…", "File/Other exports", 324, "Saves the frame at the playhead as a PNG or JPEG.")
     },
     Cmd {
         run: |app| {

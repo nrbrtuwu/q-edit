@@ -105,7 +105,7 @@ panels! {
     Titles titles "Titles" Text &["Shift+7"], true;
     Mixer mixer "Mixer" Mixer &["Shift+8"], false;
     Meters meters "Meters" Speaker &[], false;
-    Color color "Color" ColorWheels &["Shift+0"], false;
+    Color color "Colour" ColorWheels &["Shift+0"], false;
     Scopes scopes "Scopes" Scopes &["Shift+9"], false;
     Captions captions "Captions" Caption &[], true;
     Markers markers "Markers" Marker &[], true;

@@ -194,6 +194,8 @@ settings! {
         video_height: f32 = 60.0;
         /// Height of new audio tracks.
         audio_height: f32 = 48.0;
+        /// Make tracks lower when they wouldn't all fit into the panel.
+        fit_tracks: bool = true;
         /// What the timeline does while the playhead runs.
         follow: Follow = Follow::Page;
         /// What the mouse wheel does without a key held; with Ctrl it does the other.

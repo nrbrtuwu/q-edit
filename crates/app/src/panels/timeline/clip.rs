@@ -210,12 +210,29 @@ pub(super) fn draw(cx: &Cx, paint: &Painter, textures: &mut Textures, row: &Row,
     match &c.source {
         Source::Text(x) => words(cx, paint, r, seen, x, ink),
         _ => {
+            // too low for two parts: the content gets it all, with a plate under the name
+            let low = p.body.height() < 10.0;
             if audio {
                 sound(cx, paint, c, r, p, fill, (on, hover));
             } else {
-                picture(cx, paint, textures, c, p.body, fill, on);
+                picture(cx, paint, textures, c, if low && r.height() >= 20.0 { r } else { p.body }, fill, on);
             }
-            strip(cx, paint, c, p, seen, ink, row.track);
+            let plate = low.then(|| paint.add(egui::Shape::Noop));
+            // on low clips the name starts after the transition, which has the whole height there
+            let mut seen = seen;
+            if p.body.height() < 10.0
+                && let Some(over) = transition_rect(m, row, c, true, cx.s.clip_names)
+                && over.right() + 30.0 < r.right()
+            {
+                seen.min.x = seen.min.x.max(over.right());
+            }
+            let end = strip(cx, paint, c, p, seen, ink, row.track);
+            if let Some(plate) = plate.filter(|_| end > seen.left()) {
+                let place = Rect::from_x_y_ranges(seen.left()..=end, r.y_range());
+                let place = if audio { w::cut_top(place, 17.0).0 } else { place };
+                let ground = fill.gamma_multiply(0.9);
+                paint.set(plate, egui::Shape::rect_filled(place, CornerRadius::same(radius), ground));
+            }
         }
     }
     let content = if p.body.height() < 12.0 { r } else { p.body };
@@ -255,7 +272,12 @@ fn words(cx: &Cx, paint: &Painter, r: Rect, seen: Rect, x: &Text, ink: Color32) 
     let text = x.text.split_whitespace().collect::<Vec<_>>().join(" ");
     let text = if text.is_empty() { "Empty text".to_owned() } else { text };
     let mut job = LayoutJob::simple(text, theme::small(), ink, area.width());
-    job.wrap.max_rows = ((area.height() + 2.0) / 14.0).floor().max(1.0) as usize;
+    // words that are wider than the clip would be broken: then rather one line of it
+    let fits = |w: &str| w::text_width(paint, w, theme::small()) <= area.width();
+    let whole = x.text.split_whitespace().all(fits);
+    job.wrap.max_rows = if whole { ((area.height() + 2.0) / 14.0).floor().max(1.0) as usize } else { 1 };
+    // a single line is filled to its end, several break between words
+    job.wrap.break_anywhere = job.wrap.max_rows == 1;
     let g = paint.layout_job(job);
     let y = if g.rows.len() < 2 && r.height() < 36.0 {
         w::middle(paint, r, g.size().y)
@@ -265,12 +287,12 @@ fn words(cx: &Cx, paint: &Painter, r: Rect, seen: Rect, x: &Text, ink: Color32) 
     paint.with_clip_rect(paint.clip_rect().intersect(r)).galley(pos2(area.left(), y), g, cx.t.text);
 }
 
-/// The name, with small signs before it for what else is special about the clip.
-fn strip(cx: &Cx, paint: &Painter, c: &Clip, p: Parts, seen: Rect, ink: Color32, track: TrackRef) {
+/// The name, with small signs before it for what else is special about the clip. Returns where it ends.
+fn strip(cx: &Cx, paint: &Painter, c: &Clip, p: Parts, seen: Rect, ink: Color32, track: TrackRef) -> f32 {
     let t = cx.t;
     let mut r = p.strip.intersect(seen.expand2(vec2(0.0, 1.0))).shrink2(vec2(5.0, 0.0));
     if p.strip.height() < 12.0 || r.width() < 10.0 {
-        return;
+        return seen.left();
     }
     if r.height() > 20.0 && track.kind == TrackKind::Audio {
         r = w::cut_top(r, 18.0).0;
@@ -322,8 +344,12 @@ fn strip(cx: &Cx, paint: &Painter, c: &Clip, p: Parts, seen: Rect, ink: Color32,
         r.min.x += 16.0;
     }
     if r.width() > 9.0 {
-        w::text_in(paint, r, cx.p.clip_name(c), theme::small(), ink, Align::Min);
+        let name = cx.p.clip_name(c);
+        let end = r.left() + w::text_width(paint, &name, theme::small()) + 5.0;
+        w::text_in(paint, r, name, theme::small(), ink, Align::Min);
+        return end.min(r.right() + 5.0);
     }
+    r.left()
 }
 
 /// What a clip on a video track shows below its name.
@@ -446,7 +472,7 @@ fn sound(
         && cx.s.waveforms != Wave::Off
         && let Some(s) = cx.art.sound(m, *stream)
     {
-        let k = if low { 0.2 } else { 0.62 };
+        let k = if low { 0.45 } else { 0.62 };
         let color = theme::mix(fill, t.text, if on { k } else { k * 0.4 });
         wave(cx, paint, c, area.shrink2(vec2(0.0, 1.0)), s.as_ref(), color);
     }

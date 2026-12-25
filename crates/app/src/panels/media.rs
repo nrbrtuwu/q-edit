@@ -292,7 +292,7 @@ const MENU: &[&str] = &[
     "delete",
 ];
 const EMPTY_MENU: &[&str] =
-    &["import", "-", "media-bin", "media-title", "media-solid", "media-adjustment", "media-sequence"];
+    &["import", "-", "media-bin", "title-add", "blur-box", "media-solid", "media-adjustment", "media-sequence"];
 const LABELS: [(Label, &str); 10] = [
     (Label::None, "None"),
     (Label::Red, "Red"),
@@ -303,7 +303,7 @@ const LABELS: [(Label, &str); 10] = [
     (Label::Blue, "Blue"),
     (Label::Purple, "Purple"),
     (Label::Pink, "Pink"),
-    (Label::Gray, "Gray"),
+    (Label::Gray, "Grey"),
 ];
 
 fn entry_menu(app: &mut App, item: &Item) {
@@ -701,9 +701,13 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     }
     w::toolbar(ui, |ui| {
         commands::cmd_button(ui, app, "import");
-        let add = Btn::new("New").icon(Icon::Plus).quiet().arrow().show(ui);
+        let narrow = ui.available_width() < 430.0;
+        let add = if ui.available_width() < 300.0 {
+            w::IconBtn::new(Icon::Plus, "New").help("A title, a colour, a sequence and more.").show(ui)
+        } else {
+            Btn::new("New").icon(Icon::Plus).quiet().arrow().show(ui)
+        };
         w::menu_below(&add, |ui| commands::menu(ui, app, &EMPTY_MENU[2..]));
-        let narrow = ui.available_width() < 330.0;
         w::right(ui, |ui| {
             let mut list = app.ui.media.list;
             let views = [(false, Icon::GridView, "Tiles"), (true, Icon::ListView, "List")];
@@ -912,7 +916,7 @@ pub const CMDS: &[Cmd] = &[
         id: "media-add",
         name: "Add at the playhead",
         help: "Puts the selected media on the timeline, over what is there.",
-        menu: "Clip",
+        menu: "Add",
         at: 800,
         on: any,
         run: |app| put(app, Place::Overwrite),
@@ -922,7 +926,7 @@ pub const CMDS: &[Cmd] = &[
         id: "media-append",
         name: "Add at the end",
         help: "Puts the selected media after the last clip.",
-        menu: "Clip",
+        menu: "Add",
         at: 801,
         on: any,
         run: |app| put(app, Place::Append),
@@ -932,8 +936,8 @@ pub const CMDS: &[Cmd] = &[
         id: "media-reveal",
         name: "Show on the timeline",
         help: "Goes to the next clip that uses the selected file.",
-        menu: "Clip",
-        at: 802,
+        menu: "File/Media files",
+        at: 316,
         icon: Some(Icon::Timeline),
         on: |app| app.sel.media.lead().is_some_and(|m| uses(app.ed.project(), m) > 0),
         run: |app| {
@@ -961,7 +965,7 @@ pub const CMDS: &[Cmd] = &[
     Cmd {
         id: "media-folder",
         name: "Show in Explorer",
-        menu: "File",
+        menu: "File/Media files",
         at: 310,
         icon: Some(Icon::Folder),
         on: |app| selected(app).is_some_and(|m| !m.offline),
@@ -976,7 +980,7 @@ pub const CMDS: &[Cmd] = &[
         id: "media-properties",
         name: "Properties…",
         help: "What is known about the selected file.",
-        menu: "File",
+        menu: "File/Media files",
         at: 311,
         icon: Some(Icon::Info),
         on: |app| selected(app).is_some(),
@@ -991,8 +995,8 @@ pub const CMDS: &[Cmd] = &[
         id: "media-proxy",
         name: "Make proxies",
         help: "Small copies of videos that play smoothly. Export always uses the originals.",
-        menu: "File",
-        at: 320,
+        menu: "File/Media files",
+        at: 312,
         icon: Some(Icon::Proxy),
         on: any,
         run: |app| {
@@ -1005,8 +1009,8 @@ pub const CMDS: &[Cmd] = &[
     Cmd {
         id: "media-proxy-delete",
         name: "Delete proxies",
-        menu: "File",
-        at: 321,
+        menu: "File/Media files",
+        at: 313,
         on: |app| app.sel.media.iter().any(|i| app.ed.project().media(i).is_some_and(|m| m.proxy.is_some())),
         run: |app| {
             let ids: Vec<MediaId> = app.sel.media.iter().collect();
@@ -1025,8 +1029,8 @@ pub const CMDS: &[Cmd] = &[
     Cmd {
         id: "media-bin",
         name: "New bin",
-        menu: "File",
-        at: 330,
+        menu: "File/Media files",
+        at: 314,
         icon: Some(Icon::Folder),
         on: open,
         run: |app| {
@@ -1037,33 +1041,19 @@ pub const CMDS: &[Cmd] = &[
     },
     Cmd {
         id: "media-sequence",
-        name: "New timeline",
+        name: "New sequence",
         help: "Another timeline in this project, with the same size and frame rate.",
-        menu: "File",
-        at: 331,
+        menu: "File/Media files",
+        at: 315,
         icon: Some(Icon::Timeline),
         on: open,
         run: |app| {
             app.ed.edit("New timeline", |p| {
                 let (w, h, fps) = (p.seq().width, p.seq().height, p.seq().fps);
-                let name = format!("Timeline {}", p.sequences.len() + 1);
+                let name = format!("Sequence {}", p.sequences.len() + 1);
                 p.active = p.add_sequence(&name, w, h, fps, 2, 2);
             });
             app.seek(Time::ZERO);
-        },
-        ..Cmd::NEW
-    },
-    Cmd {
-        id: "media-title",
-        name: "Title",
-        menu: "Add",
-        at: 800,
-        icon: Some(Icon::Text),
-        on: open,
-        run: |app| {
-            let seconds = app.settings.editing.title;
-            let text = qedit_core::Text { text: "Title".into(), ..Default::default() };
-            new_clip(app, "Add title", Source::Text(Box::new(text)), seconds);
         },
         ..Cmd::NEW
     },
@@ -1072,7 +1062,7 @@ pub const CMDS: &[Cmd] = &[
         name: "Colour",
         help: "A plain colour as a clip.",
         menu: "Add",
-        at: 801,
+        at: 101,
         icon: Some(Icon::Solid),
         on: open,
         run: |app| {
@@ -1086,7 +1076,7 @@ pub const CMDS: &[Cmd] = &[
         name: "Adjustment layer",
         help: "Its effects change everything below it.",
         menu: "Add",
-        at: 802,
+        at: 102,
         on: open,
         run: |app| {
             let seconds = app.settings.editing.still;

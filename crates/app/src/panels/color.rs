@@ -330,11 +330,14 @@ fn go_to(app: &mut App, id: ClipId) {
     app.seek(start);
 }
 
+/// Height of the clips' pictures.
+const STRIP: f32 = 40.0;
+
 fn strip(app: &mut App, ui: &mut Ui) {
     let project = app.ed.project().clone();
     let now = current(app);
     let t = theme(ui);
-    let high = 44.0;
+    let high = STRIP;
     let wide = high * (project.seq().width as f32 / project.seq().height.max(1) as f32).clamp(0.6, 2.0);
     egui::ScrollArea::horizontal().id_salt("color strip").show(ui, |ui| {
         ui.horizontal(|ui| {
@@ -544,8 +547,10 @@ fn grade_page(app: &mut App, ui: &mut Ui, id: ClipId) {
     let width = ui.available_width();
     // wheels beside the sliders when there is room, else above them
     let beside = width > 720.0;
-    let room = if beside { width - 320.0 } else { width };
-    let side = ((room - 48.0) / 3.0).clamp(72.0, 170.0).min((ui.available_height() - 96.0).max(72.0));
+    // a second column of sliders in a wide panel, so that most of them are in view
+    let (columns, one) = if width > 1080.0 { (2, 290.0) } else { (1, 310.0) };
+    let room = if beside { width - columns as f32 * one } else { width };
+    let side = ((room - 48.0) / 3.0).clamp(72.0, 190.0).min((ui.available_height() - 84.0).max(72.0));
     let column = side.max(COLUMN);
     let all_wheels = |app: &mut App, ui: &mut Ui| {
         ui.horizontal_top(|ui| {
@@ -556,22 +561,39 @@ fn grade_page(app: &mut App, ui: &mut Ui, id: ClipId) {
             }
         });
     };
-    let rest = |app: &mut App, ui: &mut Ui| {
+    let tone = |app: &mut App, ui: &mut Ui| {
+        let tone = [Exposure, Brightness, Contrast, Highlights, Shadows, Whites, Blacks];
+        sliders(app, ui, id, "Tone", &tone);
+    };
+    let more = |app: &mut App, ui: &mut Ui| {
+        sliders(app, ui, id, "Colour", &[Temperature, Tint, Saturation, Vibrance, Hue]);
+        sliders(app, ui, id, "Detail", &[Sharpen, Vignette, Grain]);
+        lut(app, ui, id);
+    };
+    let both = |app: &mut App, ui: &mut Ui| {
         w::body(ui, "color sliders", |ui| {
-            let tone = [Exposure, Brightness, Contrast, Highlights, Shadows, Whites, Blacks];
-            sliders(app, ui, id, "Tone", &tone);
-            sliders(app, ui, id, "Colour", &[Temperature, Tint, Saturation, Vibrance, Hue]);
-            sliders(app, ui, id, "Detail", &[Sharpen, Vignette, Grain]);
-            lut(app, ui, id);
+            tone(app, ui);
+            more(app, ui);
         });
     };
     if beside {
-        let (right, left) = w::cut_right(ui.available_rect_before_wrap(), 320.0);
-        w::at(ui, left, |ui| all_wheels(app, ui));
-        w::at(ui, right, |ui| rest(app, ui));
+        let (right, left) = w::cut_right(ui.available_rect_before_wrap(), columns as f32 * one);
+        w::at(ui, left, |ui| {
+            ui.add_space(4.0);
+            all_wheels(app, ui);
+        });
+        ui.painter().vline(right.left(), right.y_range(), Stroke::new(1.0, theme(ui).line_soft));
+        if columns == 2 {
+            let (a, b) = w::cut_left(right, one);
+            w::at(ui, a, |ui| w::body(ui, "color tone", |ui| tone(app, ui)));
+            ui.painter().vline(b.left(), right.y_range(), Stroke::new(1.0, theme(ui).line_soft));
+            w::at(ui, b, |ui| w::body(ui, "color more", |ui| more(app, ui)));
+        } else {
+            w::at(ui, right, |ui| both(app, ui));
+        }
     } else {
         all_wheels(app, ui);
-        rest(app, ui);
+        both(app, ui);
     }
 }
 
@@ -734,17 +756,14 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         commands::empty(ui, app, Icon::ColorWheels, "No clip to grade", text, "import");
         return;
     };
-    ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        ui.add_space(6.0);
-        strip(app, ui);
-    });
-    w::separator(ui);
     let tabs = [(Tab::Grade, "Grade"), (Tab::Looks, "Looks"), (Tab::Compare, "Compare")];
-    ui.horizontal(|ui| {
-        ui.add_space(6.0);
-        w::segmented(ui, &mut app.ui.color.tab, &tabs);
-    });
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), STRIP + 10.0), Sense::hover());
+    let layout = egui::Layout::left_to_right(egui::Align::Center);
+    let mut bar = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(6.0, 0.0))).layout(layout));
+    w::segmented(&mut bar, &mut app.ui.color.tab, &tabs);
+    bar.add_space(6.0);
+    strip(app, &mut bar);
+    w::separator(ui);
     match app.ui.color.tab {
         Tab::Grade => grade_page(app, ui, id),
         Tab::Looks => looks_page(app, ui, id),

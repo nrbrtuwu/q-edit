@@ -77,7 +77,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let t = theme(ui);
     let all = ui.max_rect();
     let width = (all.width() - 80.0).min(1140.0);
-    let top = all.top() + ((all.height() - 720.0) * 0.4).clamp(24.0, 110.0);
+    let top = all.top() + ((all.height() - 560.0) * 0.42).clamp(24.0, 260.0);
     let page = Rect::from_min_max(
         pos2(all.center().x - width / 2.0, top),
         pos2(all.center().x + width / 2.0, all.bottom()),

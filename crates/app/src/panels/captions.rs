@@ -173,7 +173,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         stop_typing(app);
         app.ui.captions.track = None;
         let text = "Make them from speech, import a subtitle file or add them one by one.";
-        let (bottom, top) = w::cut_bottom(ui.available_rect_before_wrap(), 76.0);
+        let (_, top) = w::cut_bottom(ui.available_rect_before_wrap(), 76.0);
+        // right below the first button
+        let bottom = Rect::from_min_size(egui::pos2(top.left(), top.center().y + 74.0), vec2(top.width(), 60.0));
         w::at(ui, top, |ui| commands::empty(ui, app, Icon::Caption, "No captions yet", text, "captions-create"));
         w::at(ui, bottom, |ui| {
             ui.vertical_centered(|ui| {

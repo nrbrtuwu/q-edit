@@ -34,6 +34,9 @@ pub enum Tab {
 #[serde(default)]
 pub struct State {
     pub tab: Tab,
+    /// Titles and captions open with their text, unless somebody went to the picture's page of one.
+    #[serde(skip)]
+    picture_of_text: bool,
     /// Width and height can be set on their own.
     pub unlinked: bool,
     /// Fonts marked with a star, listed first.
@@ -75,14 +78,14 @@ impl Targets {
     }
     fn tabs(&self) -> Vec<(Tab, &'static str)> {
         let mut t = vec![];
+        if !self.text.is_empty() {
+            t.push((Tab::Text, "Text"));
+        }
         if !self.video.is_empty() {
             t.push((Tab::Video, "Video"));
         }
         if !self.audio.is_empty() {
             t.push((Tab::Audio, "Audio"));
-        }
-        if !self.text.is_empty() {
-            t.push((Tab::Text, "Text"));
         }
         if !self.video.is_empty() {
             t.push((Tab::Effects, "Effects"));
@@ -157,7 +160,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     }
     head(app, ui);
     let mut tab = app.ui.inspector.tab;
-    if !tabs.iter().any(|x| x.0 == tab) {
+    let text = !targets.text.is_empty() && tab == Tab::Video && !app.ui.inspector.picture_of_text;
+    if text || !tabs.iter().any(|x| x.0 == tab) {
         tab = tabs[0].0;
     }
     let mut picked = tab;
@@ -165,6 +169,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         ui.add_space(10.0);
         if w::tabs(ui, &mut picked, &tabs).changed() {
             app.ui.inspector.tab = picked;
+            if !targets.text.is_empty() {
+                app.ui.inspector.picture_of_text = picked == Tab::Video;
+            }
         }
     });
     w::separator(ui);

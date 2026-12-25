@@ -123,7 +123,7 @@ Those that change a value return `Edit` (for `app.change`) or a `Response` with 
 | `combo(ui, &mut T, &[(T, text)])`; `Combo::new(current).width .search` `.show(ui, selected, n, \|i\| text)` | long lists can be searched; `show_with` draws rows by yourself |
 | `text_field(ui, &mut String, hint)`, `text_field_sized(.., width)`, `search_field(..)`, `text_area(.., rows)` | `w::search_field(ui, &mut state.filter, "Search")` |
 | `rename(ui, id, rect, name, font, color, start) -> Option<String>` | a name that is edited in place |
-| `NumberField::new(&mut f64, &Meta)` `.width .mixed .name` `.show(ui)`; `slider(ui, &mut f64, &Meta)`, `slider_mixed(.., bool)`, `slider_bar(.., width)`, `dial(ui, &mut deg, size)` | ranges from `Prop::Zoom.meta()` or `Meta { unit: Unit::Px, ..w::number(default, min, max) }` |
+| `NumberField::new(&mut f64, &Meta)` `.width .mixed .name .unit("pt")` `.show(ui)`; `slider(ui, &mut f64, &Meta)`, `slider_mixed(.., bool)`, `slider_bar(.., width)`, `dial(ui, &mut deg, size)` | ranges from `Prop::Zoom.meta()` or `Meta { unit: Unit::Px, ..w::number(default, min, max) }` |
 | `swatch(ui, &mut Color, name, alpha)`, `picker(..)`; `eyedropper(ctx)`, `pick_color(ctx, Some(c))` | the viewer answers the eyedropper |
 | `Section::new(title)` `.id .closed .changed .switch .help` `.show(ui, \|ui\| ..)` | `.reset` of the result: put everything back |
 | `row(ui, label, \|ui\| ..)`, `Row::new(label).changed .help .show(..)` | label left, control right |
@@ -148,7 +148,9 @@ Colours only from `let t = theme(ui)` (`t.text`, `t.dim`, `t.accent`, `t.clip(..
   without a `row` label a `.name(..)`.
 - `s.picture("name")` writes `target/pictures/name.png` (folder: `QEDIT_PICTURES`). Look at yours before you are done.
   `Stage::with_gpu(size, scale, ..)` also sets `app.gpu`, so that the viewer and the scopes show their content.
-- `cargo test -p q-edit --test look -- --ignored` renders all workspaces, the overlays and every widget.
+- `cargo test -p q-edit --test look -- --ignored` renders all workspaces, dialogs, menus and empty states, and every
+  widget. `QEDIT_LOOK=edit,dialog-` makes only those whose names start like this, `readme` those of docs/images (made
+  smaller afterwards with a palette of 256 colours).
 
 Pictures from files (posters, thumbnails that are files) come from `pictures::file(ctx, path)`, which reads them in the
 background; draw them with `pictures::fit` or `pictures::cover`. Icons are tinted masks: `w::icon_at(painter, icon, rect,

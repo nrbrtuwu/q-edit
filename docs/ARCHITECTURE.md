@@ -123,7 +123,7 @@ it with everything it started; none of that waits.
 - `commands.rs`: every action is a `Cmd { id, name, menu, icon, keys, run, on, checked }`. Menus, toolbars, context menus, the
   command search (Ctrl+K) and the shortcut editor are all made from this table. Each module brings its own `CMDS`.
 - `panels/`: one file or folder per panel, `pub fn show(app: &mut App, ui: &mut Ui)`. Panels can be docked anywhere
-  (egui_tiles); workspaces (Edit, Color, Audio, Captions, Export) are saved arrangements.
+  (egui_tiles); workspaces (Edit, Colour, Audio, Captions, Export) are saved arrangements.
 - `widgets/`: q-edit's own controls. Panels use these, never plain egui buttons or sliders, so everything looks alike.
 - `theme.rs`: all colours, sizes and fonts. No colour is written anywhere else.
 
@@ -132,8 +132,8 @@ it with everything it started; none of that waits.
 Calm, dense and precise, like the tools people edit with all day. The picture is the brightest thing on screen.
 
 - **Colours** (dark theme "Graphite"): window `#0F1012`, panel `#17181B`, header `#1C1D21`, control `#25272C`, hover `#2E3036`,
-  pressed `#373A41`, input `#101114`, popup `#1F2125`, line `#2A2C31`, soft line `#212327`; text `#E4E6EB`, dim `#9DA1AB`,
-  faint `#646975`; accent `#4C8DFF` (users can pick another), good `#3FB67A`, warning `#E5A53A`, error `#E5534B`, playhead
+  pressed `#373A41`, input `#101114`, popup `#1F2125`, line `#2A2C31`, soft line `#212327`; text `#E4E6EB`, dim `#A4A8B2`,
+  faint `#7E838F`; accent `#4C8DFF` (users can pick another), good `#3FB67A`, warning `#E5A53A`, error `#E5534B`, playhead
   `#FF5A4F`. Clips: video `#35588F`, picture `#3D6A8A`, sound `#2C6E5A`, text `#8A6324`, blur box `#6A4C93`, colour `#50555F`,
   adjustment `#7A4B6E`, nested `#3B7A86`. Grey is neutral on purpose: a tinted interface makes people grade colours wrong.
 - **Type:** the font of Windows itself, Segoe UI (regular and semibold), read from the system, so nothing has to be bundled;

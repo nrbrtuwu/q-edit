@@ -780,7 +780,7 @@ impl Project {
             active: SeqId(0),
             export: None,
         };
-        p.active = p.add_sequence("Timeline 1", width, height, fps, video, audio);
+        p.active = p.add_sequence("Sequence 1", width, height, fps, video, audio);
         p
     }
     pub fn add_sequence(

@@ -244,6 +244,7 @@ pub fn sample() -> Project {
     let clouds = media(&mut p, "above_clouds.mp4", video, 8.0, wide, 30);
     let dunes = media(&mut p, "dunes.png", MediaKind::Image, 0.0, (1920, 1280), 0);
     let logo = media(&mut p, "logo.png", MediaKind::Image, 0.0, (800, 800), 0);
+    p.media.last_mut().expect("the logo").info.alpha = true;
     let music = media(&mut p, "music.wav", MediaKind::Audio, 30.0, (0, 0), 0);
     let voice = media(&mut p, "voice_travel.wav", MediaKind::Audio, 20.0, (0, 0), 0);
     let mut start = Time::ZERO;

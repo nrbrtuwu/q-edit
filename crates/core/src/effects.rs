@@ -83,7 +83,7 @@ effects! {
         "Amount" Percent = 60.0, 0.0..100.0, step 1.0, 0;
         "Speed" Percent = 50.0, 0.0..200.0, step 1.0, 0;
     }
-    BlackWhite "Colour" "Black & white" "Takes the colour out" None, false {
+    BlackWhite "Colour" "Black and white" "Takes the colour out" None, false {
         "Amount" Percent = 100.0, 0.0..100.0, step 1.0, 0;
     }
     Sepia "Colour" "Sepia" "Old brown photo" None, false {

@@ -146,8 +146,9 @@ pub(crate) fn show_dialogs(app: &mut App, ctx: &Context) {
         });
         keep
     });
-    let esc = r.should_close() && !r.backdrop_response.clicked();
-    if r.inner && !esc {
+    // a click beside it closes what is only asked for in passing, but no dialog with settings in it
+    let away = r.should_close() && (d.at_top() || !r.backdrop_response.clicked());
+    if r.inner && !away {
         app.dialogs.0.insert(depth - 1, d);
     }
 }

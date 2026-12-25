@@ -165,6 +165,7 @@ pub fn items() -> Vec<Item> {
                 ("clip_colors", "Clip colours show the", pick(ClipColor::ALL)),
                 ("video_height", "Video track height", Number(24.0, 160.0, 0, "pt")),
                 ("audio_height", "Audio track height", Number(24.0, 160.0, 0, "pt")),
+                ("fit_tracks", "Fit all tracks", Check),
                 ("ruler", "Ruler counts in", pick(Ruler::ALL)),
                 ("follow", "While playing", pick(Follow::ALL)),
                 ("wheel", "Mouse wheel", pick(Wheel::ALL)),
@@ -495,7 +496,7 @@ impl Preferences {
             bottom.with_max_x(bottom.right() - 8.0),
             help,
             theme::small(),
-            t.faint,
+            t.dim,
             Align::Min,
         );
         ui.interact(text, ui.scope_id().with((i.group, i.field, "help")), Sense::hover()).on_hover_text(help);
@@ -534,17 +535,13 @@ impl Preferences {
                 combo.show(ui, at, all.len(), |n| all[n].1.clone()).map(|n| all[n].0.clone())
             }
             &Kind::Number(min, max, decimals, unit) => {
-                ui.add_sized(
-                    vec2(44.0, 20.0),
-                    egui::Label::new(egui::RichText::new(unit).color(theme(ui).faint)),
-                );
                 let mut v = now.as_f64().unwrap_or(min);
                 let meta = qedit_core::Meta {
                     decimals,
                     step: 10f64.powi(-(decimals as i32)),
                     ..w::number(min, min, max)
                 };
-                let e = w::NumberField::new(&mut v, &meta).name(i.name).width(90.0).show(ui);
+                let e = w::NumberField::new(&mut v, &meta).name(i.name).unit(unit).width(90.0).show(ui);
                 let v = v.clamp(min, max);
                 e.changed.then(|| if decimals == 0 { Value::from(v.round() as i64) } else { Value::from(v) })
             }

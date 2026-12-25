@@ -27,35 +27,37 @@ enum Plan {
 
 const TIMELINE: Plan = Plan::Row(&[(0.955, Plan::Tabs(&[Timeline])), (0.045, Plan::Tabs(&[Meters]))]);
 
+const COLOUR: &str = "Colour";
+
 /// The built-in workspaces.
 const WORKSPACES: &[(&str, Plan)] = &[
     (
         "Edit",
         Plan::Column(&[
             (
-                0.57,
+                0.6,
                 Plan::Row(&[
                     (0.22, Plan::Tabs(&[Media, Effects, Titles])),
-                    (0.56, Plan::Tabs(&[Viewer, Source])),
-                    (0.22, Plan::Tabs(&[Inspector, History])),
+                    (0.55, Plan::Tabs(&[Viewer, Source])),
+                    (0.23, Plan::Tabs(&[Inspector, History])),
                 ]),
             ),
-            (0.43, TIMELINE),
+            (0.4, TIMELINE),
         ]),
     ),
     (
-        "Color",
+        COLOUR,
         Plan::Column(&[
             (
-                0.42,
+                0.43,
                 Plan::Row(&[
                     (0.27, Plan::Tabs(&[Scopes])),
                     (0.47, Plan::Tabs(&[Viewer, Source])),
                     (0.26, Plan::Tabs(&[Inspector, Effects, Media, History])),
                 ]),
             ),
-            (0.42, Plan::Tabs(&[Color])),
-            (0.16, Plan::Tabs(&[Timeline])),
+            (0.37, Plan::Tabs(&[Color])),
+            (0.2, Plan::Tabs(&[Timeline])),
         ]),
     ),
     (
@@ -69,7 +71,7 @@ const WORKSPACES: &[(&str, Plan)] = &[
                     (0.26, Plan::Tabs(&[Inspector])),
                 ]),
             ),
-            (0.58, Plan::Row(&[(0.66, Plan::Tabs(&[Timeline])), (0.34, Plan::Tabs(&[Mixer, Meters]))])),
+            (0.58, Plan::Row(&[(0.68, Plan::Tabs(&[Timeline])), (0.32, Plan::Tabs(&[Mixer, Meters]))])),
         ]),
     ),
     (
@@ -89,8 +91,8 @@ const WORKSPACES: &[(&str, Plan)] = &[
     (
         "Export",
         Plan::Column(&[
-            (0.7, Plan::Tabs(&[Panel::Export])),
-            (0.3, Plan::Row(&[(0.6, TIMELINE), (0.4, Plan::Tabs(&[Queue]))])),
+            (0.74, Plan::Tabs(&[Panel::Export])),
+            (0.26, Plan::Row(&[(0.62, Plan::Tabs(&[Timeline])), (0.38, Plan::Tabs(&[Queue]))])),
         ]),
     ),
 ];
@@ -185,6 +187,8 @@ impl Dock {
     }
     /// Shows a workspace.
     pub fn show_workspace(&mut self, name: &str) {
+        // the name it had at first
+        let name = if name == "Color" { COLOUR } else { name };
         self.requests.push(Request::Workspace(name.into()));
     }
     /// Brings a panel to the front, opening it if necessary.
@@ -334,7 +338,7 @@ pub(crate) fn show(app: &mut App, ui: &mut Ui) {
         let mut tree = std::mem::replace(&mut app.dock.tree, Tree::empty(Id::unique("none")));
         let width = ui.available_width();
         keep_meters(&mut tree, width, std::mem::replace(&mut app.dock.width, width));
-        let mut view = View { app, changed: false };
+        let mut view = View { app, changed: false, names: Names::All };
         tree.ui(&mut view, ui);
         changed |= view.changed;
         app.dock.tree = tree;
@@ -399,13 +403,18 @@ fn alone(app: &mut App, ui: &mut Ui, p: Panel) {
     }
 }
 
+/// Of a tab with its name.
+fn tab_width(ui: &Ui, p: Panel) -> f32 {
+    (w::text_width(ui.painter(), p.title(), theme::bold(12.5)) + 28.0).round()
+}
+
 /// A tab in the header of a panel.
 fn tab(ui: &mut Ui, id: Id, p: Panel, active: bool, focused: bool, wide: bool) -> Response {
     let t = theme(ui);
-    let text = w::text_width(ui.painter(), p.title(), theme::bold(12.5));
-    let width = if wide { text + 28.0 } else { 32.0 };
-    let (_, rect) = ui.allocate_space(vec2(width.round(), t.head));
+    let width = if wide { tab_width(ui, p) } else { 32.0 };
+    let (_, rect) = ui.allocate_space(vec2(width, t.head));
     let r = ui.interact(rect, id, Sense::click_and_drag());
+    let r = if wide { r } else { r.on_hover_text(p.title()) };
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, active, p.title()));
     let h = w::fade(ui, id.with("hover"), r.contains_pointer());
     let painter = ui.painter();
@@ -427,9 +436,19 @@ fn tab(ui: &mut Ui, id: Id, p: Panel, active: bool, focused: bool, wide: bool) -
     r
 }
 
+/// Which tabs of a header show their name; the others have an icon.
+#[derive(Clone, Copy, PartialEq)]
+enum Names {
+    All,
+    Front,
+    None,
+}
+
 struct View<'a> {
     app: &'a mut App,
     changed: bool,
+    /// For the header that is being drawn.
+    names: Names,
 }
 
 impl View<'_> {
@@ -476,13 +495,14 @@ impl Behavior<Panel> for View<'_> {
         let Some(p) = tiles.get_pane(&tile).copied() else {
             return ui.allocate_response(vec2(24.0, 24.0), Sense::click_and_drag());
         };
-        let room = tiles.parent_of(tile).and_then(|p| tiles.rect(p)).map_or(400.0, |r| r.width());
-        let r = tab(ui, id, p, state.active, self.app.focus == p, room > 96.0);
+        // where the names don't all fit, only the tab in front has one
+        let named = self.names == Names::All || (self.names == Names::Front && state.active);
+        let r = tab(ui, id, p, state.active, self.app.focus == p, named);
         if state.is_being_dragged {
             ui.painter().rect_filled(r.rect, 0.0, theme(ui).header.gamma_multiply(0.6));
         }
         let mut close = r.middle_clicked();
-        if room > 96.0 && r.contains_pointer() && !state.is_being_dragged {
+        if r.rect.width() > 40.0 && r.contains_pointer() && !state.is_being_dragged {
             let at = Rect::from_center_size(pos2(r.rect.right() - 9.0, r.rect.center().y), vec2(14.0, 14.0));
             let x = ui.interact(at, id.with("close"), Sense::click());
             let t = theme(ui);
@@ -515,6 +535,9 @@ impl Behavior<Panel> for View<'_> {
     ) {
         let active = tabs.active.and_then(|t| tiles.get_pane(&t)).copied();
         let (Some(p), Some(room)) = (active, tiles.rect(tile)) else { return };
+        let names = tabs.children.iter().filter_map(|c| tiles.get_pane(c));
+        let names: f32 = names.map(|p| tab_width(ui, *p)).sum();
+        self.names = if room.width() < 60.0 { Names::None } else { Names::All };
         if room.width() < 140.0 {
             return;
         }
@@ -523,6 +546,7 @@ impl Behavior<Panel> for View<'_> {
         let more = IconBtn::new(Icon::DotsVertical, "Panel menu").small().show(ui);
         w::menu_below(&more, |ui| self.panel_menu(ui, p));
         p.header(self.app, ui);
+        self.names = if names <= ui.available_width() { Names::All } else { Names::Front };
     }
     fn tab_bar_height(&self, style: &egui::Style) -> f32 {
         // the theme isn't at hand here; a header is always as much higher than a row
@@ -632,7 +656,7 @@ const fn workspace(
 
 pub const CMDS: &[Cmd] = &[
     workspace("workspace-edit", "Workspace Edit", &["Alt+1"], |app| app.dock.show_workspace("Edit")),
-    workspace("workspace-color", "Workspace Color", &["Alt+2"], |app| app.dock.show_workspace("Color")),
+    workspace("workspace-color", "Workspace Colour", &["Alt+2"], |app| app.dock.show_workspace(COLOUR)),
     workspace("workspace-audio", "Workspace Audio", &["Alt+3"], |app| app.dock.show_workspace("Audio")),
     workspace("workspace-captions", "Workspace Captions", &["Alt+4"], |app| {
         app.dock.show_workspace("Captions")
