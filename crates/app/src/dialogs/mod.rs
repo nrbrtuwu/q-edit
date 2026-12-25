@@ -4,8 +4,10 @@ pub mod help;
 pub mod notices;
 pub mod preferences;
 mod project;
+pub mod record;
 mod search;
 mod shortcuts;
+pub mod sound;
 
 pub use about::About;
 pub use project::{FrameForm, GoTo, NewProject, ProjectSettings};
