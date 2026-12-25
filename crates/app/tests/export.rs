@@ -141,3 +141,34 @@ fn pictures_of_the_page() {
     ready(&mut s);
     s.picture("export-small");
 }
+
+/// The whole sample project from the command line, checked with ffprobe. Needs QEDIT_DEMO.
+#[test]
+#[ignore]
+fn the_demo_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let (project, film) = (dir.path().join("demo.qedit"), dir.path().join("demo.mp4"));
+    let p = testing::sample();
+    file::save(&p, &project).unwrap();
+    let args = [&project, &film].map(|f| f.to_string_lossy().into_owned());
+    assert_eq!(q_edit::cli::render(&args), 0);
+    let mut c = std::process::Command::new(&qedit_media::Tools::get().unwrap().ffprobe);
+    c.args([
+        "-v",
+        "error",
+        "-show_entries",
+        "stream=codec_name,nb_frames,duration,start_time",
+        "-of",
+        "csv=p=0",
+    ]);
+    let out = String::from_utf8(c.arg(&film).output().unwrap().stdout).unwrap();
+    println!("{out}");
+    let (from, to) = p.seq().range();
+    let (frames, secs) = (p.seq().fps.frame(to - from), (to - from).secs());
+    let lines: Vec<Vec<&str>> = out.lines().map(|l| l.trim().split(',').collect()).collect();
+    assert_eq!((lines[0][0], lines[0][3]), ("h264", &*frames.to_string()));
+    for l in &lines[..2] {
+        assert_eq!(l[1].parse::<f64>().unwrap(), 0.0, "{l:?}");
+        assert!((l[2].parse::<f64>().unwrap() - secs).abs() < 0.03, "{l:?}");
+    }
+}

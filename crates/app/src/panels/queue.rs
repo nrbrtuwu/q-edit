@@ -79,6 +79,10 @@ impl State {
     pub fn running(&self) -> Option<&Entry> {
         self.list.iter().find(|e| matches!(e.phase, Phase::Running))
     }
+    /// Something was put into the queue and isn't done yet.
+    pub fn waits(&self) -> bool {
+        self.list.iter().any(|e| matches!(e.phase, Phase::Waiting))
+    }
     /// Whether an entry that isn't finished will write this file.
     pub fn takes(&self, path: &Path) -> bool {
         let open = |e: &&Entry| matches!(e.phase, Phase::Waiting | Phase::Running);

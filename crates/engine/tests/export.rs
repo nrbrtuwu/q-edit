@@ -179,6 +179,75 @@ fn every_picture_is_the_right_one() {
     same(&numbers(&done.path), want);
 }
 
+/// Colours, effects and places: what is in the file is what the renderer shows, on both ways to the encoder.
+#[test]
+fn files_look_like_the_preview() {
+    let mut s = Stage::new();
+    let path = media().root.join("colours.mp4");
+    let bars =
+        ["-f", "lavfi", "-i", "testsrc2=s=640x360:r=30:d=4,scale=out_color_matrix=bt709:flags=accurate_rnd"];
+    let tags = [
+        "-c:v",
+        "libx264",
+        "-crf",
+        "8",
+        "-pix_fmt",
+        "yuv420p",
+        "-colorspace",
+        "bt709",
+        "-color_primaries",
+        "bt709",
+        "-color_trc",
+        "bt709",
+    ];
+    run(&[&bars[..], &tags].concat(), &path);
+    let id = s.add("colours.mp4");
+    s.clip(id, 0, 0, 40, |c| c.props.set(Prop::Zoom, Time::ZERO, 130.0));
+    s.clip(id, 70, 40, 40, |c| {
+        c.trans_in =
+            Some(Transition { kind: TransitionKind::ALL[0].0, dur: S.scale(0.5), ease: Ease::Linear });
+        c.props.set(Prop::Saturation, Time::ZERO, 40.0);
+    });
+    let text = Text { text: "Hello".into(), size: 30.0, ..Default::default() };
+    let clip = ClipId(s.0.new_id());
+    s.0.seq_mut().video[1].clips.push(Clip::new(
+        clip,
+        Source::Text(Box::new(text)),
+        Time::ZERO,
+        S.scale(2.0),
+    ));
+    let crisp = Settings {
+        size: Size::Short(360),
+        goal: Goal::Quality(100),
+        encoder: "libx264".into(),
+        ..Default::default()
+    };
+    let master = Settings {
+        size: Size::Short(360),
+        ..presets().iter().find(|p| p.id == "prores").unwrap().settings.clone()
+    };
+    for (name, set) in [("look.mp4", crisp), ("look.mov", master)] {
+        let done = s.export(name, set.clone());
+        let (kind, info) = probe(&done.path).unwrap();
+        assert_eq!((info.width, info.height), (640, 360));
+        let out = Media2 { path: done.path, kind, info, ..blank() };
+        for n in [0, 20, 45, 79] {
+            let t = s.0.seq().fps.time(n);
+            let want = still(&s.0, s.0.active, t, &set.frame(s.0.seq(), S), false).unwrap();
+            let spec = qedit_media::FrameSpec::of(&out, false, t, s.0.seq().fps, (640, 360));
+            let got = qedit_media::still(&spec).unwrap().rgba();
+            // brightness exactly, colours on the whole: files have them at half the size
+            let luma = |p: &[u8]| 0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.0722 * p[2] as f64;
+            let pairs = || got.chunks(4).zip(want.rgba.chunks(4));
+            let mse = pairs().map(|(a, b)| (luma(a) - luma(b)).powi(2)).sum::<f64>() / (640.0 * 360.0);
+            let psnr = 10.0 * (255.0f64.powi(2) / mse).log10();
+            let off = [0, 1, 2]
+                .map(|c| pairs().map(|(a, b)| a[c] as f64 - b[c] as f64).sum::<f64>() / (640.0 * 360.0));
+            assert!(psnr > 34.0 && off.iter().all(|o| o.abs() < 1.0), "{name} {n}: {psnr:.1} dB, {off:.2?}");
+        }
+    }
+}
+
 #[test]
 fn nested_timelines_and_ranges() {
     let mut s = Stage::new();

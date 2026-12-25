@@ -182,10 +182,11 @@ pub(crate) fn quit(app: &mut App) {
         app.quitting = true;
         app.ctx.send_viewport_cmd(ViewportCommand::Close);
     };
-    if app.jobs.list().is_empty() || !app.settings.general.confirm_quit_jobs {
+    if app.jobs.list().is_empty() && !app.ui.queue.waits() || !app.settings.general.confirm_quit_jobs {
         return go(app);
     }
-    let text = "What is still being worked on is stopped, and has to be started again.";
+    let text =
+        "What is still being worked on is stopped, and has to be started again. The export queue is emptied.";
     app.open(Ask::new("Quit while q-edit is still working?", text).button("Quit", move |app| {
         app.jobs.cancel_all();
         go(app);
