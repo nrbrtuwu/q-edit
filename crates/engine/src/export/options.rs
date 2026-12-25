@@ -264,6 +264,18 @@ impl Settings {
         }
     }
 
+    /// Takes another codec of the format if this computer can't write the chosen one: FFmpeg for ARM has no VP9.
+    /// `here` are its encoders; the answer is the codec that had to go.
+    pub fn use_what_is_here(&mut self, here: &[Encoder]) -> Option<VideoCodec> {
+        let can = |c: &VideoCodec| here.iter().any(|e| e.codec == *c);
+        if can(&self.codec) {
+            return None;
+        }
+        let other = self.format.video().iter().copied().find(can)?;
+        self.encoder.clear();
+        Some(std::mem::replace(&mut self.codec, other))
+    }
+
     /// The sound's codec; None = no sound.
     pub fn audio(&self) -> Option<AudioCodec> {
         let usual = self.format.audio().first().copied();
@@ -613,6 +625,24 @@ mod tests {
         assert_eq!(s.frames(&q, Time(q.fps.time(10).0 + 5000)), 10);
         let double = Settings { fps: FrameRate::Exactly(Fps::new(60, 1)), ..s };
         assert_eq!(double.frames(&seq(16, 16, 30), Time::SECOND), 60);
+    }
+
+    #[test]
+    fn a_codec_that_is_missing_is_replaced() {
+        let list = |ids: &[&str]| ids.iter().filter_map(|id| Encoder::by_id(id)).collect::<Vec<_>>();
+        let (arm, full) = (list(&["libx264", "libsvtav1"]), list(&["libx264", "libsvtav1", "libvpx-vp9"]));
+        let webm = Settings { encoder: "libvpx-vp9".into(), ..Settings::for_format(Format::Webm) };
+        assert_eq!(webm.codec, VideoCodec::Vp9);
+        let mut s = webm.clone();
+        assert_eq!((s.use_what_is_here(&full), &s), (None, &webm));
+        assert_eq!(s.use_what_is_here(&arm), Some(VideoCodec::Vp9));
+        assert_eq!((s.codec, s.encoder.as_str()), (VideoCodec::Av1, ""));
+        // nothing else fits, or there is no video codec to choose
+        for format in [Format::Webm, Format::Gif, Format::Mp3] {
+            let mut s = Settings::for_format(format);
+            assert_eq!(s.use_what_is_here(&list(&["libx265"])), None);
+            assert_eq!(s, Settings::for_format(format));
+        }
     }
 
     #[test]

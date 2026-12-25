@@ -16,7 +16,7 @@ use output::Job;
 use parking_lot::Mutex;
 use qedit_audio::{Mixer, Sounds};
 use qedit_core::{Fps, Project, SeqId, Source, Time, paths, subtitles};
-use qedit_media::{Encoder, Program, RATE, SideInput, Sound, loudness};
+use qedit_media::{Encoder, Program, RATE, SideInput, Sound, encoders, loudness};
 use qedit_render::{Pixels, Readback, Renderer};
 use std::fs;
 use std::io::Write;
@@ -87,11 +87,20 @@ pub fn export(task: &Task, control: &Control) -> Result<Done> {
         bail!("There is nothing on the timeline to export.");
     }
     let dur = task.to - task.from;
+    if !s.format.video().is_empty() {
+        control.say("Looking for the encoder");
+        if let Some(missing) = s.use_what_is_here(encoders()) {
+            notes.push(format!(
+                "{} can't be written on this computer, so this is {}.",
+                missing.name(),
+                s.codec.name()
+            ));
+        }
+    }
     let (frame, fps, total) = (s.frame(seq, dur), s.fps(seq), s.frames(seq, dur));
 
     let mut ways = vec![None];
     if !s.format.video().is_empty() {
-        control.say("Looking for the encoder");
         ways = s.encoders(frame.width, frame.height, &task.prefer).into_iter().map(Some).collect();
         if ways.is_empty() {
             bail!("{} can't be written on this computer in this size. Choose another codec.", s.codec.name());
