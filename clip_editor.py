@@ -14,7 +14,9 @@ Shortcuts: Help > Keyboard shortcuts (F1), listed in App.shortcuts().
 import copy
 from array import array
 import hashlib
+import html
 import json
+import locale
 import math
 import os
 import queue
@@ -35,7 +37,7 @@ from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 from io import BytesIO
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import colorchooser, filedialog, messagebox, ttk
 
 try:
     from PIL import Image, ImageDraw, ImageFont, ImageOps, ImageTk
@@ -65,11 +67,13 @@ IMAGE_EXT = {".png", ".jpg", ".jpeg", ".jfif", ".bmp", ".webp"}
 VIDEO_EXT = {".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v", ".gif", ".wmv", ".flv", ".ts", ".mts",
              ".m2ts", ".mpg", ".mpeg", ".3gp", ".ogv"}
 AUDIO_EXT = {".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".wma"}
-MEDIA_EXT = IMAGE_EXT | VIDEO_EXT | AUDIO_EXT
+SUB_EXT = {".srt", ".vtt"}   # subtitle files: they become captions
+MEDIA_EXT = IMAGE_EXT | VIDEO_EXT | AUDIO_EXT | SUB_EXT
 IMAGE_DUR = 5.0
 MIN_CLIP = 0.05
 MEDIA_TYPES = [(name, " ".join(f"*{e}" for e in sorted(exts))) for name, exts in (
-    ("Media", MEDIA_EXT), ("Videos", VIDEO_EXT), ("Images", IMAGE_EXT), ("Sound", AUDIO_EXT))] + \
+    ("Media", MEDIA_EXT), ("Videos", VIDEO_EXT), ("Images", IMAGE_EXT), ("Sound", AUDIO_EXT),
+    ("Subtitles", SUB_EXT))] + \
     [("All files", "*.*")]
 APP_VERSION = "1.15.0"
 # True when installed: the x64 build's q-edit.exe, or the ARM64 build, which runs this script
@@ -97,7 +101,12 @@ DTW_PRESETS = {"ggml-small-q5_1.bin": "small", "ggml-large-v3-turbo-q5_0.bin": "
 # whisper's DTW word times come out this late; measured against speech with known word times
 # (with the snap to the sound's onset after it: typical error 50 ms, none over 0.3 s)
 DTW_SHIFT = 0.17
-CAPTION_LANGS = {"English": "en", "Hungarian": "hu", "Detect automatically": "auto"}
+CAPTION_LANGS = {"English": "en", "Hungarian": "hu", "Detect automatically": "auto", "Croatian": "hr",
+                 "Czech": "cs", "Danish": "da", "Dutch": "nl", "Finnish": "fi", "French": "fr",
+                 "German": "de", "Greek": "el", "Indonesian": "id", "Italian": "it",
+                 "Norwegian": "no", "Polish": "pl", "Portuguese": "pt", "Romanian": "ro",
+                 "Russian": "ru", "Serbian": "sr", "Slovak": "sk", "Slovenian": "sl",
+                 "Spanish": "es", "Swedish": "sv", "Turkish": "tr", "Ukrainian": "uk"}
 CAPTION_LENGTHS = {"Short (a few words, TikTok style)": 18, "Long (up to two lines)": 42}
 FONTS_DIR = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
 # default caption font: comes with q-edit (fonts/, SIL OFL), the free stand-in for Proxima Nova
@@ -115,6 +124,19 @@ igen jó mit miért hol hogyan vagyok vagy vagyunk szia sziasztok köszönöm"""
 HU_LETTERS = set("áéíóöőúüű")
 HL_COLORS = {"Yellow": "#FFE000", "Green": "#3CFF6A", "Cyan": "#3CDCFF", "Pink": "#FF50D2",
              "Orange": "#FF9A1E", "Red": "#FF3C3C"}   # the spoken word in a caption
+PALETTE = dict({"White": "#FFFFFF", "Black": "#000000", "Grey": "#808080"}, **HL_COLORS,
+               **{"Blue": "#2E7BFF", "Purple": "#9A4DFF"})
+# looks for captions and texts; the keys are clip settings (see CLIP_DEFAULTS)
+TEXT_LOOK = ("font", "text_color", "outline", "outline_color", "box", "box_color", "upper",
+             "highlight", "hl_color")
+TEXT_STYLES = {
+    "Classic": {},
+    "Boxed": {"outline": 0.0, "box": 75.0},
+    "Black on white": {"text_color": "#000000", "outline": 0.0, "box": 100.0, "box_color": "#FFFFFF",
+                       "hl_color": "Red"},
+    "Loud": {"upper": True, "outline": 170.0, "hl_color": "Green"},
+    "Yellow": {"text_color": "#FFE000", "outline": 130.0, "hl_color": "#FFFFFF"},
+    "Plain": {"outline": 0.0, "highlight": False}}
 
 
 def migrate_settings_dir():
@@ -229,7 +251,8 @@ CLIP_DEFAULTS = {"zoom": 1.0, "pos_x": 0.0, "pos_y": 0.0, "rotation": 0.0, "flip
                  "flip_v": False, "crop_l": 0.0, "crop_r": 0.0, "crop_t": 0.0, "crop_b": 0.0,
                  "opacity": 100.0, "fade_in": 0.0, "fade_out": 0.0, "volume": 0.0, "pan": 0.0,
                  "speed": 100.0, "keep_pitch": True, "highlight": True, "hl_color": "Yellow",
-                 "font": "Montserrat SemiBold"}
+                 "font": "Montserrat SemiBold", "text_color": "#FFFFFF", "outline": 100.0,
+                 "outline_color": "#000000", "box": 0.0, "box_color": "#000000", "upper": False}
 THUMB_H = 72          # height thumbnails are extracted at
 PEAKS_PER_SEC = 100   # waveform resolution
 # glyphs from Segoe Fluent Icons / Segoe MDL2 Assets (built into Windows 10/11)
@@ -716,11 +739,21 @@ def has_glyphs(name, text):
 def cap_font(c):
     """The font a caption is drawn with: its own, or the first fallback that is there and has all
     of the caption's letters."""
-    face = font_face(cp(c, "font"))
-    if face and has_glyphs(face, c["caption"]):
+    face, text = font_face(cp(c, "font")), shown_text(c)
+    if face and has_glyphs(face, text):
         return face
     fonts = installed_fonts()
-    return next((f for f in FALLBACK_FONTS if f in fonts and has_glyphs(f, c["caption"])), face)
+    return next((f for f in FALLBACK_FONTS if f in fonts and has_glyphs(f, text)), face)
+
+
+def shown_text(c):
+    return c["caption"].upper() if cp(c, "upper") else c["caption"]
+
+
+def hl_color(c):
+    """The spoken word's colour: a name from HL_COLORS or any #RRGGBB."""
+    v = cp(c, "hl_color")
+    return HL_COLORS.get(v) or (v if re.fullmatch(r"#[0-9A-Fa-f]{6}", v) else HL_COLORS["Yellow"])
 
 
 def caption_style(vw, vh):
@@ -748,30 +781,97 @@ def caption_lines(text, vw, vh, face=CAPTION_FONT):
     return out or [""]
 
 
-def caption_image(text, vw, vh, scale, active=None, color="#FFE000", face=CAPTION_FONT):
-    """The caption drawn like the export draws it (white, black outline, centered lines), at
-    `scale` times frame pixels, as RGBA. active = index of the word drawn in `color`."""
+def box_pad(fs):
+    """Background box around a text: space left / right and above / below, corner radius."""
+    return fs * 0.32, fs * 0.14, fs * 0.22
+
+
+def caption_size(c, vw, vh):
+    """(width, height) of a caption in frame pixels at size 1, with its outline or box."""
+    fs, bord = caption_style(vw, vh)
+    face, b = cap_font(c), max(0.0, bord * cp(c, "outline") / 100)
+    lines = caption_lines(shown_text(c), vw, vh, face)
+    w = max(caption_font(fs, face).getlength(t) for t in lines)
+    px, py, _ = box_pad(fs) if cp(c, "box") else (0, 0, 0)
+    return w + 2 * max(b, px), fs * len(lines) + 2 * max(b, py)
+
+
+def caption_image(c, vw, vh, scale, active=None):
+    """A caption clip drawn like the export draws it (centered lines, outline, box), at `scale`
+    times frame pixels, as RGBA. active = index of the word drawn in the highlight colour."""
+    face = cap_font(c)
     fs, bord = caption_style(vw, vh)
     font = caption_font(fs * scale, face)
-    lines = caption_lines(text, vw, vh, face)
-    lh, b = max(1, round(fs * scale)), max(1, round(bord * scale))
+    lines = caption_lines(shown_text(c), vw, vh, face)
+    lh, b = max(1, round(fs * scale)), round(bord * cp(c, "outline") / 100 * scale)
+    if cp(c, "outline"):
+        b = max(1, b)
     widths = [font.getlength(t) for t in lines]
-    W, H = int(max(widths) + 2 * b + 2), int(lh * len(lines) + 2 * b)
+    px, py, radius = (round(v * scale) for v in box_pad(fs)) if cp(c, "box") else (0, 0, 0)
+    W, H = int(max(widths) + 2 * max(b, px) + 2), int(lh * len(lines) + 2 * max(b, py))
     im = Image.new("RGBA", (max(W, 2), max(H, 2)), (0, 0, 0, 0))
     d = ImageDraw.Draw(im)
-    top = b + (lh - sum(font.getmetrics())) / 2
+    stroke = dict(stroke_width=b, stroke_fill=cp(c, "outline_color")) if b else {}
+    top = max(b, py) + (lh - sum(font.getmetrics())) / 2
     n = 0   # words before this line
     for i, (t, w) in enumerate(zip(lines, widths)):
         x, y = (W - w) / 2, top + i * lh
-        d.text((x, y), t, font=font, fill="white", stroke_width=b, stroke_fill="black")
+        d.text((x, y), t, font=font, fill=cp(c, "text_color"), **stroke)
         words = t.split(" ")
         if active is not None and n <= active < n + len(words):
             j = active - n
             pre = " ".join(words[:j]) + (" " if j else "")
-            d.text((x + font.getlength(pre), y), words[j], font=font, fill=color,
-                   stroke_width=b, stroke_fill="black")
+            d.text((x + font.getlength(pre), y), words[j], font=font, fill=hl_color(c), **stroke)
         n += len(words)
+    if cp(c, "box"):
+        back = Image.new("RGBA", im.size, (0, 0, 0, 0))
+        rgb = tuple(int(cp(c, "box_color")[k:k + 2], 16) for k in (1, 3, 5))
+        ImageDraw.Draw(back).rounded_rectangle((0, 0, W - 1, H - 1), min(radius, H // 2),
+                                               fill=rgb + (round(2.55 * cp(c, "box")),))
+        im = Image.alpha_composite(back, im)
     return im
+
+
+def ass_box(w, h, r):
+    """A rounded rectangle as an ASS drawing."""
+    k = r * 0.45   # control points of a quarter circle
+    return (f"m {r:.0f} 0 l {w - r:.0f} 0 b {w - k:.0f} 0 {w:.0f} {k:.0f} {w:.0f} {r:.0f} "
+            f"l {w:.0f} {h - r:.0f} b {w:.0f} {h - k:.0f} {w - k:.0f} {h:.0f} {w - r:.0f} {h:.0f} "
+            f"l {r:.0f} {h:.0f} b {k:.0f} {h:.0f} 0 {h - k:.0f} 0 {h - r:.0f} "
+            f"l 0 {r:.0f} b 0 {k:.0f} {k:.0f} 0 {r:.0f} 0")
+
+
+def parse_subtitles(path):
+    """[(start, end, text)] of an .srt / .vtt file."""
+    raw = Path(path).read_bytes()
+    for enc in ("utf-8-sig", "utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8",
+                locale.getpreferredencoding(False), "latin-1"):
+        try:
+            text = raw.decode(enc)
+            break
+        except (UnicodeError, LookupError):
+            continue
+    stamp = r"(?:(\d+):)?(\d{1,2}):(\d{1,2})[,.](\d{1,3})"
+    out = []
+    for block in re.split(r"\n[ \t]*\n", text.replace("\r\n", "\n").replace("\r", "\n")):
+        m = re.search(stamp + r"\s*-->\s*" + stamp + r"[^\n]*\n(.*)", block, re.S)
+        if m:
+            g = m.groups()
+            a, b = (int(h or 0) * 3600 + int(mi) * 60 + int(s) + int(ms.ljust(3, "0")) / 1000
+                    for h, mi, s, ms in (g[0:4], g[4:8]))
+            words = html.unescape(re.sub(r"<[^>]*>|\{\\[^}]*\}", "", g[8])).strip()
+            if words and b > a:
+                out.append((a, b, words))
+    return sorted(out)
+
+
+def srt_text(caps):
+    """[(start, end, text)] as the contents of an .srt file."""
+    def stamp(t):
+        ms = max(0, round(t * 1000))
+        return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
+    return "\n".join(f"{n}\n{stamp(a)} --> {stamp(b)}\n{text}\n"
+                     for n, (a, b, text) in enumerate(caps, 1))
 
 
 def caption_words(c):
@@ -1858,6 +1958,96 @@ class CaptionDialog(tk.Toplevel):
                                 WHISPER_MODELS[choice["model"]][0], CAPTION_LENGTHS[choice["length"]])
 
 
+class CaptionsWindow(tk.Toplevel):
+    """Edit > Edit all captions: every caption as a line of text, with find and replace."""
+
+    def __init__(self, app):
+        super().__init__(app.root)
+        self.app = app
+        self.ids = [c["id"] for c in app.caption_list()]
+        self.title("Edit captions")
+        self.configure(bg=BG)
+        self.transient(app.root)
+        self.geometry("760x560")
+        self.minsize(480, 300)
+        body = ttk.Frame(self, padding=(18, 14, 18, 14))
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text="One line per caption. Change the text after the bar; delete a line to "
+                             "delete its caption. \u201c / \u201d is a line break.",
+                  style="Muted.TLabel").pack(anchor="w", pady=(0, 8))
+        find = ttk.Frame(body)
+        find.pack(fill="x", pady=(0, 8))
+        self.old, self.new = tk.StringVar(), tk.StringVar()
+        ttk.Label(find, text="Find").pack(side="left")
+        ttk.Entry(find, textvariable=self.old, width=20).pack(side="left", padx=(6, 12))
+        ttk.Label(find, text="Replace with").pack(side="left")
+        ttk.Entry(find, textvariable=self.new, width=20).pack(side="left", padx=(6, 8))
+        ttk.Button(find, text="Replace all", command=self.replace, takefocus=False).pack(side="left")
+        self.note = ttk.Label(find, text="", style="Muted.TLabel")
+        self.note.pack(side="left", padx=10)
+        btns = ttk.Frame(body)
+        btns.pack(side="bottom", fill="x", pady=(12, 0))
+        ttk.Button(btns, text="Save changes", style="Accent.TButton", command=self.save,
+                   takefocus=False).pack(side="right")
+        ttk.Button(btns, text="Cancel", command=self.destroy, takefocus=False).pack(
+            side="right", padx=(0, 8))
+        wrap = ttk.Frame(body)
+        wrap.pack(fill="both", expand=True)
+        self.text = tk.Text(wrap, bg=FIELD, fg=FG, insertbackground=FG, relief="flat", font=UI_FONT,
+                            padx=8, pady=6, undo=True, wrap="none", spacing3=3)
+        sb = ttk.Scrollbar(wrap, orient="vertical", command=self.text.yview)
+        self.text.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        self.text.pack(side="left", fill="both", expand=True)
+        for n, i in enumerate(self.ids, 1):
+            c = app.by_id(i)
+            self.text.insert("end", f"{n:>4}   {fmt_time(c['start']):>8}  | " +
+                             c["caption"].replace("\n", " / ") + "\n")
+        self.text.edit_reset()
+        self.bind("<Escape>", lambda e: self.destroy())
+        dark_titlebar(self)
+        center_on(self, app.root)
+        self.text.focus_set()
+        self.text.mark_set("insert", "1.end")
+        self.grab_set()
+
+    def lines(self):
+        """{caption number: text} of what the box holds."""
+        out = {}
+        for line in self.text.get("1.0", "end-1c").splitlines():
+            m = re.match(r"\s*(\d+)[^|]*\|\s?(.*)", line)
+            if m and 1 <= int(m[1]) <= len(self.ids):
+                out[int(m[1])] = "\n".join(x.strip() for x in m[2].split(" / ")).strip()
+        return out
+
+    def replace(self):
+        if not self.old.get():
+            return
+        n, want = 0, re.compile(re.escape(self.old.get()), re.I)
+        for k in range(1, int(self.text.index("end-1c").split(".")[0]) + 1):
+            line = self.text.get(f"{k}.0", f"{k}.end")
+            head, bar, text = line.partition("|")
+            text, found = want.subn(lambda m: self.new.get(), text)
+            if bar and found:
+                n += found
+                self.text.replace(f"{k}.0", f"{k}.end", head + bar + text)
+        self.note.config(text=f"{n} replaced" if n else "Not found")
+
+    def save(self):
+        app, texts = self.app, self.lines()
+        before, gone = app.snapshot(), set()
+        for n, i in enumerate(self.ids, 1):
+            c = next((c for c in app.clips if c["id"] == i), None)
+            if c and texts.get(n):
+                c["caption"] = texts[n]
+            elif c:
+                gone.add(i)
+        app.clips = [c for c in app.clips if c["id"] not in gone]
+        app.commit(before)
+        app.refresh_inspector(force=True)
+        self.destroy()
+
+
 class ShortcutsDialog(tk.Toplevel):
     """Help > Keyboard shortcuts: App.shortcuts() in two columns."""
 
@@ -2092,6 +2282,42 @@ class SlideField:
         SlideField.typing = done
 
 
+class Swatch(tk.Canvas):
+    """A colour button: click for a list of colours, or any other one."""
+    icons = {}
+
+    def __init__(self, parent, title, on_pick):
+        super().__init__(parent, width=26, height=18, bg=PANEL, highlightthickness=0, cursor="hand2")
+        self.title, self.on_pick, self.color = title, on_pick, "#FFFFFF"
+        self.bind("<Button-1>", lambda e: self.choose())
+        Tip(self, title)
+        self.show(self.color)
+
+    def show(self, color):
+        self.color = color
+        self.delete("all")
+        self.create_rectangle(1, 1, 24, 16, fill=color, outline=MUTED)
+
+    def choose(self):
+        menu = tk.Menu(self, tearoff=0, bg=FIELD, fg=FG, activebackground=ACCENT,
+                       activeforeground="white", bd=0, font=UI_FONT)
+        for name, color in PALETTE.items():
+            if color not in Swatch.icons:
+                im = Image.new("RGB", (16, 16), color)
+                ImageDraw.Draw(im).rectangle((0, 0, 15, 15), outline=MUTED)
+                Swatch.icons[color] = ImageTk.PhotoImage(im)
+            menu.add_command(label=f"  {name}", image=Swatch.icons[color], compound="left",
+                             command=lambda c=color: self.on_pick(c))
+        menu.add_separator()
+        menu.add_command(label="Other colour…", command=self.other)
+        menu.tk_popup(self.winfo_rootx(), self.winfo_rooty() + 20)
+
+    def other(self):
+        color = colorchooser.askcolor(self.color, title=self.title, parent=self.winfo_toplevel())[1]
+        if color:
+            self.on_pick(color.upper())
+
+
 # ---------------------------------------------------------------- main window
 class Tip:
     """Small hover tooltip."""
@@ -2152,6 +2378,7 @@ class App:
         self.sel, self.sel_drawn = set(), set()
         self.next_id = 1
         self.undo_stack, self.redo_stack = [], []
+        self.project_no = 0   # counts opened projects: captions being made belong to one of them
         self.vw = self.vh = 0
         self.pfps, self.fps_fixed = 30.0, False   # fixed = picked by hand, not from the first video
         self.cur = 0.0
@@ -2268,6 +2495,7 @@ class App:
                                   ("Save as template…", "", self.save_as_template), None,
                                   ("Import media…", "Ctrl+I", self.add_media),
                                   ("Find missing files…", "", self.find_missing), None,
+                                  ("Export captions (.srt)…", "", self.export_subtitles),
                                   ("Export…", "Ctrl+E", self.export), None,
                                   ("Exit", "Alt+F4", self.on_close)])
         self.recent_menu = tk.Menu(file_menu, tearoff=0, bg=FIELD, fg=FG, activebackground=ACCENT,
@@ -2279,7 +2507,8 @@ class App:
                       ("Copy", "Ctrl+C", self.copy_sel),
                       ("Paste at playhead", "Ctrl+V", self.paste), None,
                       ("Add text", "T", self.add_text),
-                      ("Auto captions…", "", self.auto_captions), None,
+                      ("Auto captions…", "", self.auto_captions),
+                      ("Edit all captions…", "", self.edit_captions), None,
                       ("Split at playhead", "Ctrl+B", self.split),
                       ("Trim start to playhead", "Q", lambda: self.trim_to_playhead("left")),
                       ("Trim end to playhead", "W", lambda: self.trim_to_playhead("right")),
@@ -2352,6 +2581,7 @@ class App:
         self.status.pack(side="left", padx=10)
         self.cap_proc = None   # None = idle, False = starting, a Popen while whisper runs
         self.cap_cancel = False
+        self.cap_found, self.cap_project = [], 0
         self.cap_gpu = None    # False once the GPU failed this session (then only the CPU)
         # preview above, timeline below; drag the bar between them to resize
         self.paned = tk.PanedWindow(self.root, orient="vertical", bg=BG, bd=0, sashwidth=6,
@@ -3117,6 +3347,8 @@ class App:
                         ("fade_out", "Fade out", 0, 10, 0.02, "{:.2f} s", True)]),
               ("Speed", [("speed", "Speed", 10, 400, 0.5, "{:.0f}%", True)])],
         "c": [("Caption", []),
+              ("Look", [("outline", "Outline", 0, 300, 1, "{:.0f}%", True),
+                        ("box", "Background", 0, 100, 0.5, "{:.0f}%", True)]),
               ("Transform", [("zoom", "Size", 0.2, 4.0, 0.005, "{:.3f}", True),
                              ("pos_x", "Position X", -10000, 10000, 1, "{:.0f}", False),
                              ("pos_y", "Position Y", -10000, 10000, 1, "{:.0f}", False),
@@ -3191,12 +3423,9 @@ class App:
                                     command=lambda v=var: (self.insp_set("c", "highlight", v.get()),
                                                            self.insp_end())).pack(side="left")
                     self.fields[("c", "highlight")] = var
-                    self.hl_var = tk.StringVar(value="Yellow")
-                    box = ttk.Combobox(hl, textvariable=self.hl_var, values=list(HL_COLORS),
-                                       state="readonly", width=8)
-                    box.pack(side="left", padx=(10, 0))
-                    box.bind("<<ComboboxSelected>>", lambda e: (
-                        self.insp_set("c", "hl_color", self.hl_var.get()), self.insp_end()))
+                    sw = Swatch(hl, "Colour of the spoken word", lambda v: self.pick_look("hl_color", v))
+                    sw.pack(side="left", padx=(8, 0))
+                    self.swatches = {"hl_color": sw}
                     r += 1
                     ttk.Label(body, text="Font", style="PanelMuted.TLabel").grid(
                         row=r, column=0, sticky="w", pady=(6, 0))
@@ -3206,11 +3435,54 @@ class App:
                     self.font_box.grid(row=r, column=1, columnspan=3, sticky="ew", pady=(6, 0))
                     self.font_box.bind("<<ComboboxSelected>>", lambda e: self.pick_font())
                     r += 1
+                if title == "Look":
+                    ttk.Label(body, text="Style", style="PanelMuted.TLabel").grid(
+                        row=r, column=0, sticky="w")
+                    self.style_var = tk.StringVar(value="Pick a style")
+                    sb = ttk.Combobox(body, textvariable=self.style_var, values=list(TEXT_STYLES),
+                                      state="readonly", width=26)
+                    sb.grid(row=r, column=1, columnspan=3, sticky="ew", pady=(2, 4))
+                    sb.bind("<<ComboboxSelected>>", lambda e: self.pick_style())
+                    r += 1
+                    ttk.Label(body, text="Colours", style="PanelMuted.TLabel").grid(
+                        row=r, column=0, sticky="w")
+                    cols = ttk.Frame(body, style="Panel.TFrame")
+                    cols.grid(row=r, column=1, columnspan=3, sticky="w", pady=2)
+                    for key, text in (("text_color", "Text"), ("outline_color", "Outline"),
+                                      ("box_color", "Background")):
+                        sw = Swatch(cols, f"{text} colour", lambda v, k=key: self.pick_look(k, v))
+                        sw.pack(side="left")
+                        ttk.Label(cols, text=text, style="PanelMuted.TLabel", font=SMALL_FONT).pack(
+                            side="left", padx=(4, 10))
+                        self.swatches[key] = sw
+                    r += 1
+                    var = tk.BooleanVar()
+                    ttk.Checkbutton(body, text="ALL CAPITALS", variable=var, takefocus=False,
+                                    style="Panel.TCheckbutton",
+                                    command=lambda v=var: self.pick_look("upper", v.get())
+                                    ).grid(row=r, column=1, columnspan=3, sticky="w", pady=2)
+                    self.fields[("c", "upper")] = var
+                    r += 1
                 for key, label, lo, hi, step, fmt, slider in rows:
                     self.fields[(kind, key)] = SlideField(
                         body, r, label, lo, hi, step, fmt, CLIP_DEFAULTS[key],
                         lambda v, k=kind, key=key: self.insp_set(k, key, v), self.insp_end,
                         slider)
+                    r += 1
+                if title == "Look":
+                    self.same_btn = self.btn(body, "Use this look for all captions", self.same_look,
+                                             style="ToolText.TButton", tip="Font, colours, size and "
+                                             "place of this one; new captions get it too")
+                    self.same_btn.grid(row=r, column=0, columnspan=4, sticky="w", pady=(4, 0))
+                    r += 1
+                if kind == "c" and title == "Transform":
+                    ttk.Label(body, text="Place", style="PanelMuted.TLabel").grid(row=r, column=0,
+                                                                                  sticky="w")
+                    pl = ttk.Frame(body, style="Panel.TFrame")
+                    pl.grid(row=r, column=1, columnspan=3, sticky="w", pady=(2, 0))
+                    for text, y in (("Top", -CAPTION_POS), ("Middle", 0.0), ("Bottom", CAPTION_POS)):
+                        self.btn(pl, text, lambda y=y: self.place_text(y),
+                                 style="ToolText.TButton").pack(side="left", padx=(0, 4))
                     r += 1
                 if kind == "v" and title == "Transform":
                     ttk.Label(body, text="Flip", style="PanelMuted.TLabel").grid(row=r, column=0,
@@ -3328,7 +3600,11 @@ class App:
                 f.hi = max(0.1, min(10.0, c["dur"]))
             f.show(cp(c, key))
         if self.insp_kind == "c":
-            self.hl_var.set(cp(c, "hl_color"))
+            for key, sw in self.swatches.items():
+                sw.show(hl_color(c) if key == "hl_color" else cp(c, key))
+            self.style_var.set(next((n for n, s in TEXT_STYLES.items() if all(
+                cp(c, k) == s.get(k, CLIP_DEFAULTS[k]) for k in TEXT_LOOK
+                if k != "font" and (k != "highlight" or "words" in c))), "Custom"))
             names = sorted(installed_fonts(), key=str.lower)
             if CAPTION_FONT not in installed_fonts():
                 names.insert(0, f"{CAPTION_FONT} (not installed)")
@@ -3383,11 +3659,50 @@ class App:
         elif kind in ("v", "c"):
             self.queue_live()
 
-    def pick_font(self):
-        name = self.font_var.get().replace(" (not installed)", "")
-        self.insp_set("c", "font", name)
+    def pick_look(self, key, value):
+        self.insp_set("c", key, value)
         self.insp_end()
-        self.draw_timeline_soon()
+        self.refresh_inspector(force=True)
+
+    def pick_font(self):
+        self.pick_look("font", self.font_var.get().replace(" (not installed)", ""))
+
+    def pick_style(self):
+        """A ready-made look; the font stays."""
+        look = TEXT_STYLES[self.style_var.get()]
+        for key in TEXT_LOOK:
+            if key != "font" and (key != "highlight" or "words" in self.insp_clips("c")[0]):
+                self.insp_set("c", key, look.get(key, CLIP_DEFAULTS[key]))
+        self.insp_end()
+        self.refresh_inspector(force=True)
+
+    def place_text(self, y):
+        self.insp_set("c", "pos_x", 0.0)
+        self.insp_set("c", "pos_y", float(round(self.vh * y)))
+        self.insp_end()
+        self.refresh_inspector(force=True)
+
+    def same_look(self):
+        """The look, size and place of the clicked caption for every caption, and for the next
+        ones that are made. A typed text gives its look to the other typed texts."""
+        clips = self.insp_clips("c")
+        if not clips:
+            return
+        src, before = clips[0], self.snapshot()
+        src = self.by_id(src["id"])
+        keys = TEXT_LOOK + ("zoom",) + (("pos_x", "pos_y") if "words" in src else ())
+        others = [c for c in self.clips if "caption" in c and ("words" in c) == ("words" in src)]
+        for c in others:
+            for k in keys:
+                self.set_prop(c, k, cp(src, k))
+        if "words" in src:
+            self.settings["caption_look"] = dict({k: cp(src, k) for k in TEXT_LOOK + ("zoom",)},
+                                                 y=round(cp(src, "pos_y") / max(self.vh, 1), 4))
+            save_settings(self.settings)
+        self.commit(before)
+        n = len(others)
+        self.status.config(text=f"{n} {'caption' if 'words' in src else 'text'}{'' if n == 1 else 's'} "
+                                f"look the same now" if n > 1 else "This look is used for new captions")
 
     def cap_typed(self):
         """Typing in the Caption box: the focused caption takes the text (one undo step per
@@ -3465,7 +3780,7 @@ class App:
             return
         before = self.snapshot()
         keys = {k for _, rows in self.INSPECTOR[kind] for k, *_ in rows} | {"keep_pitch"}
-        keys |= {"highlight", "hl_color", "font"} if kind == "c" else set()
+        keys |= set(TEXT_LOOK) if kind == "c" else set()
         keys |= {"flip_h", "flip_v"} if kind == "v" else set()
         keys -= {"pos_y"} if kind == "c" else set()   # captions belong near the bottom
         ids = {i for c in clips for i in self.linked(c)}
@@ -4296,7 +4611,9 @@ class App:
             x, y = self.vw / 2 + cp(c, "pos_x"), self.vh / 2 - cp(c, "pos_y")
             z = cp(c, "zoom") * 100
             base = (f"\\fn{full}\\b0\\an5\\pos({x:.1f},{y:.1f})"
-                    f"\\fscx{z:.1f}\\fscy{z:.1f}\\bord{bord * z / 100:.2f}")
+                    f"\\fscx{z:.1f}\\fscy{z:.1f}\\bord{bord * cp(c, 'outline') / 100 * z / 100:.2f}")
+            normal = ass_color(cp(c, "text_color"))
+            base += f"\\1c{normal}\\3c{ass_color(cp(c, 'outline_color'))}"
             if cp(c, "rotation"):
                 base += f"\\frz{-cp(c, 'rotation'):.2f}"   # libass turns counterclockwise
             if cp(c, "opacity") < 100:
@@ -4305,7 +4622,7 @@ class App:
             # "\\n" in a text would become a line break; an invisible joiner in between stops that
             rows = [[w.replace("{", "(").replace("}", ")").replace("\\", "\\\u2060")
                      for w in line.split(" ")]
-                    for line in caption_lines(c["caption"], self.vw, self.vh, face)]
+                    for line in caption_lines(shown_text(c), self.vw, self.vh, face)]
             # spoken-word highlight: one event per word, from its start to the next one's
             spans = [(s, e, None)]
             if cp(c, "highlight"):
@@ -4316,22 +4633,32 @@ class App:
                     if a > prev + 1e-3:   # a cut before s just moves the active word on
                         spans.append((prev, a, i - 1 if i else None))
                         prev = a
-            hl = ass_color(HL_COLORS.get(cp(c, "hl_color"), HL_COLORS["Yellow"]))
+            hl = ass_color(hl_color(c))
+
+            def fade(a):
+                """Fade tags for an event from a on; their times count from there."""
+                if not (fi or fo):
+                    return ""
+                t1, d = -round((a - c["start"]) * 1000), round(c["dur"] * 1000)
+                return (f"\\fade(255,0,255,{t1},{t1 + round(fi * 1000)},"
+                        f"{t1 + d - round(fo * 1000)},{t1 + d})")
+            if cp(c, "box"):   # one drawing under the text for the whole caption
+                w, h = caption_size(c, self.vw, self.vh)
+                see = 1 - cp(c, "box") / 100 * cp(c, "opacity") / 100
+                tags = re.sub(r"\\\\(bord|1c|3c|alpha)[^\\\\]*", "", base)
+                lines.append(f"Dialogue: 0,{ass_time(s - t0)},{ass_time(e - t0)},Cap,,0,0,0,,{{{tags}"
+                             f"\\bord0\\1c{ass_color(cp(c, 'box_color'))}\\1a&H{round(255 * see):02X}&"
+                             f"{fade(s)}\\p1}}{ass_box(w, h, box_pad(fs)[2])}")
             for a, b, active in spans:
-                tags = base
-                if fi or fo:   # times from this event's start, which may be inside the clip
-                    t1 = -round((a - c["start"]) * 1000)
-                    d = round(c["dur"] * 1000)
-                    tags += (f"\\fade(255,0,255,{t1},{t1 + round(fi * 1000)},"
-                             f"{t1 + d - round(fo * 1000)},{t1 + d})")
+                tags = base + fade(a)
                 out, n = [], 0
                 for row in rows:
                     words = []
                     for w in row:
-                        words.append(f"{{\\c{hl}}}{w}{{\\c&HFFFFFF&}}" if n == active else w)
+                        words.append(f"{{\\1c{hl}}}{w}{{\\1c{normal}}}" if n == active else w)
                         n += 1
                     out.append(" ".join(words))
-                lines.append(f"Dialogue: 0,{ass_time(a - t0)},{ass_time(b - t0)},Cap,,0,0,0,,"
+                lines.append(f"Dialogue: 1,{ass_time(a - t0)},{ass_time(b - t0)},Cap,,0,0,0,,"
                              f"{{{tags}}}" + "\\N".join(out))
         data = ("[Script Info]\nScriptType: v4.00+\n"
                 f"PlayResX: {self.vw}\nPlayResY: {self.vh}\nWrapStyle: 2\n"
@@ -4483,10 +4810,8 @@ class App:
         k = W / max(self.vw, 1)
         for c in layers:
             if "caption" in c:   # drawn with the export's font, size and outline
-                im = caption_image(c["caption"], self.vw, self.vh, k * cp(c, "zoom"),
-                                   active_word(c, t) if cp(c, "highlight") else None,
-                                   HL_COLORS.get(cp(c, "hl_color"), HL_COLORS["Yellow"]),
-                                   cap_font(c))
+                im = caption_image(c, self.vw, self.vh, k * cp(c, "zoom"),
+                                   active_word(c, t) if cp(c, "highlight") else None)
             else:
                 im = self.src_cache[self.src_key(c, t)]
                 cl, cr, ct, cb = (cp(c, x) / 100 for x in ("crop_l", "crop_r", "crop_t", "crop_b"))
@@ -4662,7 +4987,7 @@ class App:
             if msg[2] is not None:
                 self.prog["value"] = msg[2] * 100
         elif kind == "capclips":
-            self.add_captions(msg[1], msg[2])
+            self.cap_found.append((msg[1], msg[2]))
         elif kind == "capdone":
             self.finish_captions(msg[1], msg[2])
         elif kind == "progress":
@@ -4982,6 +5307,11 @@ class App:
             paths = filedialog.askopenfilenames(initialdir=self.last_dir, filetypes=MEDIA_TYPES)
         if not paths:
             return
+        for path in [p for p in paths if Path(p).suffix.lower() in SUB_EXT]:
+            self.import_subtitles(path)
+        paths = [p for p in paths if Path(p).suffix.lower() not in SUB_EXT]
+        if not paths:
+            return
         self.pause()
         before = self.snapshot()
         was_empty = not self.clips
@@ -5230,7 +5560,7 @@ class App:
         """(center x, center y, width, height, rotation) of a visual clip in frame pixels,
         placed the way graph() places it."""
         if "caption" in c:
-            w, h = caption_image(c["caption"], self.vw, self.vh, 1.0, face=cap_font(c)).size
+            w, h = caption_size(c, self.vw, self.vh)
             z = cp(c, "zoom")
             return (self.vw / 2 + cp(c, "pos_x"), self.vh / 2 - cp(c, "pos_y"), w * z, h * z,
                     cp(c, "rotation"))
@@ -5459,6 +5789,7 @@ class App:
 
     def start_captions(self, clips, lang, model, max_chars):
         jobs = [dict(c) for c in clips]
+        self.cap_found, self.cap_project = [], self.project_no
         self.cap_proc = False   # running (a Popen while whisper works)
         self.cap_cancel = False
         self.cap_btn.pack(side="left", padx=(0, 10))
@@ -5500,8 +5831,16 @@ class App:
                     raise OSError("the download was cut off")
                 os.replace(part, path)
             CACHE_DIR.mkdir(parents=True, exist_ok=True)
-            wav = CACHE_DIR / "captions_audio.wav"
-            out = CACHE_DIR / "captions_words"
+            wav = CACHE_DIR / f"captions_{os.getpid()}.wav"
+            out = CACHE_DIR / f"captions_{os.getpid()}"
+
+            # whisper-cli can't read a path with letters like ő or é (a user name), so it works in
+            # the cache folder and gets relative names
+            def near(p):
+                try:
+                    return os.path.relpath(p, CACHE_DIR)
+                except ValueError:
+                    return str(p)
             for n, c in enumerate(jobs):
                 if self.cap_cancel:
                     raise InterruptedError
@@ -5511,8 +5850,9 @@ class App:
                 r = subprocess.run(["ffmpeg", "-y", "-v", "error", "-ss", f"{c['inp']:.3f}",
                                     "-t", f"{c['dur'] * k:.3f}", "-i", c["path"],
                                     "-map", f"0:a:{c.get('stream', 0)}", "-ac", "1",
-                                    "-ar", "16000", "-c:a", "pcm_s16le", str(wav)],
-                                   capture_output=True, text=True, creationflags=NOWIN)
+                                    "-af", "aresample=16000:async=1:first_pts=0",
+                                    "-c:a", "pcm_s16le", str(wav)], capture_output=True, text=True,
+                                   encoding="utf-8", errors="replace", creationflags=NOWIN)
                 if r.returncode:
                     raise OSError(r.stderr.strip()[-300:] or "FFmpeg could not read the sound")
                 say(f"Captions {n + 1}/{len(jobs)}: listening to {name}...", 0)
@@ -5525,13 +5865,13 @@ class App:
                 for gpu in ([True, False] if self.cap_gpu is not False else [False]):
                     where = "GPU" if gpu else "CPU"
                     self.cap_proc = subprocess.Popen(
-                        [whisper_exe(), "-m", str(path), "-f", str(wav), "-l", lang, "-ojf",
-                         "-of", str(out), "-dtw", DTW_PRESETS.get(model, "large.v3.turbo"),
+                        [whisper_exe(), "-m", near(path), "-f", near(wav), "-l", lang, "-ojf",
+                         "-of", near(out), "-dtw", DTW_PRESETS.get(model, "large.v3.turbo"),
                          "-nfa", "-sns", "-pp",   # DTW word times need flash attention off
                          "-t", str(max(2, (os.cpu_count() or 4) - 2))] + ([] if gpu else ["-ng"]),
                         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                         stdin=subprocess.DEVNULL, creationflags=BGWIN, text=True,
-                        errors="replace")
+                        encoding="utf-8", errors="replace", cwd=CACHE_DIR)
                     tail, dev = [], ""
                     for line in self.cap_proc.stderr:
                         if "ggml_vulkan: 0 = " in line:   # the card's name
@@ -5571,7 +5911,8 @@ class App:
             self.q.put(("capdone", True, ""))
         except InterruptedError:
             self.q.put(("capdone", False, ""))
-        except (OSError, ValueError, KeyError) as e:
+        except Exception as e:   # whatever it is: without an answer captions would stay "busy"
+            log_error("captions: " + traceback.format_exc())
             self.q.put(("capdone", False, str(e) or e.__class__.__name__))
 
     def check_sentences(self, sents, lang, wav, model, say, job):
@@ -5609,10 +5950,10 @@ class App:
                     o.writeframes(frames[int(a * rate) * 2:int(b * rate) * 2])
                 files.append(f)
             self.cap_proc = subprocess.Popen(
-                [whisper_exe(), "-m", str(model), "-l", "auto", "-dl"] +
-                [x for f in files for x in ("-f", str(f))] + ([] if self.cap_gpu else ["-ng"]),
+                [whisper_exe(), "-m", os.path.relpath(model, CACHE_DIR), "-l", "auto", "-dl"] +
+                [x for f in files for x in ("-f", f.name)] + ([] if self.cap_gpu else ["-ng"]),
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                creationflags=BGWIN, text=True, errors="replace")
+                creationflags=BGWIN, text=True, encoding="utf-8", errors="replace", cwd=CACHE_DIR)
             found = re.findall(r"auto-detected language: (\w+) \(p = ([\d.]+)\)",
                                self.cap_proc.communicate()[0])
         except OSError:
@@ -5641,33 +5982,105 @@ class App:
             self.thumbs[path] = (0, [])
         return path
 
-    def add_captions(self, src, caps):
-        """Puts captions on a new video track at the top (one undo step per clip captioned)."""
+    def where_now(self, src, t):
+        """Where the moment of src's file that was at time t is on the timeline now: the clip may
+        have been moved, trimmed, cut or sped up since. (time, speed factor) or None."""
+        at = src["inp"] + (t - src["start"]) * spd(src)
+        same = [c for c in self.clips if c["path"] == src["path"] and c["kind"] == src["kind"]
+                and c.get("stream", 0) == src.get("stream", 0)
+                and c["inp"] - 1e-3 <= at < c["inp"] + c["dur"] * spd(c)]
+        c = next((c for c in same if c["id"] == src["id"]), same[0] if same else None)
+        return (c["start"] + (at - c["inp"]) / spd(c), spd(src) / spd(c)) if c else None
+
+    def add_captions(self, found, look=None):
+        """Puts captions on a new video track at the top, as one undo step: found = [(the clip
+        they were made from or None, [(start, end, text, words)])]."""
+        caps = []
+        for src, items in found:
+            for a, b, text, ws in items:
+                now, k = (self.where_now(src, a) or (None, 1)) if src else (a, 1)
+                if now is not None:
+                    caps.append([now, now + (b - a) * k, text,
+                                 [[round((wa - a) * k, 3), round((wb - a) * k, 3), w] for wa, wb, w in ws]])
         if not caps:
-            self.status.config(text=f"No speech found in {Path(src['path']).name}")
-            return
+            return 0
         before = self.snapshot()
         if not self.vw:
             self.set_frame((1920, 1080))
         path = self.caption_media()
-        self.vtracks.append({"hidden": False})
-        track = len(self.vtracks) - 1
-        new = []
-        for a, b, text, ws in caps:
-            c = {"id": self.new_id(), "kind": "v", "track": track, "path": path, "start": a,
-                 "inp": 0.0, "dur": max(b - a, MIN_CLIP), "link": None, "caption": text,
-                 "pos_y": float(round(self.vh * CAPTION_POS)),
-                 "words": [[round(wa - a, 3), round(wb - a, 3), w] for wa, wb, w in ws]}
+        look = look or self.settings.get("caption_look") or {}
+        first, ends, new = len(self.vtracks), [], []
+        caps.sort(key=lambda c: c[0])
+        for a, b, text, words in caps:   # two people at once: a second track
+            k = next((k for k, e in enumerate(ends) if a >= e - 0.05), len(ends))
+            if k == len(ends):
+                ends.append(0.0)
+                self.vtracks.append({"hidden": False})
+            a = max(a, ends[k])
+            ends[k] = b = max(b, a + MIN_CLIP)
+            c = {"id": self.new_id(), "kind": "v", "track": first + k, "path": path, "start": a,
+                 "inp": 0.0, "dur": b - a, "link": None, "caption": text, "words": words,
+                 "pos_y": float(round(self.vh * look.get("y", CAPTION_POS)))}
+            for key in TEXT_LOOK + ("zoom",):
+                if type(look.get(key)) is type(CLIP_DEFAULTS[key]):
+                    self.set_prop(c, key, look[key])
             new.append(c)
         self.clips += new
         self.sel = {c["id"] for c in new}
         self.insp_focus, self.insp_kind = new[0]["id"], "c"
         self.commit(before)
+        return len(new)
 
-    def add_text(self, at=None, track=None):
+    def import_subtitles(self, path):
+        """An .srt / .vtt file becomes captions at the times it says."""
+        try:
+            caps = parse_subtitles(path)
+        except OSError:
+            caps = []
+        if not self.add_captions([(None, [(a, b, t, []) for a, b, t in caps])]):
+            messagebox.showerror("Import", f"No subtitles were found in {Path(path).name}.")
+            return
+        self.status.config(text=f"{len(caps)} captions from {Path(path).name}")
+
+    def caption_list(self):
+        """The captions in order of time; only if there are none, the typed texts."""
+        caps = [c for c in self.clips if "caption" in c]
+        return sorted([c for c in caps if "words" in c] or caps, key=lambda c: (c["start"], c["track"]))
+
+    def export_subtitles(self, path=None):
+        """File > Export captions: an .srt for YouTube and other players, from the in mark on."""
+        rs, re = self.render_range()
+        caps = [(max(c["start"], rs) - rs, min(c["start"] + c["dur"], re) - rs, shown_text(c))
+                for c in self.caption_list() if c["start"] < re and c["start"] + c["dur"] > rs]
+        if not caps:
+            messagebox.showinfo("Export captions", "There are no captions. Make some with Edit > Auto "
+                                                   "captions, or import an .srt file.")
+            return False
+        path = path or filedialog.asksaveasfilename(
+            title="Export captions", defaultextension=".srt", filetypes=[("Subtitles", "*.srt")],
+            initialdir=self.export_dir(),
+            initialfile=self.export_name(Path(self.first_file() or "video").stem) + ".srt")
+        if not path:
+            return False
+        try:
+            Path(path).write_text(srt_text(caps), encoding="utf-8", newline="\r\n")
+        except OSError as e:
+            messagebox.showerror("Export captions", f"The file could not be saved:\n{e}")
+            return False
+        self.status.config(text=f"Saved {len(caps)} captions as {Path(path).name}")
+        return True
+
+    def edit_captions(self):
+        if not self.caption_list():
+            messagebox.showinfo("Edit captions", "There are no captions or texts yet.")
+            return
+        CaptionsWindow(self)
+
+    def add_text(self, at=None, track=None, look=None):
         """A text element: a caption clip (same renderer, inspector and font) typed by hand,
         IMAGE_DUR long at the playhead (or `at`), centred, on the lowest video track that is
         above every video under it and free there (a new top track if none is)."""
+        self.pause()
         before = self.snapshot()
         if not self.vw:
             self.set_frame((1920, 1080))
@@ -5701,13 +6114,16 @@ class App:
         self.status.config(text="Text added   ·   type in the Caption box, drag it in the preview")
 
     def finish_captions(self, ok, err):
+        found, self.cap_found = self.cap_found, []
+        if self.cap_project != self.project_no:   # another project was opened meanwhile
+            found, ok, err = [], False, ""
+        n = self.add_captions(found) if ok or err else 0   # also what was done before a failure
         self.cap_proc = None
         self.cap_btn.pack_forget()
         self.prog["value"] = 100 if ok else 0
         if ok:
-            n = sum(1 for c in self.clips if "caption" in c)
-            self.status.config(text=f"Captions done   ·   {n} on the timeline   ·   click one to "
-                                    f"fix its text")
+            self.status.config(text=f"{n} captions made   ·   click one to fix its text or change its "
+                                    f"look" if n else "No speech was found")
         elif err:
             self.status.config(text="Captions failed")
             messagebox.showerror("Auto captions", err)
@@ -6040,6 +6456,9 @@ class App:
 
     def reset_project(self):
         self.pause()
+        self.project_no += 1
+        if self.cap_proc is not None:
+            self.cancel_captions()
         self.clips, self.sel = [], set()
         self.vtracks, self.atracks = [{"hidden": False}], [{"muted": False}]
         self.vw = self.vh = 0
