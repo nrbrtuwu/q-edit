@@ -1,5 +1,5 @@
 //! How well playing and moving the playhead go, without a window and without sound:
-//! `QEDIT_DEMO=<folder of tools/make_demo.py> cargo run --release -p qedit-engine --example bench [name]`
+//! `QEDIT_DEMO=<folder of the example demo_footage> cargo run --release -p qedit-engine --example bench [name]`
 use qedit_audio::Output;
 use qedit_core::*;
 use qedit_engine::{Engine, Options, Quality};

@@ -519,7 +519,7 @@ fn odd_names_and_frame_rates() {
 }
 
 /// Speed on real footage: `cargo test --release -p qedit-engine --test export speed -- --ignored --nocapture`
-/// with QEDIT_DEMO set to the folder of tools/make_demo.py.
+/// with QEDIT_DEMO set to the folder of the example `demo_footage`.
 #[test]
 #[ignore]
 fn speed() {

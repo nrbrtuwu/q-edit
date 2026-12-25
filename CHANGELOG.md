@@ -23,7 +23,7 @@ that is missing, Direct3D 12. [docs/PARITY.md](docs/PARITY.md) compares every fe
 - Command search (Ctrl+K), shortcuts that can be changed, and more than a hundred preferences.
 
 ### Removed
-- The Python program. Its code is under the tag v2.0.1.
+- The Python program and the command-line script `video_edit.py`. Their code is under the tag v2.0.1.
 
 ### Changed
 - B is the blade; the blur box is Shift+B. C crops the clip; Shift+C crops the whole frame.

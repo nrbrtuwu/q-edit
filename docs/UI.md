@@ -141,7 +141,8 @@ Colours only from `let t = theme(ui)` (`t.text`, `t.dim`, `t.accent`, `t.clip(..
 ## Tests and pictures
 
 - `testing::app(testing::sample())` is the program without a window, for `app.run("split")` and the like. The sample
-  project is made of the footage of `tools/make_demo.py`; set `QEDIT_DEMO` to its folder if a test needs the files.
+  project is made of demo footage: `cargo run --release -p q-edit --example demo_footage -- <folder>` makes it, and
+  `QEDIT_DEMO` says where it is if a test needs the files.
 - `testing::Stage::new(|app| ..)` is the whole window drawn into memory, `Stage::sized(size, scale, ..)` another size.
   `click("Export")`, `drag(from, to)`, `find("Titles")` (its middle), `has(..)`, `hover(x, y)`, `key(modifiers, key)`,
   `type_text(..)`, `app()`, `run()`. Everything has to have a name for this, as it does for screen readers: give fields
