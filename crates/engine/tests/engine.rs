@@ -5,7 +5,7 @@ use qedit_engine::{Engine, Options, Picture, Quality};
 use qedit_media::{Cancel, Program, ffmpeg, probe};
 use qedit_render::{Gpu, read_rgba};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -178,13 +178,21 @@ fn playing_shows_every_picture_at_its_time() {
     let right = |f: i64| f % 9 + (f / 9 * 7 % 10) * 30 + if f / 9 % 2 == 0 { 0 } else { 1000 };
     let (e, _) = t.engine();
     at(&e, 0);
+    let begin = Instant::now();
     e.play(1.0, None);
     let all = watch(&e);
     for (f, n) in all.iter().filter(|x| x.0 < 90) {
         assert_eq!(*n, right(*f), "frame {f}");
     }
+    // without a graphics card pictures are left out, but it keeps its pace
     let s = e.stats();
-    assert!(all.len() >= 80 && s.dropped < 8, "{} pictures, {s:?}", all.len());
+    if gpu().software {
+        // reading the pictures back takes so long there that only some of them are looked at
+        assert!(all.len() >= 6 && s.shown >= 20, "{} pictures, {s:?}", all.len());
+    } else {
+        assert!(all.len() >= 80 && s.dropped < 8, "{} pictures, {s:?}", all.len());
+    }
+    assert!(begin.elapsed() < Duration::from_secs(4), "{:?}", begin.elapsed());
     assert_eq!(e.position(), FPS.time(90));
 
     // it starts soon, goes backwards, and stops where it is told to
@@ -192,7 +200,7 @@ fn playing_shows_every_picture_at_its_time() {
     e.play(-1.0, None);
     let all = watch(&e);
     assert!(all.iter().all(|(f, n)| *n == right(*f)) && all.windows(2).all(|w| w[1].0 < w[0].0), "{all:?}");
-    assert!(all.len() > 30, "{}", all.len());
+    assert!(all.len() > if gpu().software { 4 } else { 30 }, "{}", all.len());
     assert_eq!(e.position(), Time::ZERO);
     e.play(2.0, Some(FPS.time(40)));
     watch(&e);
@@ -232,14 +240,22 @@ fn a_changed_project_plays_on() {
     let mut p = t.p.clone();
     p.seq_mut().video[0].clips[0].offset = Time::from_secs(5.0);
     e.set_project(Arc::new(p));
-    sleep(Duration::from_millis(800));
-    let p = e.frame().unwrap();
-    assert!(e.playing() && seen(&p) == FPS.frame(p.time) + 150, "{} at {:?}", seen(&p), p.time);
+    let slow = if gpu().software { 4 } else { 1 };
+    let new = |p: &Picture| seen(p) == FPS.frame(p.time) + 150;
+    let begin = Instant::now();
+    // each picture is read once: reading takes a software renderer's time away
+    let last = AtomicU64::new(e.frame().unwrap().number);
+    wait("a picture of the changed project", || {
+        let p = e.frame().unwrap();
+        last.swap(p.number, Relaxed) != p.number && new(&p)
+    });
+    assert!(e.playing() && begin.elapsed() < Duration::from_millis(800) * slow, "{:?}", begin.elapsed());
     // going somewhere else while it plays
     e.seek(FPS.time(150));
-    sleep(Duration::from_millis(900));
-    let p = e.frame().unwrap();
-    assert!(e.playing() && FPS.frame(p.time) > 155 && seen(&p) == FPS.frame(p.time) + 150);
+    let begin = Instant::now();
+    wait("pictures from the new place on", || FPS.frame(e.frame().unwrap().time) > 155);
+    assert!(e.playing() && begin.elapsed() < Duration::from_millis(900) * slow, "{:?}", begin.elapsed());
+    assert!(new(&e.frame().unwrap()));
 }
 
 #[test]
