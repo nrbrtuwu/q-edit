@@ -12,6 +12,7 @@ Shortcuts: Help > Keyboard shortcuts (F1), listed in App.shortcuts().
 """
 
 import copy
+import ctypes
 from array import array
 import hashlib
 import html
@@ -37,7 +38,7 @@ from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 from io import BytesIO
 from pathlib import Path
-from tkinter import colorchooser, filedialog, messagebox, ttk
+from tkinter import colorchooser, filedialog, messagebox, simpledialog, ttk
 
 try:
     from PIL import Image, ImageDraw, ImageFont, ImageOps, ImageTk
@@ -317,6 +318,10 @@ def apply_theme(root):
     st.map("PlayTool.TButton", background=[("active", ACCENT_H)], lightcolor=[("active", ACCENT_H)],
            darkcolor=[("active", ACCENT_H)], bordercolor=[("active", ACCENT_H)])
     st.configure("Small.Accent.TButton", padding=(12, 3))
+    st.configure("Flat.TButton", background=BG, foreground=ACCENT, bordercolor=BG, lightcolor=BG,
+                 darkcolor=BG, padding=(0, 3))
+    st.map("Flat.TButton", background=[("active", BG)], foreground=[("active", ACCENT_H)],
+           bordercolor=[("active", BG)], lightcolor=[("active", BG)], darkcolor=[("active", BG)])
     for sty in ("Tool.TButton", "ToolOn.TButton", "Bar.TButton", "ToolText.TButton",
                 "ToolTextOn.TButton", "PlayTool.TButton"):
         st.configure(sty, width=0)
@@ -348,7 +353,7 @@ def apply_theme(root):
     st.configure("Horizontal.TProgressbar", background=ACCENT, troughcolor=FIELD, bordercolor=PANEL,
                  lightcolor=ACCENT, darkcolor=ACCENT, thickness=8)
     for sty, bg in (("TCheckbutton", BG), ("Panel.TCheckbutton", PANEL),
-                    ("TRadiobutton", BG)):
+                    ("TRadiobutton", BG), ("Panel.TRadiobutton", PANEL)):
         st.configure(sty, background=bg, foreground=FG, indicatorbackground=FIELD,
                      indicatorforeground="white", upperbordercolor=BORDER, lowerbordercolor=BORDER)
         st.map(sty, background=[("active", bg)],
@@ -364,7 +369,6 @@ def dark_titlebar(win):
     if os.name != "nt":
         return
     try:
-        import ctypes
         win.update_idletasks()
         hwnd = ctypes.windll.user32.GetParent(win.winfo_id())
         val = ctypes.c_int(1)
@@ -1094,11 +1098,16 @@ QRANGE = {"libx264": (14, 34), "libx265": (16, 36), "libsvtav1": (18, 52),
           "libvpx-vp9": (15, 50), "amf": (14, 38), "nvenc": (16, 40), "qsv": (16, 40)}
 QNAME = {"x26x": "CRF", "svtav1": "CRF", "vp9": "CRF", "amf": "QP", "nvenc": "CQ", "qsv": "ICQ"}
 CONTAINERS = {"mp4": {"h264", "hevc", "av1", "vp9"}, "mkv": {"h264", "hevc", "av1", "vp9"},
-              "mov": {"h264", "hevc"}, "webm": {"vp9", "av1"}}
+              "mov": {"h264", "hevc"}, "webm": {"vp9", "av1"},
+              "gif": set(), "mp3": set(), "m4a": set(), "wav": set()}
+SOUND_ONLY = {"mp3": ["-c:a", "libmp3lame", "-b:a"], "m4a": ["-c:a", "aac", "-b:a"],
+              "wav": ["-c:a", "pcm_s16le"]}
 AUDIO = {"AAC": "aac", "Opus": "opus", "No audio": "none"}
 AUDIO_OK = {"mp4": {"aac", "opus", "none"}, "mkv": {"aac", "opus", "none"},
-            "mov": {"aac", "none"}, "webm": {"opus", "none"}}
+            "mov": {"aac", "none"}, "webm": {"opus", "none"}, "gif": {"none"}, "mp3": {"aac"},
+            "m4a": {"aac"}, "wav": {"aac"}}
 SPEEDS = ["Fast", "Balanced", "Slow (smaller file)"]
+GIF_FPS, GIF_SIDE = 15, 640   # a GIF is made at most this fast and this big, or it gets huge
 FPS_OPTS = ["Source", "24", "25", "30", "50", "60"]
 AUDIO_BR = ["96", "128", "160", "192", "256", "320"]
 
@@ -1329,6 +1338,8 @@ class Player:
 
 # ---------------------------------------------------------------- export dialog
 class ExportDialog(tk.Toplevel):
+    """What the video is for (a preset), and under "More options" every setting behind it."""
+
     def __init__(self, app):
         super().__init__(app.root)
         self.app = app
@@ -1340,13 +1351,16 @@ class ExportDialog(tk.Toplevel):
         self.by_label = {c[0]: c for c in self.codecs}
         self.by_enc = {c[1]: c for c in self.codecs}
         self.applying = False
+        self.own = {k: v for k, v in (app.settings.get("export_presets") or {}).items()
+                    if isinstance(v, dict)}
 
         s = app.exp_settings
+        speed = s.get("speed", 1)
         self.v = {
             "preset": tk.StringVar(value=s.get("preset", "Balanced")),
             "container": tk.StringVar(value=s.get("container", "mp4")),
             "codec": tk.StringVar(value=self.label_for(s.get("codec", "libx264"))),
-            "speed": tk.StringVar(value=SPEEDS[s.get("speed", 1)]),
+            "speed": tk.StringVar(value=SPEEDS[speed if speed in (0, 1, 2) else 1]),
             "mode": tk.StringVar(value=s.get("mode", "quality")),
             "quality": tk.DoubleVar(value=s.get("quality", 70)),
             "target": tk.StringVar(value=s.get("target", "9.5")),
@@ -1354,109 +1368,151 @@ class ExportDialog(tk.Toplevel):
             "audio": tk.StringVar(value=s.get("audio", "AAC")),
             "abr": tk.StringVar(value=s.get("abr", "192")),
         }
+        self.srt = tk.BooleanVar(value=bool(s.get("srt")))
+        if self.v["preset"].get() not in list(self.presets()) + ["Custom"]:
+            self.v["preset"].set("Custom")
 
-        body = ttk.Frame(self, padding=18)
+        body = ttk.Frame(self, padding=(20, 16, 20, 16))
         body.pack(fill="both")
-        body.columnconfigure(1, weight=1)
-        r = 0
+        ttk.Label(body, text="What is it for?", style="Head.TLabel").pack(anchor="w", pady=(0, 6))
+        self.list = ttk.Frame(body)
+        self.list.pack(fill="x")
+        self.fill_presets()
 
-        def head(text):
-            nonlocal r
-            ttk.Label(body, text=text, style="Head.TLabel").grid(
-                row=r, column=0, columnspan=3, sticky="w", pady=(12 if r else 0, 4))
-            r += 1
+        self.more = tk.BooleanVar(value=bool(app.settings.get("export_more")))
+        self.more_btn = ttk.Button(body, style="Flat.TButton", takefocus=False, command=self.flip_more)
+        self.more_btn.pack(anchor="w", pady=(10, 0))
+        self.adv = ttk.Frame(body, style="Panel.TFrame", padding=(14, 10, 14, 12))
+        self.build_advanced(self.adv)
 
-        def row(label, widget, extra=None):
-            nonlocal r
-            ttk.Label(body, text=label).grid(row=r, column=0, sticky="w", padx=(0, 14), pady=4)
-            widget.grid(row=r, column=1, sticky="ew", pady=4)
-            if extra:
-                extra.grid(row=r, column=2, sticky="w", padx=(8, 0))
-            r += 1
-
-        def combo(var, values, width=30):
-            return ttk.Combobox(body, textvariable=var, values=values, state="readonly", width=width)
-
-        head("Preset")
-        row("Preset", combo(self.v["preset"], list(self.presets()) + ["Custom"]))
-
-        head("Video")
-        row("Format", combo(self.v["container"], list(CONTAINERS)))
-        self.codec_cb = combo(self.v["codec"], [])
-        row("Codec", self.codec_cb)
-        row("Encoder speed", combo(self.v["speed"], SPEEDS))
-        modes = ttk.Frame(body)
-        ttk.Radiobutton(modes, text="Constant quality", value="quality",
-                        variable=self.v["mode"], takefocus=False).pack(side="left")
-        ttk.Radiobutton(modes, text="Target file size", value="size",
-                        variable=self.v["mode"], takefocus=False).pack(side="left", padx=(14, 0))
-        row("Rate control", modes)
-        self.q_scale = ttk.Scale(body, from_=0, to=100, variable=self.v["quality"], takefocus=False)
-        self.q_lbl = ttk.Label(body, style="Muted.TLabel", width=16)
-        row("Quality", self.q_scale, self.q_lbl)
-        self.size_entry = ttk.Entry(body, textvariable=self.v["target"], width=10)
-        row("Target size", self.size_entry, ttk.Label(body, text="MB", style="Muted.TLabel"))
-        row("Frame rate", combo(self.v["fps"], FPS_OPTS))
-
-        head("Audio")
-        self.audio_cb = combo(self.v["audio"], [])
-        row("Audio codec", self.audio_cb)
-        self.abr_cb = combo(self.v["abr"], AUDIO_BR)
-        row("Bitrate", self.abr_cb, ttk.Label(body, text="kbps", style="Muted.TLabel"))
-
-        ttk.Separator(body).grid(row=r, column=0, columnspan=3, sticky="ew", pady=(14, 8))
-        r += 1
-        self.summary = ttk.Label(body, style="Muted.TLabel", justify="left")
-        self.summary.grid(row=r, column=0, columnspan=3, sticky="w")
-        r += 1
-
+        self.foot = ttk.Frame(body)
+        self.foot.pack(fill="x", pady=(12, 0))
+        self.warn = ttk.Label(self.foot, foreground="#ffc14d", justify="left", wraplength=470)
+        self.summary = ttk.Label(self.foot, style="Muted.TLabel", justify="left")
+        self.summary.pack(anchor="w")
+        if any("words" in c for c in app.clips if "caption" in c):
+            ttk.Checkbutton(self.foot, text="Also save the captions as an .srt file (for YouTube)",
+                            variable=self.srt, takefocus=False).pack(anchor="w", pady=(8, 0))
         btns = ttk.Frame(body)
-        btns.grid(row=r, column=0, columnspan=3, sticky="e", pady=(16, 0))
-        ttk.Button(btns, text="Cancel", command=self.destroy, takefocus=False).pack(side="left")
-        ttk.Button(btns, text="Export", style="Accent.TButton", command=self.go,
-                   takefocus=False).pack(side="left", padx=(8, 0))
+        btns.pack(fill="x", pady=(16, 0))
+        ttk.Button(btns, text="Export…", style="Accent.TButton", command=self.go,
+                   takefocus=False).pack(side="right")
+        ttk.Button(btns, text="Cancel", command=self.destroy, takefocus=False).pack(
+            side="right", padx=(0, 8))
 
         self.v["preset"].trace_add("write", lambda *a: self.apply_preset())
-        self.v["container"].trace_add("write", lambda *a: self.refresh())
+        self.v["container"].trace_add("write", lambda *a: (self.changed(), self.refresh()))
         for k in ("codec", "speed", "mode", "quality", "target", "fps", "audio", "abr"):
             self.v[k].trace_add("write", lambda *a: self.changed())
+        self.show_more()
         self.refresh()
 
         self.bind("<Escape>", lambda e: self.destroy())
         self.bind("<Return>", lambda e: self.go())
         dark_titlebar(self)
-        self.update_idletasks()
-        x = app.root.winfo_rootx() + (app.root.winfo_width() - self.winfo_width()) // 2
-        y = app.root.winfo_rooty() + (app.root.winfo_height() - self.winfo_height()) // 3
-        self.geometry(f"+{max(x, 0)}+{max(y, 0)}")
+        center_on(self, app.root)
         self.grab_set()
+        self.focus_set()
+
+    def fill_presets(self):
+        for w in self.list.winfo_children():
+            w.destroy()
+        for r, (name, p) in enumerate(self.presets().items()):
+            ttk.Radiobutton(self.list, text=name, value=name, variable=self.v["preset"],
+                            takefocus=False).grid(row=r, column=0, sticky="w", pady=2)
+            text = ttk.Label(self.list, text=p.get("about", "Your own preset"), style="Muted.TLabel",
+                             font=SMALL_FONT)
+            text.grid(row=r, column=1, sticky="w", padx=(14, 0))
+            text.bind("<Button-1>", lambda e, n=name: self.v["preset"].set(n))
+            if name in self.own:
+                x = ttk.Label(self.list, text="Delete", style="Muted.TLabel", font=SMALL_FONT,
+                              cursor="hand2")
+                x.grid(row=r, column=2, padx=(14, 0))
+                x.bind("<Button-1>", lambda e, n=name: self.delete_preset(n))
+
+    def build_advanced(self, box):
+        box.columnconfigure(1, weight=1)
+        r = 0
+
+        def row(label, widget, extra=None):
+            nonlocal r
+            ttk.Label(box, text=label, style="PanelMuted.TLabel").grid(row=r, column=0, sticky="w",
+                                                                       padx=(0, 14), pady=4)
+            widget.grid(row=r, column=1, sticky="ew", pady=4)
+            if extra:
+                extra.grid(row=r, column=2, columnspan=2, sticky="w", padx=(8, 0))
+            r += 1
+
+        def combo(var, values, width=32):
+            return ttk.Combobox(box, textvariable=var, values=values, state="readonly", width=width)
+        row("Format", combo(self.v["container"], list(CONTAINERS)))
+        self.codec_cb = combo(self.v["codec"], [])
+        row("Codec", self.codec_cb)
+        self.speed_cb = combo(self.v["speed"], SPEEDS)
+        row("Encoder speed", self.speed_cb)
+        modes = ttk.Frame(box, style="Panel.TFrame")
+        self.mode_btns = [ttk.Radiobutton(modes, text=text, value=value, variable=self.v["mode"],
+                                          style="Panel.TRadiobutton", takefocus=False)
+                          for text, value in (("Constant quality", "quality"), ("File size", "size"))]
+        for b in self.mode_btns:
+            b.pack(side="left", padx=(0, 14))
+        row("Aim for", modes)
+        self.q_field = SlideField(box, r, "Quality", 0, 100, 1, "{:.0f}%", 70,
+                                  lambda v: self.v["quality"].set(v), lambda: None)
+        self.q_field.show(self.v["quality"].get())
+        r += 1
+        self.size_entry = ttk.Entry(box, textvariable=self.v["target"], width=10)
+        row("Size", self.size_entry, ttk.Label(box, text="MB", style="PanelMuted.TLabel"))
+        self.fps_cb = combo(self.v["fps"], FPS_OPTS)
+        row("Frame rate", self.fps_cb)
+        self.audio_cb = combo(self.v["audio"], [])
+        row("Sound", self.audio_cb)
+        self.abr_cb = combo(self.v["abr"], AUDIO_BR)
+        row("Sound quality", self.abr_cb, ttk.Label(box, text="kbps", style="PanelMuted.TLabel"))
+        ttk.Button(box, text="Save as my preset…", style="ToolText.TButton", takefocus=False,
+                   command=self.save_preset).grid(row=r, column=0, columnspan=4, sticky="w", pady=(6, 0))
+
+    def flip_more(self):
+        self.more.set(not self.more.get())
+        self.app.settings["export_more"] = self.more.get()
+        self.show_more()
+
+    def show_more(self):
+        on = self.more.get()
+        self.more_btn.config(text="Fewer options  \u25b4" if on else "More options  \u25be")
+        if on:
+            self.adv.pack(fill="x", pady=(6, 0), after=self.more_btn)
+        else:
+            self.adv.pack_forget()
 
     def label_for(self, enc):
         c = self.by_enc.get(enc)
         return c[0] if c else self.codecs[0][0]
 
     def presets(self):
+        def p(about, container="mp4", codec="libx264", speed=1, mode="quality", quality=70,
+              fps="Source", audio="AAC", abr="192", **more):
+            return dict(about=about, container=container, codec=codec, speed=speed, mode=mode,
+                        quality=quality, fps=fps, audio=audio, abr=abr, **more)
         x265 = "libx265" if "libx265" in self.by_enc else "libx264"
-        p = {
-            "High quality": dict(container="mp4", codec="libx264", speed=2, mode="quality",
-                                 quality=85, fps="Source", audio="AAC", abr="256"),
-            "Balanced": dict(container="mp4", codec="libx264", speed=1, mode="quality",
-                             quality=70, fps="Source", audio="AAC", abr="192"),
-            "Small file": dict(container="mp4", codec=x265, speed=1, mode="quality",
-                               quality=50, fps="Source", audio="AAC", abr="128"),
-            "Discord (under 10 MB)": dict(container="mp4", codec="libx264", speed=1, mode="size",
-                                          target="9.5", fps="30", audio="AAC", abr="96"),
-        }
+        out = {"Balanced": p("Good quality at a normal size. Plays everywhere"),
+               "High quality": p("For YouTube, or to keep. Bigger file", speed=2, quality=85, abr="256"),
+               "TikTok, Reels, Shorts": p("What the phone apps like best", quality=80),
+               "Small file": p("About half the size. Newer devices only", codec=x265, quality=50,
+                               abr="128"),
+               "Discord (under 10 MB)": p("As good as fits in 10 MB", mode="size", target="9.5",
+                                          fps="30", abr="96")}
         gpu = next((c for fam in ("amf", "nvenc", "qsv") for c in self.codecs
                     if c[2] == fam and c[3] == "h264"), None)
         if gpu:
-            p["Fast export (GPU)"] = dict(container="mp4", codec=gpu[1], speed=1, mode="quality",
-                                          quality=72, fps="Source", audio="AAC", abr="192")
-        return p
+            out["Fast export (GPU)"] = p("Your graphics card does the work", codec=gpu[1], quality=72)
+        out["Sound only"] = p("An MP3 of what you hear", container="mp3")
+        out["GIF"] = p("A short loop without sound", container="gif", fps="Source")
+        return dict(out, **self.own)
 
     def apply_preset(self):
         p = self.presets().get(self.v["preset"].get())
-        if not p:
+        if not p or self.applying:
             return
         self.applying = True
         for k, val in p.items():
@@ -1464,12 +1520,41 @@ class ExportDialog(tk.Toplevel):
                 val = self.label_for(val)
             elif k == "speed":
                 val = SPEEDS[val]
-            self.v[k].set(val)
+            if k in self.v:
+                self.v[k].set(val)
         self.applying = False
         self.refresh()
 
+    def save_preset(self):
+        name = simpledialog.askstring("My preset", "Name of the preset:", parent=self)
+        name = (name or "").strip()
+        if not name:
+            return
+        if name in self.presets() and name not in self.own or name == "Custom":
+            messagebox.showerror("My preset", "There is already a preset with that name.", parent=self)
+            return
+        s = self.collect()
+        self.own[name] = {k: s[k] for k in ("container", "codec", "speed", "mode", "quality", "target",
+                                            "fps", "audio", "abr")}
+        self.keep_presets()
+        self.v["preset"].set(name)
+
+    def delete_preset(self, name):
+        if messagebox.askyesno("My preset", f"Delete the preset {name}?", parent=self):
+            self.own.pop(name, None)
+            self.keep_presets()
+            if self.v["preset"].get() == name:
+                self.changed()
+
+    def keep_presets(self):
+        self.app.settings["export_presets"] = self.own
+        save_settings(self.app.settings)
+        self.fill_presets()
+
     def changed(self):
-        if not self.applying and self.v["preset"].get() != "Custom":
+        if self.applying:
+            return
+        if self.v["preset"].get() != "Custom":
             self.applying = True
             self.v["preset"].set("Custom")
             self.applying = False
@@ -1481,7 +1566,7 @@ class ExportDialog(tk.Toplevel):
         self.codec_cb.config(values=codecs)
         auds = [k for k, v in AUDIO.items() if v in AUDIO_OK[cont]
                 and not (v == "opus" and not self.app.opus_enc)
-                and not (v != "none" and not self.app.any_audio())]
+                and not (v != "none" and not self.app.any_audio())] or ["No audio"]
         self.audio_cb.config(values=auds)
         was = self.applying
         self.applying = True
@@ -1493,25 +1578,63 @@ class ExportDialog(tk.Toplevel):
         self.update_labels()
 
     def update_labels(self):
+        cont = self.v["container"].get()
         codec = self.by_label.get(self.v["codec"].get(), self.codecs[0])
-        size_mode = self.v["mode"].get() == "size"
-        self.q_scale.state(["disabled"] if size_mode else ["!disabled"])
-        self.size_entry.state(["!disabled"] if size_mode else ["disabled"])
-        q = self.v["quality"].get()
-        self.q_lbl.config(text=f"{q:.0f}%   {QNAME[codec[2]]} {quality_value(codec, q)}")
-        aud = AUDIO.get(self.v["audio"].get(), "none")
-        self.abr_cb.state(["disabled"] if aud == "none" else ["!disabled", "readonly"])
+        sound, gif = cont in SOUND_ONLY, cont == "gif"
+        video = not sound and not gif
+        size_mode = video and self.v["mode"].get() == "size"
 
-        ow, oh = self.app.output_dims()
-        length = self.app.render_len()
-        lines = f"Output  {ow} x {oh}   ·   length {fmt_time(length)}   ·   .{self.v['container'].get()}"
+        def able(w, on, combo=True):
+            w.state((["!disabled"] + (["readonly"] if combo else [])) if on else ["disabled"])
+        for w in (self.codec_cb, self.speed_cb):
+            able(w, video)
+        for w in self.mode_btns:
+            able(w, video, False)
+        able(self.fps_cb, not sound)
+        able(self.size_entry, size_mode, False)
+        self.q_field.show(self.v["quality"].get())
+        aud = AUDIO.get(self.v["audio"].get(), "none")
+        able(self.audio_cb, video)
+        able(self.abr_cb, aud != "none" and cont != "wav")
+
+        app = self.app
+        ow, oh = app.gif_size() if gif else app.output_dims()
+        rs, re = app.render_range()
+        fps = self.v["fps"].get()
+        if fps == "Source":
+            fps = f"{min(app.pfps, GIF_FPS) if gif else app.pfps:.3g}"
+        lines = ("Sound" if sound else f"{ow} x {oh}   ·   {fps} fps") + \
+            f"   ·   {fmt_time(re - rs)}   ·   .{cont}"
+        warn = []
         if size_mode:
             kb = self.video_kbps()
-            lines += (f"\nVideo bitrate about {kb} kbps" if kb and kb >= 100
-                      else "\nTarget size is too small for this length")
-        if codec[2] in HW_FAMILIES:
-            lines += "\nGPU encoding: much faster, slightly bigger files at the same quality"
+            if kb and kb >= 100:
+                lines += f"   ·   about {kb} kbps"
+            else:
+                warn.append("That size is too small for a video this long.")
         self.summary.config(text=lines)
+        if app.mark_in is not None or app.mark_out is not None:
+            warn.append(f"Only the part between the in and out marks: {fmt_time(rs)} – {fmt_time(re)}")
+        if not sound:
+            shown = [c for c in app.clips if c["kind"] == "v"
+                     and not app.vtracks[c["track"]]["hidden"] and not app.offline(c)]
+            last = max((c["start"] + c["dur"] for c in shown), default=0.0)
+            if last < re - 0.5:
+                warn.append(f"There is no picture after {fmt_time(last)}: it will be black there"
+                            if last > rs else "There is no picture here: it will be black")
+        if sound and not app.any_audio():
+            warn.append("There is nothing to hear on the timeline.")
+        if any(app.offline(c) for c in app.clips):
+            warn.append("Some files are missing (red clips); they are left out.")
+        if self.v["preset"].get().startswith("TikTok") and ow >= oh:
+            warn.append("The picture is not vertical. Timeline > Project settings makes it 1080 x 1920.")
+        if gif and re - rs > 30:
+            warn.append("A GIF this long gets very big.")
+        if warn:
+            self.warn.config(text="\n".join(warn))
+            self.warn.pack(anchor="w", pady=(0, 8), before=self.summary)
+        else:
+            self.warn.pack_forget()
 
     def video_kbps(self):
         try:
@@ -1523,44 +1646,51 @@ class ExportDialog(tk.Toplevel):
         a_kbps = 0 if aud == "none" else int(self.v["abr"].get())
         return int(mb * 8192 / length * 0.94 - a_kbps)
 
-    def go(self):
-        size_mode = self.v["mode"].get() == "size"
-        kbps = self.video_kbps() if size_mode else 0
-        if size_mode and (not kbps or kbps < 100):
-            messagebox.showerror("Export", "That target size is too small for this clip length.",
-                                 parent=self)
-            return
+    def collect(self):
+        """The settings as they are saved and used by App.export_plan()."""
         codec = self.by_label.get(self.v["codec"].get(), self.codecs[0])
-        settings = {
+        return {
             "preset": self.v["preset"].get(), "container": self.v["container"].get(),
             "codec": codec[1], "speed": SPEEDS.index(self.v["speed"].get()),
             "mode": self.v["mode"].get(), "quality": round(self.v["quality"].get()),
             "target": self.v["target"].get(), "fps": self.v["fps"].get(),
             # a project without sound can only pick "No audio": not a choice to remember
-            "audio": self.v["audio"].get() if self.app.any_audio()
+            "audio": self.v["audio"].get() if self.app.any_audio() and self.v["container"].get() != "gif"
             else self.app.exp_settings.get("audio", "AAC"), "abr": self.v["abr"].get(),
-        }
+            "srt": self.srt.get()}
+
+    def go(self):
+        settings, app = self.collect(), self.app
         ext = settings["container"]
-        first = Path(self.app.first_file() or "video")
+        size_mode = settings["mode"] == "size" and ext not in SOUND_ONLY and ext != "gif"
+        kbps = self.video_kbps() if size_mode else 0
+        if size_mode and (not kbps or kbps < 100):
+            messagebox.showerror("Export", "That target size is too small for this clip length.",
+                                 parent=self)
+            return
+        if ext in SOUND_ONLY and not app.any_audio():
+            messagebox.showerror("Export", "There is nothing to hear on the timeline.", parent=self)
+            return
+        first = Path(app.first_file() or "video")
         out = filedialog.asksaveasfilename(
-            parent=self, defaultextension=f".{ext}",
-            initialdir=self.app.export_dir() or str(first.parent),
-            initialfile=f"{self.app.export_name(first.stem)}.{ext}",
-            filetypes=[(ext.upper(), f"*.{ext}")])
+            parent=self, defaultextension=f".{ext}", initialdir=app.export_dir() or str(first.parent),
+            initialfile=f"{app.export_name(first.stem)}.{ext}", filetypes=[(ext.upper(), f"*.{ext}")])
         if not out:
             return
-        if self.app.uses_file(out):
+        if app.uses_file(out):
             messagebox.showerror("Export", f"{Path(out).name} is one of the files on the timeline. "
                                            f"Exporting over it would destroy it, so pick another "
                                            f"name.", parent=self)
             return
-        self.app.settings["export_dir"] = str(Path(out).parent)
-        self.app.exp_settings = settings
-        self.app.settings["export"] = settings
-        self.app.settings.pop("tiktok_after", None)
-        save_settings(self.app.settings)
+        app.settings["export_dir"] = str(Path(out).parent)
+        app.exp_settings = settings
+        app.settings["export"] = settings
+        app.settings.pop("tiktok_after", None)
+        save_settings(app.settings)
         self.destroy()
-        self.app.start_export(out, settings, codec, kbps)
+        if settings["srt"] and app.caption_list():
+            app.export_subtitles(str(Path(out).with_suffix(".srt")))
+        app.start_export(out, settings, self.by_enc.get(settings["codec"], self.codecs[0]), kbps)
 
 
 # ---------------------------------------------------------------- projects and templates
@@ -1575,6 +1705,32 @@ def show_file(path):
     """Opens the file's folder with the file selected."""
     if os.name == "nt":
         subprocess.Popen(f'explorer /select,"{os.path.normpath(path)}"')
+
+
+def open_file(path):
+    """In the program Windows uses for it."""
+    try:
+        os.startfile(path)
+    except (OSError, AttributeError):
+        pass
+
+
+def keep_awake(on):
+    """No sleep while something long runs."""
+    try:
+        ctypes.windll.kernel32.SetThreadExecutionState(0x80000001 if on else 0x80000000)
+    except AttributeError:
+        pass
+
+
+def flash_window(win):
+    """Flashes the taskbar button when q-edit is not the window in front."""
+    try:
+        hwnd = ctypes.windll.user32.GetParent(win.winfo_id())
+        if ctypes.windll.user32.GetForegroundWindow() != hwnd:
+            ctypes.windll.user32.FlashWindow(hwnd, True)
+    except AttributeError:
+        pass
 
 
 def clean_cache():
@@ -2406,6 +2562,7 @@ class App:
         self.resume = False
         self.export_proc = None
         self.export_out = self.export_part = None   # the target, and the file being written
+        self.export_done = None   # share of a running export that is finished
         self.cancelled = False
         self.codecs, self.opus_enc = [c for c in CODECS if c[1] == "libx264"], "libopus"
         self.settings = load_settings()
@@ -2496,6 +2653,7 @@ class App:
                                   ("Import media…", "Ctrl+I", self.add_media),
                                   ("Find missing files…", "", self.find_missing), None,
                                   ("Export captions (.srt)…", "", self.export_subtitles),
+                                  ("Save frame as picture…", "Ctrl+Shift+E", self.save_frame),
                                   ("Export…", "Ctrl+E", self.export), None,
                                   ("Exit", "Alt+F4", self.on_close)])
         self.recent_menu = tk.Menu(file_menu, tearoff=0, bg=FIELD, fg=FG, activebackground=ACCENT,
@@ -2581,6 +2739,10 @@ class App:
         self.status.pack(side="left", padx=10)
         self.cap_proc = None   # None = idle, False = starting, a Popen while whisper runs
         self.cap_cancel = False
+        self.done_box = ttk.Frame(st, style="Panel.TFrame")   # after an export
+        for text, cmd in (("Play it", lambda: open_file(self.export_out)),
+                          ("Show in folder", lambda: show_file(self.export_out))):
+            self.btn(self.done_box, text, cmd, style="ToolText.TButton").pack(side="left", padx=(0, 4))
         self.cap_found, self.cap_project = [], 0
         self.cap_gpu = None    # False once the GPU failed this session (then only the CPU)
         # preview above, timeline below; drag the bar between them to resize
@@ -2749,7 +2911,8 @@ class App:
                 ("Ctrl+S", "Save", self.save_project),
                 ("Ctrl+Shift+S", "Save as", lambda: self.save_project(True)),
                 ("Ctrl+I", "Import media", self.add_media),
-                ("Ctrl+E", "Export", self.export),
+                ("Ctrl+E", "Export", self.export_key),
+                ("Ctrl+Shift+E", "Save the frame at the playhead as a picture", self.save_frame),
                 ("F1", "This list", self.show_shortcuts)]),
         ]
 
@@ -4992,7 +5155,13 @@ class App:
             self.finish_captions(msg[1], msg[2])
         elif kind == "progress":
             self.prog["value"] = msg[1] * 100
-            self.status.config(text=f"Exporting...  {msg[1]:.0%}")
+            self.export_done = done = msg[1]
+            text, gone = f"Exporting...  {done:.0%}", time.monotonic() - self.export_t0
+            if done > 0.02 and gone > 3:
+                left = gone / done - gone
+                text += (f"   ·   about {left / 60:.0f} min left" if left > 90 else
+                         f"   ·   about {max(5, round(left / 5) * 5)} s left")
+            self.status.config(text=text)
         elif kind == "done":
             self.finish_export(msg[1], msg[2])
 
@@ -6131,6 +6300,13 @@ class App:
             self.status.config(text="Captions cancelled")
 
     # ---------- export ----------
+    def export_key(self):
+        """Ctrl+E: never cancels a running export, unlike the button."""
+        if self.export_proc:
+            self.status.config(text="An export is already running")
+        else:
+            self.export()
+
     def export(self):
         if self.export_proc:
             self.cancelled = True
@@ -6192,6 +6368,10 @@ class App:
 
         ow, oh = self.output_dims()
         finish = f"crop={cw}:{ch}:{cx}:{cy}"
+        if container == "gif":
+            ow, oh = self.gif_size()
+            if settings["fps"] == "Source" and self.pfps > GIF_FPS:
+                fps = str(GIF_FPS)
         if (ow, oh) != (cw, ch):
             finish += f",scale={ow}:{oh}"
         finish += ",setsar=1"
@@ -6201,10 +6381,22 @@ class App:
         if container in ("mp4", "mov"):
             encode += ["-movflags", "+faststart"]
         plan = {"out": out, "length": length, "sound": None, "pictures": None}
+        if container in SOUND_ONLY:
+            plan["sound"] = self.sound_cmds(rs, re, preview=False)
+            plan["mix"] = str(CACHE_DIR / f"export_{os.getpid()}.flac")
+            args = SOUND_ONLY[container]
+            plan["cmd"] = head + ["-i", plan["mix"]] + args + (
+                [f"{settings['abr']}k"] if args[-1] == "-b:a" else []) + [out]
+            return plan
+        gif = ""
+        if container == "gif":   # its 256 colours are picked for this very video
+            audio, encode = "none", ["-loop", "0"]
+            gif = (",split[g1][g2];[g1]palettegen=stats_mode=diff[gp];"
+                   "[g2][gp]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle")
         windows = self.windows(rs, re, fps, "v", 24, 24)
         if len(windows) == 1:
             inputs, parts, vout, aout, _ = self.graph(rs, re, W, H, fps, audio=audio != "none")
-            parts.append(f"{vout}{finish}[out]")
+            parts.append(f"{vout}{finish}{gif}[out]")
             plan["cmd"] = head + inputs + ["-filter_complex", ";".join(parts), "-map", "[out]"] + \
                 (["-map", aout] if audio != "none" else []) + encode + [out]
             return plan
@@ -6225,8 +6417,51 @@ class App:
             plan["sound"] = self.sound_cmds(rs, re, preview=False)
             plan["mix"] = str(CACHE_DIR / f"export_{os.getpid()}.flac")
             plan["cmd"] += ["-i", plan["mix"], "-map", "0:v", "-map", "1:a"]
-        plan["cmd"] += encode + [out]
+        plan["cmd"] += (["-filter_complex", "[0:v]null" + gif] if gif else []) + encode + [out]
         return plan
+
+    def gif_size(self):
+        """Output size of a GIF: the typed one, else shrunk to GIF_SIDE."""
+        w, h = self.output_dims()
+        k = min(1.0, GIF_SIDE / max(w, h)) if not self.outsize.get().strip() else 1.0
+        return max(2, round(w * k / 2) * 2), max(2, round(h * k / 2) * 2)
+
+    def save_frame(self, path=None):
+        """File > Save frame as picture: the frame at the playhead, as the export shows it."""
+        if not self.clips:
+            messagebox.showinfo("q-edit", "Open a video first.")
+            return False
+        self.pause()
+        at = fmt_time(self.cur).replace(":", ".")
+        path = path or filedialog.asksaveasfilename(
+            title="Save frame as picture", defaultextension=".png", initialdir=self.export_dir(),
+            initialfile=f"{self.export_name(Path(self.first_file() or 'video').stem)} {at}.png",
+            filetypes=[("PNG", "*.png"), ("JPEG", "*.jpg")])
+        if not path:
+            return False
+        t, (W, H) = self.frame_t(), ((self.vw + 1) // 2 * 2, (self.vh + 1) // 2 * 2)
+        x, y, w, h = self.crop
+        ow, oh = self.output_dims()
+        inputs, parts, vout, _, _ = self.graph(t, t + 1 / self.pfps, W, H, self.fps_str(self.pfps),
+                                               audio=False)
+        parts.append(f"{vout}crop={max(2, int(w))}:{max(2, int(h))}:{int(x)}:{int(y)},"
+                     f"scale={ow}:{oh},setsar=1[out]")
+        r = subprocess.run(["ffmpeg", "-y", "-v", "error"] + inputs +
+                           ["-filter_complex", ";".join(parts), "-map", "[out]", "-frames:v", "1",
+                            "-update", "1", "-q:v", "2", path],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           creationflags=NOWIN)
+        if r.returncode:
+            messagebox.showerror("Save frame", r.stderr.strip()[-400:] or "The frame could not be saved.")
+            return False
+        self.export_out = path
+        self.show_done(f"Saved {Path(path).name}")
+        return True
+
+    def show_done(self, text):
+        """Says what was saved, with buttons to look at it."""
+        self.status.config(text=text)
+        self.done_box.pack(side="left", after=self.status)
 
     def start_export(self, out, settings, codec, kbps):
         # written next to the target under another name and moved there when it is complete, so
@@ -6239,7 +6474,10 @@ class App:
         self.cancelled = False
         self.prog["value"] = 0
         self.export_btn.config(text="Cancel export")
-        self.status.config(text=f"Exporting with {codec[0]}...")
+        self.export_t0, self.export_done = time.monotonic(), 0.0
+        self.done_box.pack_forget()
+        keep_awake(True)
+        self.status.config(text="Exporting...")
         self.export_proc = Runs()
         threading.Thread(target=self.run_export, args=(self.export_proc, plan), daemon=True).start()
 
@@ -6299,7 +6537,9 @@ class App:
 
     def finish_export(self, ok, err):
         self.export_proc = None
+        self.export_done = None
         self.export_btn.config(text="Export")
+        keep_awake(False)
         out, settings, codec, kbps = self.export_args
         if ok and settings["mode"] == "size" and kbps > 100:   # some encoders overshoot by a lot
             target = float(settings["target"].replace(",", ".")) * 1048576
@@ -6330,7 +6570,10 @@ class App:
         if ok:
             self.prog["value"] = 100
             size = os.path.getsize(self.export_out) / 1048576
-            self.status.config(text=f"Done!  Saved {Path(self.export_out).name}  ({size:.1f} MB)")
+            self.show_done(f"Done!  {Path(self.export_out).name}   ·   {size:.1f} MB   ·   took "
+                           f"{fmt_time(time.monotonic() - self.export_t0)[:-3]}")
+            self.root.bell()
+            flash_window(self.root)
         elif self.cancelled:
             self.prog["value"] = 0
             self.status.config(text="Export cancelled")
@@ -6440,6 +6683,8 @@ class App:
     def update_title(self):
         name = Path(self.project_path).stem if self.project_path else "Untitled"
         title = f"{name}{' *' if self.is_dirty() else ''}  -  q-edit"
+        if self.export_done is not None:   # readable in the taskbar while minimized
+            title = f"{self.export_done:.0%}  {title}"
         if self.root.title() != title:
             self.root.title(title)
 
@@ -6822,7 +7067,6 @@ def main():
     threading.Thread(target=clean_cache, daemon=True).start()
     if os.name == "nt":
         try:
-            import ctypes
             ctypes.windll.shcore.SetProcessDpiAwareness(1)
             # the taskbar groups the window with the q-edit shortcut, not with pythonw.exe
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("q-edit")
