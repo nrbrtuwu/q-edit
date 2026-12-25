@@ -68,6 +68,9 @@ pub struct State {
     /// The open bin; None = the top.
     #[serde(skip)]
     pub bin: Option<BinId>,
+    /// The next files to come in start a project: they go onto the timeline, too.
+    #[serde(skip)]
+    pub begin: bool,
     /// Files being read.
     #[serde(skip)]
     pub pending: Vec<PathBuf>,
@@ -83,6 +86,7 @@ pub struct State {
 impl Default for State {
     fn default() -> State {
         State {
+            begin: false,
             list: false,
             size: 128.0,
             filter: Filter::All,
@@ -895,7 +899,9 @@ fn open(app: &App) -> bool {
 fn put(app: &mut App, mode: Place) {
     let ids: Vec<MediaId> = app.sel.media.iter().collect();
     let at = app.playhead;
-    timeline::drops::add_media(app, &ids, Part::Both, at, None, mode);
+    // without a chosen track, nothing that is there gets lost
+    let track = app.sel.track.or_else(|| Some(timeline::drops::room(app, &ids, at)));
+    timeline::drops::add_media(app, &ids, Part::Both, at, track, mode);
 }
 
 /// Commands of this panel.
@@ -915,7 +921,7 @@ pub const CMDS: &[Cmd] = &[
     Cmd {
         id: "media-add",
         name: "Add at the playhead",
-        help: "Puts the selected media on the timeline, over what is there.",
+        help: "Puts the selected media on the chosen track, or on the first one with room for it.",
         menu: "Add",
         at: 800,
         on: any,
@@ -1054,6 +1060,28 @@ pub const CMDS: &[Cmd] = &[
                 p.active = p.add_sequence(&name, w, h, fps, 2, 2);
             });
             app.seek(Time::ZERO);
+        },
+        ..Cmd::NEW
+    },
+    Cmd {
+        id: "blur-box",
+        name: "Blur box",
+        help: "Hides a face or a name: drag it over what nobody should see.",
+        menu: "Add",
+        at: 110,
+        icon: Some(Icon::BlurBox),
+        keys: &["Shift+B"],
+        on: open,
+        run: |app| {
+            // for as long as the picture under it
+            let (at, p) = (app.playhead, app.ed.project());
+            let under = p.seq().video.iter().filter_map(|t| t.at(at));
+            let end = under.filter(|c| !matches!(c.source, Source::Text(_))).map(|c| c.end()).max();
+            let seconds = end.map_or(app.settings.editing.still, |e| (e - at).secs().max(0.5));
+            let style = qedit_core::HideStyle::Blur;
+            let hide = Source::Hide { style, ellipse: false, color: qedit_core::Color::BLACK };
+            new_clip(app, "Add blur box", hide, seconds);
+            app.dock.show_panel(Panel::Inspector);
         },
         ..Cmd::NEW
     },

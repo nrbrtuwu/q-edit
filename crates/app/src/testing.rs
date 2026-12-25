@@ -206,6 +206,7 @@ fn media(
         width,
         height,
         fps: (fps > 0).then(|| Fps::new(fps, 1)),
+        alpha: name == "logo.png",
         codec: if fps > 0 { "h264".into() } else { String::new() },
         audio: if kind == MediaKind::Image { vec![] } else { vec![sound] },
         ..Default::default()

@@ -265,6 +265,7 @@ impl Temp {
         let folder = format == Format::Png;
         // a folder's name may contain a dot that isn't an ending
         let own = if folder { name.file_name().unwrap_or_default().to_string_lossy() } else { stem };
+        let own = paths::shorten(&own, 200);
         let ext = if folder { String::new() } else { format!(".{}", format.ext()) };
         let mut path = dir.join(format!("{own}.exporting{ext}"));
         // another export, or another q-edit, may be writing the same name

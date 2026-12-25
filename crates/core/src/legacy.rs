@@ -1,7 +1,7 @@
 //! Projects of q-edit 1.x and 2.x (the Python program). Their files keep times in seconds and a
 //! flat list of clips with a few optional keys each; missing keys mean the defaults used there.
 use crate::{
-    Backdrop, Clip, ClipId, Color, Fps, HideStyle, LinkId, Marker, MarkerId, Media, MediaId, MediaInfo,
+    Backdrop, Clip, ClipId, Color, Ease, Fps, HideStyle, LinkId, Marker, MarkerId, Media, MediaId, MediaInfo,
     MediaKind, Project, Prop, Rect, Source, Text, TextAnim, Time, Track, TrackId, TrackKind, Transition,
     TransitionKind, Word, edit,
 };
@@ -272,7 +272,9 @@ fn transition(v: &Value, video: bool) -> Option<Transition> {
         "Slide from above" => TransitionKind::SlideDown,
         _ => TransitionKind::Dissolve,
     };
-    (dur > Time::ZERO).then_some(Transition { kind, dur, ease: Default::default() })
+    // slides came to rest softly
+    let ease = if kind == TransitionKind::Dissolve { Ease::Linear } else { Ease::Out };
+    (dur > Time::ZERO).then_some(Transition { kind, dur, ease })
 }
 
 fn track(p: &mut Project, v: Option<&Value>, off_key: &str) -> Track {

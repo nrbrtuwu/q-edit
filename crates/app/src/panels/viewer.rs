@@ -67,7 +67,7 @@ pub struct State {
     #[serde(skip)]
     mid: (f64, f64),
     #[serde(skip)]
-    mode: Mode,
+    pub mode: Mode,
     /// The anchor point can be moved.
     #[serde(skip)]
     anchor: bool,
@@ -350,18 +350,22 @@ pub(crate) fn offline(app: &mut App, ui: &mut Ui, room: Rect, name: &str) {
     });
 }
 
-/// Esc leaves full screen and the eyedropper; to be asked before the commands, where it means "select nothing".
+/// Esc leaves full screen, the eyedropper and cropping; to be asked before the commands, where it means "select nothing".
 pub(crate) fn keys(app: &mut App, ctx: &egui::Context) {
     let picking = w::eyedropper(ctx);
-    if !(picking || app.ui.viewer.cinema.on) || egui::Popup::is_any_open(ctx) {
+    // while something is dragged, Esc calls that off
+    let cropping = app.ui.viewer.mode != Mode::Move && !app.ed.editing();
+    if !(picking || app.ui.viewer.cinema.on || cropping) || egui::Popup::is_any_open(ctx) || app.has_dialog() {
         return;
     }
     if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
         if picking {
             app.ui.viewer.pixels = None;
             w::pick_color(ctx, None);
-        } else {
+        } else if app.ui.viewer.cinema.on {
             full::toggle(app);
+        } else {
+            app.ui.viewer.start(Mode::Move);
         }
     }
 }

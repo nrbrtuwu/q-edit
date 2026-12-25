@@ -16,7 +16,8 @@ pub struct Editor {
     undo: Vec<Step>,
     redo: Vec<Step>,
     open: Option<Step>,
-    saved: Arc<Project>,
+    /// None: it was never saved like this, and has to be.
+    saved: Option<Arc<Project>>,
     revision: u64,
     /// Steps kept.
     pub limit: usize,
@@ -26,7 +27,7 @@ impl Editor {
     pub fn new(project: Project) -> Editor {
         let project = Arc::new(project);
         Editor {
-            saved: project.clone(),
+            saved: Some(project.clone()),
             project,
             undo: vec![],
             redo: vec![],
@@ -125,10 +126,14 @@ impl Editor {
     }
     pub fn mark_saved(&mut self) {
         self.end();
-        self.saved = self.project.clone();
+        self.saved = Some(self.project.clone());
+    }
+    /// The project comes from somewhere else than its file, as after a crash: it has to be saved.
+    pub fn mark_unsaved(&mut self) {
+        self.saved = None;
     }
     pub fn dirty(&self) -> bool {
-        !Arc::ptr_eq(&self.saved, &self.project) && self.saved != self.project
+        !self.saved.as_ref().is_some_and(|s| Arc::ptr_eq(s, &self.project) || *s == self.project)
     }
 }
 

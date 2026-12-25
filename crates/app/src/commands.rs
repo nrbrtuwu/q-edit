@@ -80,7 +80,7 @@ pub struct Sub {
 pub const MENUS: &[&str] =
     &["File", "Edit", "Add", "Clip", "Timeline", "Mark", "Captions", "Playback", "View", "Help"];
 
-const SUBS: &[Sub] = &[crate::files::RECENT_MENU, crate::dock::WORKSPACE_MENU];
+const SUBS: &[Sub] = &[crate::files::RECENT_MENU, crate::files::EARLIER_MENU, crate::dock::WORKSPACE_MENU];
 
 static ALL: LazyLock<Vec<&'static Cmd>> = LazyLock::new(|| {
     let general: &[&[Cmd]] = &[

@@ -9,7 +9,7 @@ use crate::settings::Recent;
 use crate::widgets::{self as w, MenuItem};
 use crate::{pictures, safety, start};
 use egui::Ui;
-use qedit_core::{Editor, MediaInfo, MediaKind, Project, Time, file, paths, templates};
+use qedit_core::{Editor, MediaInfo, MediaKind, Project, Time, autosave, file, paths, templates};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -64,6 +64,7 @@ impl App {
     /// Shows this project instead of the one that is open, which is gone: see [`App::leave`].
     pub fn set_project(&mut self, p: Project, file: Option<PathBuf>) {
         self.pause();
+        self.keeping.recovered = None;
         self.opened += 1;
         self.ed = Editor::new(p);
         self.file = file;
@@ -73,6 +74,10 @@ impl App {
         self.playback.other = true;
         self.ui.timeline.forget();
         self.ui.history = Default::default();
+    }
+    /// Whether there is a project; else the start screen is shown.
+    pub fn has_project(&self) -> bool {
+        self.start.is_none()
     }
     /// Whether [`App::leave`] would ask something.
     pub fn asks_before_leaving(&self) -> bool {
@@ -127,6 +132,9 @@ impl App {
             Ok(()) => {
                 self.ed.mark_saved();
                 self.file = Some(f.to_owned());
+                if let Some(l) = self.keeping.recovered.take() {
+                    autosave::discard(&l);
+                }
                 self.remember_project(f);
                 self.keep_backup(f);
                 pictures::forget(&self.ctx, &poster(f));
@@ -170,8 +178,17 @@ impl App {
             },
             move |app, r| match r {
                 Ok(((p, notes), old, unsaved)) => {
-                    app.set_project(p, (!unsaved).then(|| f.clone()));
-                    safety::opened(app, (!unsaved).then_some(f.as_path()));
+                    // work that was recovered belongs to its project again as soon as it is saved
+                    let left = autosave::leftovers().into_iter().find(|l| l.file == f);
+                    let file =
+                        if unsaved { left.as_ref().and_then(|l| l.project.clone()) } else { Some(f.clone()) };
+                    app.set_project(p, file.clone());
+                    safety::opened(app, file.as_deref());
+                    if left.is_some() {
+                        app.ed.mark_unsaved();
+                        app.toasts.info("This is what was open when q-edit stopped. Save it to keep it.");
+                    }
+                    app.keeping.recovered = left;
                     if !unsaved || old {
                         app.remember_project(&f);
                     }
@@ -191,12 +208,36 @@ impl App {
                     log::error!("opening: {e:#}");
                     let name = f.file_name().unwrap_or_default().to_string_lossy().into_owned();
                     let gone = !f.exists();
+                    if let Some(b) = autosave::backups(&f).first().cloned().filter(|_| !gone) {
+                        let text =
+                            format!("The file can't be read. q-edit kept a copy of it {}.", ago(written(&b)));
+                        let ask = Ask::new(format!("{name} is damaged"), text);
+                        return app.open(ask.button("Open the copy", move |app| app.open_earlier(f, b)));
+                    }
                     app.memory.recent.retain(|r| !(gone && r.path == f));
                     app.toasts.error(if gone {
                         format!("{name} isn't there any more. It may have been moved or renamed.")
                     } else {
                         format!("{name} couldn't be opened. It may be damaged or from a newer q-edit.")
                     });
+                }
+            },
+        );
+    }
+    /// Shows a kept older version of a project; saving puts it in the place of the newer one.
+    fn open_earlier(&mut self, project: PathBuf, version: PathBuf) {
+        self.jobs.quietly(
+            move |_| Ok((file::open(&version, &probe)?.0, project)),
+            |app, r| match r {
+                Ok((p, project)) => {
+                    app.set_project(p, Some(project.clone()));
+                    safety::opened(app, Some(&project));
+                    app.ed.mark_unsaved();
+                    app.toasts.info("This is an earlier version. Save to go on from here.");
+                }
+                Err(e) => {
+                    log::error!("earlier version: {e:#}");
+                    app.toasts.error("This version can't be read.");
                 }
             },
         );
@@ -208,11 +249,18 @@ impl App {
             return self.open_project(&p.clone());
         }
         if !files.is_empty() {
-            if let Some(s) = self.start.take() {
-                self.set_project(s.form.project(), None);
+            if self.start.is_some() {
+                return self.begin_with(files);
             }
             self.incoming.extend(files);
         }
+    }
+    /// A new project made of these files: the first video says how large the picture is, and they are on the timeline.
+    pub fn begin_with(&mut self, files: Vec<PathBuf>) {
+        let form = crate::dialogs::FrameForm::new(&self.memory, self.settings.editing.first_sets_fps);
+        self.set_project(form.project(), None);
+        self.ui.media.begin = true;
+        self.incoming = files;
     }
     fn remember_project(&mut self, f: &Path) {
         let recent = &mut self.memory.recent;
@@ -223,7 +271,7 @@ impl App {
     /// Back to the start screen.
     pub fn close_project(&mut self) {
         self.leave(|app| {
-            let s = start::State::new(&app.memory);
+            let s = start::State::new(&app.memory, app.settings.editing.first_sets_fps);
             app.set_project(s.form.project(), None);
             app.start = Some(s);
         });
@@ -341,6 +389,34 @@ pub(crate) const RECENT_MENU: Sub = Sub {
     },
 };
 
+/// "today at 14:05"-like names would need the time zone; how long ago says it as well.
+fn written(f: &Path) -> i64 {
+    let t = std::fs::metadata(f).and_then(|m| m.modified()).ok();
+    t.and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64)
+}
+
+pub(crate) const EARLIER_MENU: Sub = Sub {
+    menu: "File/Earlier versions",
+    at: 215,
+    show: |app, ui| {
+        // the newest one is the file itself
+        let file = app.file.clone().filter(|_| app.has_project());
+        let list = file.as_ref().map(|f| autosave::backups(f)).unwrap_or_default();
+        if list.len() < 2 {
+            MenuItem::new("None yet: every save keeps one").enabled(false).show(ui);
+            return;
+        }
+        for b in &list[1..] {
+            if MenuItem::new(&ago(written(b))).show(ui).clicked()
+                && let Some(f) = file.clone()
+            {
+                let b = b.clone();
+                app.leave(move |app| app.open_earlier(f, b));
+            }
+        }
+    },
+};
+
 fn is_open(app: &App) -> bool {
     app.start.is_none()
 }
@@ -355,8 +431,22 @@ pub const CMDS: &[Cmd] = &[
         keys: &["Ctrl+N"],
         typing: true,
         run: |app| {
-            let d = NewProject::new(&app.memory);
+            let d = NewProject::new(&app.memory, app.settings.editing.first_sets_fps);
             app.open(d);
+        },
+        ..Cmd::NEW
+    },
+    Cmd {
+        id: "new-from-files",
+        name: "New project from files…",
+        help: "The first video sets the size of the picture, and everything is put on the timeline.",
+        menu: "File",
+        at: 101,
+        icon: Some(Icon::Film),
+        run: |app| {
+            crate::panels::media::import::ask_files(app, "Start with these files", |app, files| {
+                app.leave(move |app| app.begin_with(files));
+            });
         },
         ..Cmd::NEW
     },
@@ -510,6 +600,115 @@ mod tests {
         assert_eq!(p.seq().name, "Main");
         std::fs::write(&f, "{}").unwrap();
         assert!(file::open(&f, &probe).is_err());
+    }
+
+    #[test]
+    fn recovered_work_is_offered_until_it_is_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("film.qedit");
+        let left = autosave::Recovery::new().unwrap();
+        let mut p = testing::sample();
+        p.seq_mut().name = "Recovered".into();
+        left.write(&p, Some(&project)).unwrap();
+        drop(left); // as after a crash
+        let find = || autosave::leftovers().into_iter().find(|l| l.project.as_ref() == Some(&project));
+        let file = find().unwrap().file;
+        let mut s = testing::Stage::new(move |app| app.open_project(&file));
+        for _ in 0..400 {
+            if s.app().start.is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            s.run();
+        }
+        let app = s.app();
+        assert_eq!((app.ed.project().seq().name.as_str(), app.ed.dirty()), ("Recovered", true));
+        assert_eq!(app.file.as_ref(), Some(&project));
+        assert!(find().is_some(), "it isn't saved yet");
+        assert!(app.run("save") && !app.ed.dirty() && project.exists());
+        assert!(find().is_none(), "it is offered again");
+    }
+
+    #[test]
+    fn a_damaged_project_has_a_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("film.qedit");
+        let wait = |s: &mut testing::Stage, f: &dyn Fn(&App) -> bool| {
+            for _ in 0..400 {
+                if f(s.app()) {
+                    return s.run();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                s.run();
+            }
+            panic!("waited too long");
+        };
+        let mut s = testing::Stage::new(|app| app.set_project(testing::sample(), None));
+        for name in ["One", "Two"] {
+            s.app().ed.edit("Rename", |p| p.seq_mut().name = name.into());
+            assert!(s.app().save_to(&f));
+            wait(&mut s, &|app| app.jobs.list().is_empty());
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert_eq!(autosave::backups(&f).len(), 2);
+        // half of the file is lost
+        let data = std::fs::read(&f).unwrap();
+        std::fs::write(&f, &data[..data.len() / 2]).unwrap();
+        s.app().close_project();
+        s.app().open_project(&f);
+        for _ in 0..200 {
+            if s.has("Open the copy") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            s.run();
+        }
+        s.click("Open the copy");
+        wait(&mut s, &|app| app.has_project());
+        assert_eq!(s.app().ed.project().seq().name, "Two");
+        assert!(s.app().ed.dirty() && s.app().file.as_ref() == Some(&f));
+        for b in autosave::backups(&f) {
+            std::fs::remove_file(b).unwrap();
+        }
+    }
+
+    #[test]
+    fn what_cannot_be_saved_is_still_there() {
+        let mut app = testing::app(testing::sample());
+        app.ed.edit("Rename", |p| p.seq_mut().name = "Main".into());
+        let dir = tempfile::tempdir().unwrap();
+        // a file is in the way of the folder
+        std::fs::write(dir.path().join("x"), "").unwrap();
+        assert!(!app.save_to(&dir.path().join("x/film.qedit")));
+        assert!(app.ed.dirty() && app.file.is_none());
+        // the longest name Windows allows
+        let long = dir.path().join(format!("{}.qedit", "ő".repeat(249)));
+        assert!(app.save_to(&long) && !app.ed.dirty());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+        let mut s = testing::Stage::new(move |app| app.set_project(testing::sample(), Some(long)));
+        s.run();
+    }
+
+    #[test]
+    fn missing_files_stay_in_the_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("film.qedit");
+        let mut p = testing::sample();
+        for m in &mut p.media {
+            m.path = dir.path().join("gone").join(m.path.file_name().unwrap());
+        }
+        file::save(&p, &f).unwrap();
+        let (mut back, notes) = file::open(&f, &probe).unwrap();
+        assert!(back.media.iter().all(|m| m.offline) && !notes.is_empty());
+        assert_eq!(back.seq().clips().count(), p.seq().clips().count());
+        // the files turn up in another folder
+        let found = dir.path().join("found/deeper");
+        std::fs::create_dir_all(&found).unwrap();
+        for m in &p.media[..2] {
+            std::fs::write(found.join(m.path.file_name().unwrap()), "x").unwrap();
+        }
+        assert_eq!(file::find_missing(&mut back, &dir.path().join("found")), 2);
+        assert_eq!(back.media.iter().filter(|m| m.offline).count(), p.media.len() - 2);
     }
 
     #[test]

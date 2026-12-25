@@ -479,10 +479,9 @@ fn from_version_2(text: &str) -> (Settings, Memory) {
         s.files.export_folder = Some(dir.into());
     }
     let captions = &old["captions"];
-    match captions["lang"].as_str() {
-        Some("English") => s.captions.language = "en".into(),
-        Some("Hungarian") => s.captions.language = "hu".into(),
-        _ => {}
+    let languages = qedit_media::whisper::LANGUAGES;
+    if let Some(l) = languages.iter().find(|l| captions["lang"].as_str() == Some(l.0)) {
+        s.captions.language = l.1.into();
     }
     if captions["length"].as_str().is_some_and(|l| l.starts_with("Long")) {
         s.captions.max_chars = 42;

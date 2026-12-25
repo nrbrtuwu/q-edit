@@ -364,6 +364,11 @@ pub fn run() -> ExitCode {
         crate::cli::use_console();
         return crate::cli::render(&args[1..]).into();
     }
+    if let Some(text) = args.first().and_then(|a| crate::cli::about(a)) {
+        crate::cli::use_console();
+        println!("{text}");
+        return ExitCode::SUCCESS;
+    }
     without_foreign_layers();
     // SAFETY: a constant text; it groups the window with its shortcut in the task bar
     unsafe { SetCurrentProcessExplicitAppUserModelID(w!("q-edit")) };

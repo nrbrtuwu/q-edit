@@ -278,6 +278,8 @@ pub struct Track {
     pub pan: f64,
     /// Music: gets quieter while the other audio tracks are heard.
     pub duck: bool,
+    /// How much quieter, in % of the usual.
+    pub duck_by: f64,
     /// Colour of its header, and of its clips for those who like it that way.
     #[serde(skip_serializing_if = "is_default")]
     pub label: Label,
@@ -298,6 +300,7 @@ impl Default for Track {
             gain: 0.0,
             pan: 0.0,
             duck: false,
+            duck_by: 100.0,
             label: Label::None,
             height: 56.0,
             clips: vec![],

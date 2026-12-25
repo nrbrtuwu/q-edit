@@ -44,7 +44,7 @@ fn entries(dir: PathBuf) -> impl Iterator<Item = PathBuf> {
 }
 
 impl State {
-    pub fn new(memory: &Memory) -> State {
+    pub fn new(memory: &Memory, first_sets_fps: bool) -> State {
         // a template is a folder with project.qedit and preview.png
         let templates = entries(paths::user_dir().join("templates3"))
             .map(|d| Offer {
@@ -62,7 +62,7 @@ impl State {
             file: l.file,
         });
         let mut s = State {
-            form: FrameForm::new(memory),
+            form: FrameForm::new(memory, first_sets_fps),
             templates: templates.collect(),
             recovered: recovered.collect(),
         };
@@ -121,6 +121,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 ui.add_space(6.0);
                 let wide = ui.available_width();
                 create = Btn::new("Create project").primary().width(wide).show(ui).clicked();
+                commands::cmd_text_button(ui, app, "new-from-files", "Start from your files…");
             });
         ui.add_space(12.0);
         ui.horizontal(|ui| {

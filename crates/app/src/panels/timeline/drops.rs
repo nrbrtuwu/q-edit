@@ -5,6 +5,7 @@ use super::view::{self, Map, Zone};
 use super::{Shown, take_new};
 use crate::App;
 use crate::drag::{self, Drag, Part};
+use crate::panels::captions;
 use crate::selection::Edge as Cut;
 use crate::settings::{DropMode, FitMode};
 use egui::{Rect, Ui};
@@ -367,6 +368,20 @@ pub(super) fn show(app: &mut App, ui: &Ui, m: &Map) {
         app.ui.timeline.preview = None;
         return;
     };
+    // subtitles have their own times
+    if let Drag::Files(f) = &*what
+        && f.iter().any(|f| captions::is_subtitles(f))
+    {
+        let rest = match let_go {
+            true => captions::take_subtitles(app, f.clone()),
+            false => f.iter().filter(|f| !captions::is_subtitles(f)).cloned().collect(),
+        };
+        if rest.is_empty() {
+            app.ui.timeline.preview = None;
+            return drag::say(ui, "Add as captions");
+        }
+        what = Arc::new(Drag::Files(rest));
+    }
     let mut p = app.ed.project().clone();
     let rules = Rules::of(app);
     // files are media as soon as they are read
@@ -474,6 +489,22 @@ fn wait(app: &mut App, ui: &Ui) {
     }
 }
 
+/// The first tracks where these files find nothing in their way, or new ones.
+pub fn room(app: &App, ids: &[MediaId], at: Time) -> TrackRef {
+    let (p, rules) = (app.ed.project(), Rules::of(app));
+    let mut new = half(p, ids, TrackKind::Video, rules.still);
+    new.extend(half(p, ids, TrackKind::Audio, rules.still));
+    let seq = p.seq();
+    let free = |n: usize| {
+        new.iter().all(|(r, c)| {
+            let clash = |o: &Clip| o.start < c.end() + at && o.end() > c.start + at;
+            seq.tracks(r.kind).get(r.index + n).is_none_or(|t| !t.lock && !t.clips.iter().any(clash))
+        })
+    };
+    let most = seq.video.len().max(seq.audio.len());
+    TrackRef::video((0..most).find(|n| free(*n)).unwrap_or(most))
+}
+
 /// Puts media on the timeline as people want it (length of pictures, size in the frame) and selects it. `track` says
 /// where: picture on Vn, sound on An. `at` is ignored for Append.
 pub fn add_media(
@@ -485,7 +516,9 @@ pub fn add_media(
     mode: Place,
 ) -> Vec<ClipId> {
     let rules = Rules::of(app);
-    let new = app.ed.edit("Add clips", |p| media(p, ids, part, (at, track, mode), &rules));
+    let new = app.ed.edit("Add clips", |p| {
+        media(p, ids, part, (at, track, mode), &rules)
+    });
     if new.is_empty() && !ids.is_empty() {
         app.toasts.warn("Nothing was added: the track is locked.");
     }

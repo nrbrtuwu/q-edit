@@ -556,6 +556,23 @@ mod tests {
     }
 
     #[test]
+    fn closing_while_exporting_leaves_nothing_behind() {
+        let mut app = testing::app(testing::sample());
+        let dir = tempfile::tempdir().unwrap();
+        let mut t = task(&app, dir.path(), "long.mkv");
+        let p = Arc::make_mut(&mut t.project);
+        p.seq_mut().video[0].clips[0].dur = Time::from_secs(3600.0);
+        t.to = Time::from_secs(3600.0);
+        add(&mut app, "long.mkv".into(), String::new(), t, true);
+        // it is really writing
+        wait(&mut app, |app| app.ui.queue.running().is_some_and(|e| e.control.progress() > 0.0));
+        let begun = Instant::now();
+        close(&mut app);
+        assert!(begun.elapsed() < Duration::from_secs(4), "{:?}", begun.elapsed());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
     fn what_fails_says_why_and_the_next_one_starts() {
         let mut app = testing::app(testing::sample());
         let dir = tempfile::tempdir().unwrap();

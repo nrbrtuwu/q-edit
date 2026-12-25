@@ -169,6 +169,11 @@ fn music_ducks_under_a_voice() {
     let back = |s: f64| out[(s * 48000.0) as usize][0];
     assert!(back(3.02) < back(3.2) && back(3.2) < back(3.6));
     near(back(4.8), 0.1);
+    // twice as much, in decibels
+    p.seq_mut().audio[1].duck_by = 200.0;
+    let out = render(&mut mixer(&p), 0, 240_000, 4800);
+    near(out[120_000][0], 0.3 + 0.1 * 0.1f32.powf(1.75));
+    near(out[40_000][0], 0.1);
 }
 
 #[test]

@@ -3,6 +3,7 @@ use crate::overlay::{self, Dialog};
 use crate::panels::{Panel, titles};
 use crate::theme::{self, theme};
 use crate::widgets::{self as w, Btn};
+use crate::settings::SpeechModel;
 use crate::{App, jobs::Job};
 use anyhow::{Context as _, Result, bail};
 use egui::Ui;
@@ -28,14 +29,10 @@ pub enum From {
     Timeline,
 }
 
-/// How the dialog was last set.
+/// How the dialog was last set, besides what is in the settings.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Choices {
-    pub language: String,
-    pub model: String,
-    pub short: bool,
-    pub style: String,
     pub highlight: bool,
     pub skip_music: bool,
 }
@@ -43,10 +40,6 @@ pub struct Choices {
 impl Default for Choices {
     fn default() -> Choices {
         Choices {
-            language: "auto".into(),
-            model: "Accurate".into(),
-            short: true,
-            style: "Classic".into(),
             highlight: true,
             skip_music: true,
         }
@@ -64,12 +57,18 @@ struct Fetch {
     done: AtomicU64,
 }
 
+/// The speech model of the settings.
+fn chosen(app: &App) -> &'static Model {
+    let name = SpeechModel::ALL.iter().find(|m| m.0 == app.settings.captions.model).map_or("", |m| m.1);
+    let all = whisper::models();
+    all.iter().find(|m| m.name == name).unwrap_or(&all[0])
+}
+
 /// The look new captions get.
 pub(super) fn style(app: &App) -> Style {
-    let c = &app.ui.captions.auto;
     let all = captions::styles();
-    let mut s = all.iter().find(|s| s.name == c.style).unwrap_or(&all[0]).clone();
-    s.text.highlight = c.highlight;
+    let mut s = all.iter().find(|s| s.name == app.settings.captions.style).unwrap_or(&all[0]).clone();
+    s.text.highlight = app.ui.captions.auto.highlight;
     s
 }
 
@@ -211,10 +210,10 @@ fn listen(source: &whisper::Source, options: &Options, job: &Job, base: f32, sha
 /// Starts the job that writes the captions.
 fn create(app: &mut App, from: From, model: &'static Model) {
     let c = app.ui.captions.auto.clone();
-    let language = LANGUAGES.iter().find(|l| l.1 == c.language).map_or("auto", |l| l.1);
+    let language = LANGUAGES.iter().find(|l| l.1 == app.settings.captions.language).map_or("auto", |l| l.1);
     let options = Options { model, language };
     let style = style(app);
-    let max = if c.short { captions::SHORT } else { captions::LONG };
+    let max = app.settings.captions.max_chars.clamp(4, 200) as usize;
     let project = Project::clone(app.ed.project());
     let sequence = project.seq().id;
     let parts = if from == From::Clips { clip_parts(app) } else { vec![] };
@@ -328,7 +327,7 @@ impl Dialog for Create {
             w::row(ui, "", |ui| w::check(ui, &mut app.ui.captions.auto.skip_music, "Leave out the music tracks"));
         }
         w::row(ui, "Language", |ui| {
-            let c = &mut app.ui.captions.auto;
+            let c = &mut app.settings.captions;
             let at = LANGUAGES.iter().position(|l| l.1 == c.language);
             let now = at.map_or("Automatic", |i| LANGUAGES[i].0);
             let picked = w::Combo::new(now).name("Language").search("Search languages").show_with(
@@ -345,28 +344,25 @@ impl Dialog for Create {
                 c.language = LANGUAGES[i].1.to_owned();
             }
         });
-        let models = whisper::models();
-        let model = models.iter().find(|m| m.name == app.ui.captions.auto.model).unwrap_or(&models[0]);
+        let model = chosen(app);
         w::row(ui, "Model", |ui| {
-            let items: Vec<(String, &str)> = models.iter().map(|m| (m.name.to_owned(), m.name)).collect();
-            w::segmented(ui, &mut app.ui.captions.auto.model, &items);
+            w::segmented(ui, &mut app.settings.captions.model, SpeechModel::ALL);
             let size = model.bytes / 1_000_000;
             let state = if model.installed() { "downloaded" } else { "not downloaded" };
             ui.label(egui::RichText::new(format!("{size} MB, {state}")).color(t.dim));
         });
         w::row(ui, "Captions", |ui| {
-            let items = [(true, "Short"), (false, "Long")];
-            w::segmented(ui, &mut app.ui.captions.auto.short, &items);
-            let most = if app.ui.captions.auto.short { captions::SHORT } else { captions::LONG };
+            let most = &mut app.settings.captions.max_chars;
+            w::segmented(ui, most, &[(captions::SHORT as u32, "Short"), (captions::LONG as u32, "Long")]);
             ui.label(egui::RichText::new(format!("up to {most} letters each")).color(t.dim));
         });
         w::row(ui, "Style", |ui| {
             let names: Vec<String> = captions::styles().into_iter().map(|s| s.name).collect();
-            let c = &mut app.ui.captions.auto;
-            let at = names.iter().position(|n| *n == c.style);
-            let picked = w::Combo::new(&c.style).name("Style").show_with(
+            let c = &mut app.settings.captions;
+            let at = names.iter().position(|n| *n == c.style).unwrap_or(0);
+            let picked = w::Combo::new(&names[at]).name("Style").show_with(
                 ui,
-                at,
+                Some(at),
                 names.len(),
                 |i| names[i].clone(),
                 |ui, i, rect| {
@@ -450,7 +446,7 @@ mod tests {
             p.seq_mut().audio[0].clips.clear();
             p.seq_mut().audio[2].clips.clear();
             app.set_project(p, None);
-            app.ui.captions.auto.language = "en".into();
+            app.settings.captions.language = "en".into();
             create(app, From::Timeline, &whisper::MODELS[1]);
         });
         for _ in 0..600 {

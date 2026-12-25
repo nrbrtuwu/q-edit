@@ -618,6 +618,18 @@ fn import(app: &mut App) {
     });
 }
 
+/// Whether this is a file with subtitles, by its name.
+pub(crate) fn is_subtitles(f: &std::path::Path) -> bool {
+    f.extension().is_some_and(|e| e.eq_ignore_ascii_case("srt") || e.eq_ignore_ascii_case("vtt"))
+}
+
+/// Turns the subtitles among these files into captions; returns the other files.
+pub(crate) fn take_subtitles(app: &mut App, files: Vec<std::path::PathBuf>) -> Vec<std::path::PathBuf> {
+    let (subtitles, rest): (Vec<_>, Vec<_>) = files.into_iter().partition(|f| is_subtitles(f));
+    subtitles.iter().for_each(|f| import_file(app, f));
+    rest
+}
+
 /// Puts the captions of an .srt or .vtt file on a new track.
 pub(crate) fn import_file(app: &mut App, path: &std::path::Path) {
     match subtitles::read(path) {
