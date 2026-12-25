@@ -1,4 +1,5 @@
 //! Draws the tracks with their clips, and what lies over them: playhead, snapping, selections being made.
+use super::art::Supply;
 use super::clip::{self, Cx, Facts};
 use super::mouse::{Hit, Note, What};
 use super::view::{self, Map};
@@ -14,8 +15,8 @@ use std::collections::HashSet;
 /// Lanes and clips of both halves; only what can be seen.
 pub(super) fn tracks(app: &mut App, ui: &Ui, m: &Map, p: &Shown) {
     let t = theme(ui);
-    let mut art = std::mem::take(&mut app.ui.timeline.art);
-    art.next_frame();
+    let mut textures = std::mem::take(&mut app.ui.timeline.textures);
+    textures.next_frame();
     let st = &mut app.ui.timeline;
     if st.preview.is_some() || st.facts.revision != app.ed.revision() {
         let revision = if st.preview.is_some() { 0 } else { app.ed.revision() };
@@ -23,7 +24,9 @@ pub(super) fn tracks(app: &mut App, ui: &Ui, m: &Map, p: &Shown) {
     }
     let picked: HashSet<ClipId> = app.sel.clips.iter().collect();
     let st = &app.ui.timeline;
+    let art: &dyn Supply = st.supply.as_deref().unwrap_or(&app.art);
     let cx = Cx {
+        art,
         t: &t,
         s: &app.settings.timeline,
         p,
@@ -68,7 +71,7 @@ pub(super) fn tracks(app: &mut App, ui: &Ui, m: &Map, p: &Shown) {
             for c in seen() {
                 let right = m.x(c.end());
                 if right > covered {
-                    clip::draw(&cx, &paint, &mut art, row, track, c, heard);
+                    clip::draw(&cx, &paint, &mut textures, row, track, c, heard);
                     covered = right;
                 }
             }
@@ -87,7 +90,7 @@ pub(super) fn tracks(app: &mut App, ui: &Ui, m: &Map, p: &Shown) {
             }
         }
     }
-    app.ui.timeline.art = art;
+    app.ui.timeline.textures = textures;
 }
 
 fn dashed(paint: &Painter, r: Rect, line: Stroke) {

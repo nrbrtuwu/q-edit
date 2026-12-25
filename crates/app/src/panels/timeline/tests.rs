@@ -5,6 +5,7 @@ use crate::panels::Panel;
 use crate::testing::{self, Stage};
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, Vec2, pos2};
 use qedit_core::*;
+use qedit_media::{Peak, Picture};
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -13,9 +14,10 @@ use std::time::Instant;
 #[derive(Default)]
 struct Painted(Mutex<HashMap<(u64, i64, u32), Arc<Picture>>>);
 
-impl Supply for Painted {
-    fn thumb(&self, m: &Media, t: Time, height: u32) -> Option<Arc<Picture>> {
+impl art::Supply for Painted {
+    fn thumb(&self, m: &Media, t: Time, _step: Time, height: u32) -> Option<Arc<Picture>> {
         let mut all = self.0.lock().unwrap();
+        let n = all.len();
         let make = || {
             let (w, h) = (m.info.width.max(1) as f32, m.info.height.max(1) as f32);
             let (hp, wp) = (height as usize, (height as f32 * w / h) as usize);
@@ -34,31 +36,37 @@ impl Supply for Painted {
                     rgba.extend([c.r(), c.g(), c.b(), 255]);
                 }
             }
-            Arc::new(Picture { width: wp, height: hp, rgba })
+            let (id, width, height) = (n as u64 + 1, wp as u32, hp as u32);
+            Arc::new(Picture { id, time: t, rough: false, width, height, rgba })
         };
         Some(all.entry((m.id.0, t.0, height)).or_insert_with(make).clone())
     }
-    fn sound(&self, m: &Media, _stream: u32) -> Option<Arc<dyn Sound>> {
+    fn sound(&self, m: &Media, _stream: u32) -> Option<Arc<dyn art::Sound>> {
         Some(Arc::new(Voice(m.id.0 as f64)))
     }
 }
 
 struct Voice(f64);
 
-impl Sound for Voice {
-    fn level(&self, from: Time, to: Time) -> (f32, f32) {
-        let t = (from.secs() + to.secs()) / 2.0;
+impl art::Sound for Voice {
+    fn columns(&self, from: f64, step: f64, out: &mut [Peak]) {
+        out.iter_mut().enumerate().for_each(|(i, o)| *o = self.at(from + (i as f64 + 0.5) * step));
+    }
+}
+
+impl Voice {
+    fn at(&self, t: f64) -> Peak {
         let word = ((t * 2.3 + self.0).sin() * (t * 0.71 + self.0 * 2.0).cos()).abs().powf(0.6);
         let fine = 0.72 + 0.28 * (t * 61.0).sin() * (t * 17.0).cos();
         let peak = (word * fine * 0.85) as f32;
-        (peak, peak * 0.45)
+        Peak { min: -peak * 0.9, max: peak, rms: peak * 0.4 }
     }
 }
 
 fn stage(size: Vec2, scale: f32, more: impl FnOnce(&mut App) + 'static) -> Stage {
     Stage::sized(size, scale, |app| {
         app.set_project(testing::sample(), None);
-        app.ui.timeline.art.supply = Some(Box::<Painted>::default());
+        app.ui.timeline.supply = Some(Box::<Painted>::default());
         app.focus = Panel::Timeline;
         app.run("maximize-panel");
         more(app);
@@ -205,6 +213,19 @@ fn clips_snap_and_change_tracks() {
     let p = s.app().ed.project().clone();
     assert_eq!(p.seq().video.len(), 4);
     assert_eq!(p.seq().find(c.id).unwrap().0, TrackRef::video(3));
+    // a picture is lifted, its sound stays on its track
+    afresh(&mut s);
+    let c = clip(&mut s, V1, 1);
+    let track = |s: &mut Stage, link: bool| {
+        let p = s.app().ed.project().clone();
+        let found = p.seq().clips().find(|(_, x)| if link { x.link == c.link && x.id != c.id } else { x.id == c.id });
+        found.unwrap().0
+    };
+    let sound = track(&mut s, true);
+    let from = rect(&mut s, c.id).center_top() + vec2(0.0, 8.0);
+    let to = pos2(from.x, spot(&mut s, V2, 1.0).y);
+    drag(&mut s, NONE, from, to);
+    assert_eq!((track(&mut s, false), track(&mut s, true)), (V2, sound));
 }
 
 #[test]
@@ -268,6 +289,25 @@ fn media_lands_where_it_is_dropped() {
     assert!((c.start.secs() - 15.0).abs() < 0.3, "{}", c.start.secs());
     assert_eq!((picked(&mut s), steps(&mut s)), (1, 1));
     assert!(s.app().ui.timeline.preview.is_none());
+}
+
+#[test]
+fn files_from_the_explorer_are_one_step() {
+    let mut s = plain();
+    let file = std::path::PathBuf::from("Z:/nowhere/new clip.mp4");
+    let info = s.app().ed.project().media[0].info.clone();
+    s.app().ui.timeline.files.found.insert(file.clone(), drops::Found::Media(MediaKind::Video, Box::new(info)));
+    let (at, media) = (spot(&mut s, V2, 15.0), s.app().ed.project().media.len());
+    let ctx = s.app().ctx.clone();
+    button(&mut s, NONE, pos2(700.0, 5.0), true);
+    egui::DragAndDrop::set_payload(&ctx, Drag::Files(vec![file]));
+    send(&mut s, NONE, Event::PointerMoved(at));
+    send(&mut s, NONE, Event::PointerMoved(at + vec2(1.0, 0.0)));
+    assert_eq!(s.app().ui.timeline.preview.as_ref().map(|x| x.new.len()), Some(2), "picture and sound");
+    button(&mut s, NONE, at, false);
+    let p = s.app().ed.project().clone();
+    assert_eq!((p.media.len(), steps(&mut s), picked(&mut s)), (media + 1, 1, 2));
+    assert_eq!(p.media.last().unwrap().name, "new clip.mp4");
 }
 
 #[test]
@@ -421,20 +461,62 @@ fn everything(app: &mut App) {
 #[test]
 #[ignore]
 fn timeline_looks() {
+    // with the real pictures and waveforms, if the footage is there
+    let ready = |s: &mut Stage| {
+        s.run();
+        if testing::demo().join("dawn_mountains.mp4").exists() {
+            s.app().ui.timeline.supply = None;
+            for _ in 0..60 {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                s.run();
+            }
+        }
+    };
     let mut s = Stage::sized(vec2(1600.0, 950.0), 1.0, |app| {
         app.set_project(testing::sample(), None);
-        app.ui.timeline.art.supply = Some(Box::<Painted>::default());
+        app.ui.timeline.supply = Some(Box::<Painted>::default());
         everything(app);
     });
-    s.run();
+    ready(&mut s);
     s.picture("timeline-window");
     let mut s = stage(vec2(1240.0, 430.0), 1.5, everything);
-    s.run();
+    ready(&mut s);
     // over a clip, with a transition chosen
     let c = clip(&mut s, V2, 0);
     let at = rect(&mut s, c.id).center();
     s.hover(at.x, at.y);
     s.picture("timeline-close");
+    // zoomed in, while a clip is dragged to a new track
+    let mut s = stage(vec2(1240.0, 560.0), 1.5, everything);
+    ready(&mut s);
+    s.app().run("zoom-in");
+    s.app().run("zoom-in");
+    s.app().run("tracks-taller");
+    s.app().run("tracks-taller");
+    ready(&mut s);
+    let c = clip(&mut s, V1, 1);
+    let from = rect(&mut s, c.id).center_top() + vec2(0.0, 8.0);
+    pull(&mut s, NONE, from, from + vec2(96.0, -70.0));
+    s.run();
+    s.picture("timeline-drag");
+    // right-clicked, and with nothing in it
+    let mut s = stage(vec2(1000.0, 760.0), 1.0, everything);
+    let c = clip(&mut s, V1, 2);
+    let at = rect(&mut s, c.id).center_top() + vec2(0.0, 8.0);
+    send(&mut s, NONE, Event::PointerMoved(at));
+    for pressed in [true, false] {
+        let button = egui::PointerButton::Secondary;
+        send(&mut s, NONE, Event::PointerButton { pos: at, button, pressed, modifiers: NONE });
+    }
+    s.run();
+    s.picture("timeline-menu");
+    let mut s = Stage::sized(vec2(1000.0, 760.0), 1.0, |app| {
+        app.start = None;
+        app.focus = Panel::Timeline;
+        app.run("maximize-panel");
+    });
+    s.run();
+    s.picture("timeline-empty");
 }
 
 /// How long a frame takes with a thousand clips.

@@ -9,8 +9,10 @@ use crate::selection::Edge as Cut;
 use crate::settings::{DropMode, FitMode};
 use egui::{Rect, Ui};
 use qedit_core::edit::{self, Attributes, Place};
-use qedit_core::{Clip, ClipId, MediaId, Project, Prop, Source, Time, TrackKind, TrackRef};
-use std::collections::HashSet;
+use qedit_core::{
+    Clip, ClipId, Label, Media, MediaId, MediaInfo, MediaKind, Project, Prop, Source, Time, TrackKind, TrackRef,
+};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -73,6 +75,88 @@ pub(super) struct Waiting {
     since: Instant,
     /// How many are there, and since when.
     there: (usize, Instant),
+}
+
+/// Files from the Explorer while they are dragged over.
+#[derive(Default)]
+pub(super) struct Files {
+    /// What was dragged last, and the files that means: folders stand for what is in them.
+    list: (Vec<PathBuf>, Vec<PathBuf>),
+    pub found: HashMap<PathBuf, Found>,
+}
+
+/// What is known about a file.
+#[derive(Clone)]
+pub(super) enum Found {
+    Reading,
+    /// Not a video, picture or sound.
+    Nothing,
+    Media(MediaKind, Box<MediaInfo>),
+}
+
+/// The files that are meant; what isn't known yet is read in the background.
+fn read(app: &mut App, dragged: &[PathBuf]) -> Vec<PathBuf> {
+    let st = &mut app.ui.timeline.files;
+    if st.list.0 != dragged {
+        st.list = (dragged.to_vec(), expand(dragged));
+    }
+    let all = st.list.1.clone();
+    let new: Vec<PathBuf> = all.iter().filter(|f| !st.found.contains_key(*f)).cloned().collect();
+    for f in &new {
+        st.found.insert(f.clone(), Found::Reading);
+    }
+    // a few at a time, whatever their number is
+    for part in new.chunks(new.len().div_ceil(4).max(1)) {
+        let part = part.to_vec();
+        let remote = app.remote();
+        app.jobs.quietly(
+            move |_| {
+                for f in part {
+                    let found = qedit_media::probe(&f).map_or(Found::Nothing, |(k, i)| Found::Media(k, Box::new(i)));
+                    remote.run(move |app| {
+                        app.ui.timeline.files.found.insert(f, found);
+                    });
+                }
+                Ok(())
+            },
+            |_, _| {},
+        );
+    }
+    all
+}
+
+/// These files as media of the project; what it doesn't have yet is added. None while one of them is being read.
+fn bring(p: &mut Project, files: &[PathBuf], found: &HashMap<PathBuf, Found>) -> Option<Vec<MediaId>> {
+    let mut ids = vec![];
+    for f in files {
+        if let Some(m) = p.media.iter().find(|m| &m.path == f) {
+            ids.push(m.id);
+            continue;
+        }
+        let (kind, info) = match found.get(f)? {
+            Found::Reading => return None,
+            Found::Nothing => continue,
+            Found::Media(kind, info) => (*kind, (**info).clone()),
+        };
+        let id = MediaId(p.new_id());
+        let name = f.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        p.media.push(Media {
+            id,
+            path: f.clone(),
+            rel: None,
+            name,
+            kind,
+            info,
+            bin: None,
+            label: Label::None,
+            mark_in: None,
+            mark_out: None,
+            proxy: None,
+            offline: false,
+        });
+        ids.push(id);
+    }
+    Some(ids)
 }
 
 /// Clips for one side of these files, one after another from 0.
@@ -162,10 +246,8 @@ fn put(p: &mut Project, what: &Drag, to: &Target, rules: &Rules, picked: &HashSe
     let mode = if to.insert { Place::Insert } else { Place::Overwrite };
     match what {
         Drag::Media { ids, part } => media(p, ids, *part, (to.at, to.track, mode), rules),
-        Drag::Files(files) => {
-            let ids = known(p, files);
-            if ids.len() < files.len() { vec![] } else { media(p, &ids, Part::Both, (to.at, to.track, mode), rules) }
-        }
+        // read or imported first, see show()
+        Drag::Files(_) => vec![],
         Drag::New(n) => {
             let base = Clip::new(ClipId(0), n.source.clone(), to.at, n.dur);
             element(p, Clip { props: n.props.clone(), effects: n.effects.clone(), ..base }, to)
@@ -220,10 +302,9 @@ fn length(p: &Project, what: &Drag, rules: &Rules) -> Time {
     };
     match what {
         Drag::Media { ids, .. } => of(ids),
-        Drag::Files(files) => of(&known(p, files)),
         Drag::New(n) => n.dur,
         Drag::TextStyle { .. } => rules.still,
-        Drag::Look(_) | Drag::Transition(_) => Time::ZERO,
+        Drag::Files(_) | Drag::Look(_) | Drag::Transition(_) => Time::ZERO,
     }
 }
 
@@ -282,21 +363,35 @@ pub(super) fn show(app: &mut App, ui: &Ui, m: &Map) {
     wait(app, ui);
     let dropped = drag::dropped(ui, m.lanes);
     let let_go = dropped.is_some();
-    let Some(what) = dropped.map(Arc::new).or_else(|| drag::over(ui, m.lanes)) else {
+    let Some(mut what) = dropped.map(Arc::new).or_else(|| drag::over(ui, m.lanes)) else {
         app.ui.timeline.preview = None;
         return;
     };
-    let p = app.ed.project().clone();
+    let mut p = app.ed.project().clone();
     let rules = Rules::of(app);
+    // files are media as soon as they are read
+    let mut files = vec![];
+    let mut reading = false;
+    if let Drag::Files(f) = &*what {
+        files = read(app, f);
+        let mut q = (*p).clone();
+        match bring(&mut q, &files, &app.ui.timeline.files.found) {
+            Some(ids) if ids.is_empty() => {
+                app.ui.timeline.preview = None;
+                drag::say(ui, "Not a video, picture or sound");
+                return;
+            }
+            Some(ids) => (p, what) = (Arc::new(q), Arc::new(Drag::Media { ids, part: Part::Both })),
+            None => reading = true,
+        }
+    }
     let Some(to) = aim(app, ui, m, &p, &what, &rules) else { return };
-    let new_files = matches!(&*what, Drag::Files(f) if known(&p, f).len() < f.len());
-    drag::say(ui, say(app, m, &what, &to, new_files));
+    drag::say(ui, say(app, m, &what, &to, reading));
     let picked: HashSet<ClipId> = app.sel.clips.iter().collect();
     if let_go {
         app.ui.timeline.preview = None;
-        if let (true, Drag::Files(files)) = (new_files, &*what) {
+        if reading {
             let now = Instant::now();
-            let files = expand(files);
             app.incoming.extend(files.iter().cloned());
             app.ui.timeline.waiting = Some(Waiting { files, to, since: now, there: (0, now) });
             return;
@@ -308,7 +403,11 @@ pub(super) fn show(app: &mut App, ui: &Ui, m: &Map) {
             Drag::New(n) => format!("Add {}", n.name),
             _ => "Add clips".into(),
         };
-        let new = app.ed.edit(&label, |p| put(p, &what, &to, &rules, &picked));
+        let found = app.ui.timeline.files.found.clone();
+        let new = app.ed.edit(&label, |p| {
+            bring(p, &files, &found);
+            put(p, &what, &to, &rules, &picked)
+        });
         take_new(app, &new);
         if let Some(cut) = to.cut {
             app.sel.clear();
@@ -325,7 +424,7 @@ pub(super) fn show(app: &mut App, ui: &Ui, m: &Map) {
 }
 
 /// The words beside the mouse.
-fn say(app: &App, m: &Map, what: &Drag, to: &Target, new_files: bool) -> String {
+fn say(app: &App, m: &Map, what: &Drag, to: &Target, reading: bool) -> String {
     let at = view::time_text(app.settings.look.timecode, m.fps, to.at);
     match what {
         Drag::Look(_) if to.clip.is_none() => "Drop it on a clip".into(),
@@ -333,7 +432,7 @@ fn say(app: &App, m: &Map, what: &Drag, to: &Target, new_files: bool) -> String 
         Drag::Transition(_) if to.cut.is_none() => "Drop it on a cut".into(),
         Drag::Transition(_) => String::new(),
         Drag::TextStyle { .. } if to.clip.is_some() => String::new(),
-        _ if new_files => format!("Import, put at {at}"),
+        _ if reading => format!("Import, put at {at}"),
         _ if to.insert => format!("Insert at {at}"),
         _ => at,
     }

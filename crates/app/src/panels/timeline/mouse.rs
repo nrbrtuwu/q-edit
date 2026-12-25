@@ -1,12 +1,12 @@
 //! What the hand does on the tracks: pointing, selecting, and everything that is dragged.
 use super::clip as look;
 use super::commands;
-use super::dialogs::TransitionDialog;
 use super::menus::Menu;
 use super::view::{self, Map, SPARE, View, Zone};
 use super::{Tool, draw};
 use crate::App;
 use crate::icons::Icon;
+use crate::panels::Panel;
 use crate::selection::{Edge as Cut, Gap};
 use crate::settings::{DropMode, Wheel, ZoomAt};
 use crate::widgets::{self as w, Picked};
@@ -60,8 +60,6 @@ pub(super) enum What {
         /// All that move, and the track of the one under the mouse.
         ids: Vec<ClipId>,
         track: TrackRef,
-        /// Picture and sound change tracks together, because clips of both are linked.
-        both: bool,
         /// Starts and ends of the clips: they snap.
         edges: Vec<Time>,
         /// The lowest video and audio track with clips that move, and the number of tracks at the start.
@@ -351,7 +349,7 @@ pub(super) fn lanes(app: &mut App, ui: &Ui, m: &Map, r: &Response) -> Option<Not
         }
     }
     if r.double_clicked() && tool == Tool::Select && !mods.any() {
-        twice(app, m, &p, here);
+        twice(app, here);
     } else if r.clicked() {
         click(app, m, &p, here, pos, mods);
     }
@@ -453,7 +451,7 @@ fn click(app: &mut App, m: &Map, p: &Project, here: Hit, pos: Pos2, mods: Modifi
     }
 }
 
-fn twice(app: &mut App, m: &Map, p: &Project, here: Hit) {
+fn twice(app: &mut App, here: Hit) {
     match here {
         Hit::Clip { id, part: Part::Key(i), .. } => {
             app.ed.edit("Remove keyframe", |p| {
@@ -472,9 +470,9 @@ fn twice(app: &mut App, m: &Map, p: &Project, here: Hit) {
         }
         Hit::Clip { id, .. } => commands::open_clip(app, id),
         Hit::Transition { edge, .. } => {
-            if let Some(d) = TransitionDialog::new(p, edge) {
-                app.open(d);
-            }
+            app.sel.clear();
+            app.sel.transition = Some(edge);
+            app.dock.show_panel(Panel::Inspector);
         }
         Hit::Above => app.ed.edit("Add track", |p| {
             edit::add_track(p, TrackKind::Video);
@@ -482,9 +480,7 @@ fn twice(app: &mut App, m: &Map, p: &Project, here: Hit) {
         Hit::Below => app.ed.edit("Add track", |p| {
             edit::add_track(p, TrackKind::Audio);
         }),
-        _ => {
-            let _ = m;
-        }
+        Hit::Gap { .. } | Hit::Track(_) => {}
     }
 }
 
@@ -606,16 +602,6 @@ fn cursor(app: &mut App, ui: &Ui, m: &Map, here: Hit, pos: Pos2, mods: Modifiers
     None
 }
 
-/// Whether clips of both kinds are linked with each other: then they change tracks together.
-pub(super) fn both_kinds(p: &Project, ids: &[ClipId]) -> bool {
-    let seq = p.seq();
-    let links = |k| {
-        let clips = seq.tracks(k).iter().flat_map(|t| &t.clips).filter(|c| ids.contains(&c.id));
-        clips.filter_map(|c| c.link).collect::<HashSet<_>>()
-    };
-    !links(TrackKind::Video).is_disjoint(&links(TrackKind::Audio))
-}
-
 fn movement(app: &App, m: &Map, p: &Project, id: ClipId, from: Pos2) -> Option<Grab> {
     let seq = p.seq();
     let ids: HashSet<ClipId> = app.sel.clips.iter().collect();
@@ -630,7 +616,6 @@ fn movement(app: &App, m: &Map, p: &Project, id: ClipId, from: Pos2) -> Option<G
     let list: Vec<ClipId> = all.iter().map(|x| x.1.id).collect();
     let what = What::Move {
         track,
-        both: both_kinds(p, &list),
         edges,
         low: (low(TrackKind::Video), low(TrackKind::Audio)),
         tracks: (seq.video.len(), seq.audio.len()),
@@ -848,7 +833,7 @@ fn step(app: &mut App, ui: &Ui, m: &Map, g: &mut Grab, mods: Modifiers) {
     let mut mark = None;
     let lines = |lines: Vec<String>| Some(Note { lines, ..Default::default() });
     match what {
-        What::Move { ids, track, both, edges, low, tracks } => {
+        What::Move { ids, track, edges, low, tracks } => {
             let Some((_, c)) = &held else { return };
             shape(if mods.alt { CursorIcon::Copy } else { CursorIcon::Grabbing });
             let copy = mods.alt;
@@ -871,7 +856,8 @@ fn step(app: &mut App, ui: &Ui, m: &Map, g: &mut Grab, mods: Modifiers) {
             };
             let d = to as i32 - track.index as i32;
             let video = track.kind == TrackKind::Video;
-            let by = (if video || both { d } else { 0 }, if !video || both { d } else { 0 });
+            // the sound of a video stays on its track, or lifting a picture would cut into the voice below
+            let by = if video { (d, 0) } else { (0, d) };
             let by = (by.0.max(-(low.0 as i32)), by.1.max(-(low.1 as i32)));
             let insert = mods.command != (app.settings.editing.drop == DropMode::Insert);
             let mode = if insert { Place::Insert } else { Place::Overwrite };

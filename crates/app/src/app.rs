@@ -49,6 +49,8 @@ pub struct App {
     /// Device and queue of the window; None in tests without a graphics card.
     pub gpu: Option<RenderState>,
     pub ctx: Context,
+    /// Thumbnails and waveforms, made in the background for all panels.
+    pub art: qedit_media::Art,
     pub(crate) hwnd: Option<crate::window::Hwnd>,
     pub(crate) quitting: bool,
     /// Esc was pressed in a drag: the rest of it does nothing.
@@ -84,6 +86,10 @@ impl App {
             status: Status::default(),
             gpu: None,
             ctx: ctx.clone(),
+            art: {
+                let ctx = ctx.clone();
+                qedit_media::Art::new(move || ctx.request_repaint())
+            },
             hwnd: None,
             quitting: false,
             drag_off: false,

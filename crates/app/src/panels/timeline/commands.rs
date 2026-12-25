@@ -1,6 +1,5 @@
 //! The commands of the timeline, with their keys and menus, and what they do.
-use super::dialogs::{MarkerDialog, PasteAttributes, RenameClip, SpeedDialog};
-use super::mouse::both_kinds;
+use super::dialogs::{MarkerDialog, RenameClip, SpeedDialog};
 use super::view::{self, View};
 use super::{Rename, Tool, mouse::What};
 use crate::App;
@@ -168,9 +167,6 @@ pub const CMDS: &[Cmd] = &[
             let (at, track) = (app.playhead, app.sel.track);
             paste(app, at, track, Place::Insert);
         }),
-    cmd("paste-attributes", "Paste settings…", ("Edit", 204), Icon::PasteAttributes, &["Ctrl+Alt+V"],
-        "Gives the selected clips the look, sound or speed of the clip you copied.",
-        |app| some(app) && can_paste(app), |app| app.open(PasteAttributes::new(app))),
     cmd("ripple-delete", "Delete and close gap", ("Edit", 221), Icon::RippleDelete, &["Shift+Del", "Shift+Backspace"],
         "Deletes the selected clips; what follows moves up.", |app| can(app, Action::Delete), |app| delete(app, true)),
     cmd("select-forward", "Select from playhead", ("Edit", 302), Icon::TrackSelect, &["Ctrl+Shift+A"],
@@ -217,8 +213,8 @@ pub const CMDS: &[Cmd] = &[
             app.ui.timeline.rename = Some(Rename::Sequence(id));
         }),
 
-    Cmd { repeat: true, ..cmd("zoom-in", "Zoom in", ("View", 300), Icon::ZoomIn, &["+"], "", open, |app| zoom(app, 1.4)) },
-    Cmd { repeat: true, ..cmd("zoom-out", "Zoom out", ("View", 301), Icon::ZoomOut, &["-"], "", open,
+    Cmd { repeat: true, ..cmd("zoom-in", "Zoom in", ("View", 300), Icon::ZoomIn, &["Plus"], "", open, |app| zoom(app, 1.4)) },
+    Cmd { repeat: true, ..cmd("zoom-out", "Zoom out", ("View", 301), Icon::ZoomOut, &["Minus"], "", open,
         |app| zoom(app, 1.0 / 1.4)) },
     cmd("zoom-fit", "Show everything", ("View", 302), Icon::ZoomFit, &["Shift+Z"],
         "Fits the whole timeline into the panel.", open, |app| {
@@ -236,9 +232,9 @@ pub const CMDS: &[Cmd] = &[
             let (now, v) = (st.view(&p), View::of(a.secs() - room, b.secs() + room, st.width()));
             st.set_view(&p, View { up: now.up, down: now.down, ..v });
         }),
-    Cmd { repeat: true, ..cmd("tracks-taller", "Taller tracks", ("View", 310), Icon::ArrowUp, &["Ctrl++"], "", open,
+    Cmd { repeat: true, ..cmd("tracks-taller", "Taller tracks", ("View", 310), Icon::ArrowUp, &["Ctrl+Plus"], "", open,
         |app| taller(app, 8.0)) },
-    Cmd { repeat: true, ..cmd("tracks-lower", "Lower tracks", ("View", 311), Icon::ArrowDown, &["Ctrl+-"], "", open,
+    Cmd { repeat: true, ..cmd("tracks-lower", "Lower tracks", ("View", 311), Icon::ArrowDown, &["Ctrl+Minus"], "", open,
         |app| taller(app, -8.0)) },
 
     cmd("mark-in", "Mark in", ("Mark", 100), Icon::MarkIn, &["I"],
@@ -478,6 +474,8 @@ fn copy(app: &mut App) {
     let p = app.ed.project().clone();
     let ids = picked(app);
     app.ui.timeline.clipboard = edit::copy(&p, &ids);
+    // "Paste attributes" works after an ordinary copy too
+    app.run("copy-attributes");
     // the names, for other programs; Windows also only tells of Ctrl+V while its clipboard holds something
     let names: Vec<String> = ids.iter().filter_map(|c| p.seq().clip(*c)).map(|c| p.clip_name(c)).collect();
     app.ctx.copy_text(names.join("\n"));
@@ -640,12 +638,8 @@ fn change_track(app: &mut App, up: i32) {
     let ids = picked(app);
     let p = app.ed.project().clone();
     let on = |k| p.seq().tracks(k).iter().flat_map(|t| &t.clips).any(|c| ids.contains(&c.id));
-    let by = match (on(TrackKind::Video), both_kinds(&p, &ids)) {
-        (true, true) => (up, up),
-        (true, false) => (up, 0),
-        // audio tracks count downwards
-        _ => (0, -up),
-    };
+    // as with the mouse, sound stays where it is when pictures move; audio tracks count downwards
+    let by = if on(TrackKind::Video) { (up, 0) } else { (0, -up) };
     let low = |k| p.seq().tracks(k).iter().position(|t| t.clips.iter().any(|c| ids.contains(&c.id))).unwrap_or(0) as i32;
     let by = (by.0.max(-low(TrackKind::Video)), by.1.max(-low(TrackKind::Audio)));
     if by != (0, 0) {

@@ -1,5 +1,5 @@
 //! How a clip looks: its name strip, pictures, waveform, volume, keyframes, fades and transitions.
-use super::art::{Art, Sound};
+use super::art::{Sound, Supply, Textures};
 use super::mouse::{Hit, Part};
 use super::view::{Map, Row};
 use crate::icons::Icon;
@@ -11,10 +11,12 @@ use egui::epaint::{Mesh, RectShape};
 use egui::text::LayoutJob;
 use egui::{Align, Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, pos2, vec2};
 use qedit_core::*;
+use qedit_media::Peak;
 use std::collections::{HashMap, HashSet};
 
 /// Everything drawing needs to know.
 pub(super) struct Cx<'a> {
+    pub art: &'a dyn Supply,
     pub t: &'a Theme,
     pub s: &'a settings::Timeline,
     pub p: &'a Project,
@@ -177,7 +179,7 @@ fn corners(l: bool, r: bool, top: bool, radius: u8) -> CornerRadius {
 }
 
 /// Draws a clip. `heard`: its track is switched on.
-pub(super) fn draw(cx: &Cx, paint: &Painter, art: &mut Art, row: &Row, tr: &Track, c: &Clip, heard: bool) {
+pub(super) fn draw(cx: &Cx, paint: &Painter, textures: &mut Textures, row: &Row, tr: &Track, c: &Clip, heard: bool) {
     let (t, m) = (cx.t, cx.m);
     let r = m.clip(row, c);
     let selected = cx.picked.contains(&c.id);
@@ -199,9 +201,9 @@ pub(super) fn draw(cx: &Cx, paint: &Painter, art: &mut Art, row: &Row, tr: &Trac
     paint.rect_filled(r, CornerRadius::same(radius), fill);
     let p = parts(r, cx.s.clip_names);
     let ink = if on { t.text } else { t.dim.gamma_multiply(0.8) };
-    // only what can be seen, with a little more so that corners don't show at the border
+    // names stay in view as long as anything of the clip is
     let seen = Rect::from_x_y_ranges(
-        r.left().max(m.lanes.left() - 8.0)..=r.right().min(m.lanes.right() + 8.0),
+        r.left().max(m.lanes.left())..=r.right().min(m.lanes.right()),
         r.y_range(),
     );
     let audio = row.track.kind == TrackKind::Audio;
@@ -209,9 +211,9 @@ pub(super) fn draw(cx: &Cx, paint: &Painter, art: &mut Art, row: &Row, tr: &Trac
         Source::Text(x) => words(cx, paint, r, seen, x, ink),
         _ => {
             if audio {
-                sound(cx, paint, art, c, r, p, fill, (on, hover));
+                sound(cx, paint, c, r, p, fill, (on, hover));
             } else {
-                picture(cx, paint, art, c, p.body, fill, on);
+                picture(cx, paint, textures, c, p.body, fill, on);
             }
             strip(cx, paint, c, p, seen, ink, row.track);
         }
@@ -326,7 +328,7 @@ fn strip(cx: &Cx, paint: &Painter, c: &Clip, p: Parts, seen: Rect, ink: Color32,
 }
 
 /// What a clip on a video track shows below its name.
-fn picture(cx: &Cx, paint: &Painter, art: &mut Art, c: &Clip, body: Rect, fill: Color32, on: bool) {
+fn picture(cx: &Cx, paint: &Painter, textures: &mut Textures, c: &Clip, body: Rect, fill: Color32, on: bool) {
     let t = cx.t;
     if body.height() < 10.0 {
         return;
@@ -338,7 +340,7 @@ fn picture(cx: &Cx, paint: &Painter, art: &mut Art, c: &Clip, body: Rect, fill: 
             if let Some(m) = cx.p.media_of(c).filter(|m| !m.offline)
                 && cx.s.thumbnails != Thumbs::Off
             {
-                film(cx, paint, art, c, m, body, if on { 1.0 } else { 0.25 });
+                film(cx, paint, textures, c, m, body, if on { 1.0 } else { 0.25 });
             }
         }
         Source::Solid { color } => {
@@ -370,7 +372,7 @@ pub(super) fn thumb_step(tile: Time, fps: Fps) -> Time {
 }
 
 /// Pictures of a video or image side by side. The first one is the clip's first frame.
-fn film(cx: &Cx, paint: &Painter, art: &mut Art, c: &Clip, media: &Media, body: Rect, alpha: f32) {
+fn film(cx: &Cx, paint: &Painter, textures: &mut Textures, c: &Clip, media: &Media, body: Rect, alpha: f32) {
     let m = cx.m;
     let (mw, mh) = (media.info.width.max(1) as f32, media.info.height.max(1) as f32);
     let shape = if media.info.width == 0 { 16.0 / 9.0 } else { (mw / mh).clamp(0.3, 4.0) };
@@ -379,7 +381,8 @@ fn film(cx: &Cx, paint: &Painter, art: &mut Art, c: &Clip, media: &Media, body: 
     if body.width() < 8.0 {
         return;
     }
-    let step = thumb_step(m.span(width).scale(c.speed), m.fps);
+    let covers = m.span(width).scale(c.speed);
+    let step = thumb_step(covers, m.fps);
     let still = media.kind == MediaKind::Image;
     let (first, last) = (c.source_time(c.start), c.source_time(c.end() - m.fps.frame_dur()));
     let (low, high) = (first.min(last), first.max(last));
@@ -398,7 +401,8 @@ fn film(cx: &Cx, paint: &Painter, art: &mut Art, c: &Clip, media: &Media, body: 
         if !r.is_positive() || r.right() < m.lanes.left() || r.left() > m.lanes.right() {
             return;
         }
-        let Some(id) = art.thumb(paint.ctx(), media, at, height) else { return };
+        let picture = cx.art.thumb(media, at, covers, height);
+        let Some(id) = picture.and_then(|p| textures.get(paint.ctx(), &p)) else { return };
         let u = |x: f32| (x - place.left()) / width;
         let uv = Rect::from_min_max(pos2(u(r.left()), 0.0), pos2(u(r.right()), 1.0));
         let ends = (r.left() < body.left() + 1.0, r.right() > body.right() - 1.0);
@@ -426,7 +430,6 @@ fn film(cx: &Cx, paint: &Painter, art: &mut Art, c: &Clip, media: &Media, body: 
 fn sound(
     cx: &Cx,
     paint: &Painter,
-    art: &mut Art,
     c: &Clip,
     r: Rect,
     p: Parts,
@@ -442,7 +445,7 @@ fn sound(
     }
     if let (Some(m), Source::Media { stream, .. }) = (cx.p.media_of(c), &c.source)
         && cx.s.waveforms != Wave::Off
-        && let Some(s) = art.sound(m, *stream)
+        && let Some(s) = cx.art.sound(m, *stream)
     {
         let k = if low { 0.2 } else { 0.62 };
         let color = theme::mix(fill, t.text, if on { k } else { k * 0.4 });
@@ -480,24 +483,23 @@ fn wave(cx: &Cx, paint: &Painter, c: &Clip, area: Rect, s: &dyn Sound, color: Co
     let mut mesh = Mesh::default();
     mesh.reserve_vertices(n as usize * 8);
     mesh.reserve_triangles(n as usize * 4);
-    let mut before = c.source_time(m.time(from));
-    for i in 0..n {
+    let step = px as f64 / m.view.zoom * c.speed * if c.reversed { -1.0 } else { 1.0 };
+    let mut peaks = vec![Peak::default(); n as usize];
+    s.columns(c.source_time(m.time(from)).secs(), step, &mut peaks);
+    for (i, p) in peaks.iter().enumerate() {
         let x = from + i as f32 * px;
         let at = m.time(x + px);
-        let now = c.source_time(at);
-        let (peak, rms) = s.level(before.min(now), before.max(now));
-        before = now;
         let gain = if steady { whole } else { db(at) } * fade(at);
         // a little curve, so that quiet speech can be seen too
         let h = |v: f32| ((v * gain).clamp(0.0, 1.0).powf(0.72) * room).max(0.5);
-        let (a, b) = (h(peak), h(rms));
-        let loud = peak * gain >= 1.0;
-        let mut bar = |h: f32, color: Color32| {
-            let bottom = if mirrored { base + h } else { base };
-            mesh.add_colored_rect(Rect::from_min_max(pos2(x, base - h), pos2(x + px, bottom)), color);
+        let (up, down) = if mirrored { (h(p.max), h(-p.min)) } else { (h(p.max.max(-p.min)), 0.0) };
+        let rms = h(p.rms);
+        let loud = p.max.max(-p.min) * gain >= 1.0;
+        let mut bar = |up: f32, down: f32, color: Color32| {
+            mesh.add_colored_rect(Rect::from_min_max(pos2(x, base - up), pos2(x + px, base + down)), color);
         };
-        bar(a, if loud { hot } else { soft });
-        bar(b.min(a), color);
+        bar(up, down, if loud { hot } else { soft });
+        bar(rms.min(up), rms.min(down), color);
     }
     paint.add(Shape::mesh(mesh));
 }

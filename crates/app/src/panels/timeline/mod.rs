@@ -17,7 +17,6 @@ mod tabs;
 mod tests;
 mod view;
 
-pub use art::{Art, Picture, Sound, Supply};
 pub use commands::{CMDS, act, can, open_clip, open_sequence};
 pub use drops::add_media;
 
@@ -70,9 +69,12 @@ pub struct State {
     split: Option<f32>,
     #[serde(skip)]
     pub tool: Tool,
-    /// Pictures and waveforms; give it a supply.
+    /// Pictures of clips on the graphics card.
     #[serde(skip)]
-    pub art: Art,
+    textures: art::Textures,
+    /// Pictures and waveforms from somewhere else than App::art.
+    #[serde(skip)]
+    supply: Option<Box<dyn art::Supply>>,
     /// The view of every sequence, and its playhead while another one is open.
     #[serde(skip)]
     views: HashMap<SeqId, (View, Time)>,
@@ -110,6 +112,9 @@ pub struct State {
     /// The clip that was clicked last: Shift+click selects from it on.
     #[serde(skip)]
     anchor: Option<ClipId>,
+    /// Files that are dropped or dragged over from the Explorer.
+    #[serde(skip)]
+    files: drops::Files,
     #[serde(skip)]
     waiting: Option<drops::Waiting>,
     #[serde(skip)]

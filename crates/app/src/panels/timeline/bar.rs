@@ -45,6 +45,7 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, m: &Map, p: &Shown) {
     let colors = clip::Facts::default();
     let none = Default::default();
     let cx = clip::Cx {
+        art: &app.art,
         t: &t,
         s: &app.settings.timeline,
         p,

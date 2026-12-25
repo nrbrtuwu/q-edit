@@ -64,7 +64,7 @@ pub(super) fn show(app: &mut App, ui: &mut Ui) {
     let p = app.ed.project().clone();
     match app.ui.timeline.menu {
         Menu::Clip => {
-            cmds::menu(ui, app, &["cut", "copy", "paste-attributes", "duplicate", "delete", "ripple-delete", "-"]);
+            cmds::menu(ui, app, &["cut", "copy", "copy-attributes", "paste-attributes", "duplicate", "delete", "ripple-delete", "-"]);
             cmds::menu(ui, app, &["split", ">Clip/Speed", "transition-add", "transitions-remove"]);
             w::menu_line(ui);
             cmds::menu(ui, app, &["clip-on", "link", "unlink", "detach-audio", "nest", "unnest"]);

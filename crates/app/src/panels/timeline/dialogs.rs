@@ -1,15 +1,14 @@
 //! Windows of the timeline: speed, pasting settings, markers, transitions, names.
-use super::commands::{self, picked};
+use super::commands::picked;
 use super::menus::LABELS;
 use super::view;
 use crate::App;
 use crate::overlay::{Dialog, buttons};
-use crate::selection::Edge as Cut;
 use crate::settings::TimeStyle;
 use crate::theme::theme;
 use crate::widgets::{self as w, NumberField};
 use egui::{Sense, Stroke, StrokeKind, Ui, vec2};
-use qedit_core::edit::{self, Attributes};
+use qedit_core::edit;
 use qedit_core::*;
 use std::borrow::Cow;
 
@@ -117,81 +116,6 @@ impl Dialog for SpeedDialog {
     }
 }
 
-/// Edit > Paste settings: which settings of the copied clip the selected ones get.
-pub(super) struct PasteAttributes {
-    which: Attributes,
-    /// What the copied clips have that isn't at its default.
-    there: Attributes,
-}
-
-impl PasteAttributes {
-    pub fn new(app: &App) -> PasteAttributes {
-        let board = &app.ui.timeline.clipboard;
-        let mut a = Attributes::default();
-        for x in &board.clips {
-            let c = &x.clip;
-            let any = |g: &[Group]| g.iter().any(|g| c.props.any(*g));
-            a.transform |= any(&[Group::Transform]);
-            a.crop |= any(&[Group::Crop]);
-            a.composite |= any(&[Group::Composite]) || c.blend != Blend::default();
-            a.color |= any(&[Group::Color, Group::Wheels, Group::Detail]);
-            a.effects |= !c.effects.is_empty();
-            a.speed |= c.speed != 1.0 || c.reversed;
-            a.sound |= any(&[Group::Sound, Group::Equalizer]) || c.clean_voice;
-            a.fades |= c.fade_in > Time::ZERO || c.fade_out > Time::ZERO;
-            a.text_style |= c.text().is_some();
-        }
-        // speed changes the timing: only if people ask for it
-        PasteAttributes { which: Attributes { speed: false, ..a }, there: a }
-    }
-}
-
-impl Dialog for PasteAttributes {
-    fn title(&self) -> Cow<'static, str> {
-        "Paste settings".into()
-    }
-    fn width(&self) -> f32 {
-        320.0
-    }
-    fn show(&mut self, app: &mut App, ui: &mut Ui) -> bool {
-        w::note(ui, "What the selected clips get from the one you copied. What it hasn't changed is grey.");
-        ui.add_space(4.0);
-        let (a, b) = (&mut self.which, &self.there);
-        let rows = [
-            (&mut a.transform, b.transform, "Position, size and rotation"),
-            (&mut a.crop, b.crop, "Crop"),
-            (&mut a.composite, b.composite, "Opacity and blending"),
-            (&mut a.color, b.color, "Colour"),
-            (&mut a.effects, b.effects, "Effects"),
-            (&mut a.sound, b.sound, "Volume and sound"),
-            (&mut a.fades, b.fades, "Fades"),
-            (&mut a.speed, b.speed, "Speed"),
-            (&mut a.text_style, b.text_style, "Text style"),
-        ];
-        let mut any = false;
-        for (on, there, text) in rows {
-            ui.add_enabled_ui(there, |ui| w::check(ui, on, text));
-            any |= *on;
-        }
-        ui.add_space(6.0);
-        match buttons(ui, "Paste", any, &["Cancel"]) {
-            Some(0) => {
-                let (board, ids) = (app.ui.timeline.clipboard.clone(), picked(app));
-                app.ed.edit("Paste settings", |p| {
-                    for kind in [TrackKind::Video, TrackKind::Audio] {
-                        let Some(from) = board.clips.iter().find(|c| c.kind == kind) else { continue };
-                        let is = |id: &ClipId| p.seq().find(*id).is_some_and(|x| x.0.kind == kind);
-                        let to: Vec<ClipId> = ids.iter().copied().filter(is).collect();
-                        edit::paste_attributes(p, &from.clip, &to, &self.which);
-                    }
-                });
-                false
-            }
-            r => r.is_none(),
-        }
-    }
-}
-
 /// Name, colour, length and note of a marker.
 pub(super) struct MarkerDialog(Marker);
 
@@ -271,60 +195,6 @@ impl FocusOnce for egui::Response {
         }
         if !self.has_focus() && self.lost_focus() {
             ui.data_mut(|d| d.insert_temp(id, true));
-        }
-    }
-}
-
-/// Kind and length of a transition.
-pub(super) struct TransitionDialog {
-    cut: Cut,
-    kind: TransitionKind,
-    secs: f64,
-    audio: bool,
-}
-
-impl TransitionDialog {
-    pub fn new(p: &Project, cut: Cut) -> Option<TransitionDialog> {
-        let t = commands::transition_of(p, cut)?;
-        let audio = p.seq().find(cut.clip)?.0.kind == TrackKind::Audio;
-        Some(TransitionDialog { cut, kind: t.kind, secs: t.dur.secs(), audio })
-    }
-}
-
-impl Dialog for TransitionDialog {
-    fn title(&self) -> Cow<'static, str> {
-        if self.audio { "Crossfade".into() } else { "Transition".into() }
-    }
-    fn width(&self) -> f32 {
-        330.0
-    }
-    fn show(&mut self, app: &mut App, ui: &mut Ui) -> bool {
-        const SECS: Meta =
-            Meta { unit: Unit::Seconds, decimals: 2, step: 0.05, soft_max: 3.0, ..w::number(0.5, 0.0, 600.0) };
-        if !self.audio {
-            w::row(ui, "Kind", |ui| {
-                let all: Vec<_> = TransitionKind::ALL.iter().map(|k| (k.0, k.2)).collect();
-                w::combo(ui, &mut self.kind, &all);
-            });
-        }
-        w::row(ui, "Length", |ui| {
-            NumberField::new(&mut self.secs, &SECS).width(92.0).name("Length").show(ui);
-        });
-        ui.add_space(6.0);
-        let cut = self.cut;
-        match buttons(ui, "OK", true, &["Cancel", "Remove"]) {
-            Some(0) => {
-                let (kind, dur) = (self.kind, app.fps().round(Time::from_secs(self.secs)));
-                app.ed.edit("Change transition", |p| {
-                    commands::change_transition(p, cut, |t| (t.kind, t.dur) = (kind, dur));
-                });
-                false
-            }
-            Some(2) => {
-                app.ed.edit("Remove transition", |p| commands::remove_transition(p, cut));
-                false
-            }
-            r => r.is_none(),
         }
     }
 }
