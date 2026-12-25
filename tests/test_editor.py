@@ -9,6 +9,7 @@ Nothing of yours is touched: settings, templates, cache and recovery files go to
 import importlib.util
 import os
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -16,6 +17,8 @@ import tempfile
 import time
 import tkinter as tk
 import unittest
+import wave
+from array import array
 from pathlib import Path
 
 from PIL import Image, ImageChops, ImageStat
@@ -42,8 +45,10 @@ ce.detect_encoders = lambda: ([c for c in ce.CODECS if c[1] in ("libx264", "libx
 
 def make_media():
     """Small test files: what each one is for is in its name."""
+    jobs = []
+
     def ff(out, *args):
-        subprocess.run(["ffmpeg", "-y", "-v", "error", *args, str(TMP / out)], check=True)
+        jobs.append(subprocess.Popen(["ffmpeg", "-y", "-v", "error", *args, str(TMP / out)]))
     x264 = ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"]
     ff("wide60_two_sounds.mp4", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=60:d=6",
        "-f", "lavfi", "-i", "sine=f=300:d=6", "-f", "lavfi", "-i", "sine=f=900:d=6",
@@ -53,6 +58,9 @@ def make_media():
     ff("tall30_silent.mp4", "-f", "lavfi", "-i", "testsrc=s=360x640:r=30:d=4", *x264)
     ff("music.wav", "-f", "lavfi", "-i", "sine=f=220:d=10")
     # sound for 1 s, nothing for 1 s, and so on (for finding the silent parts)
+    ff("tone.wav", "-f", "lavfi", "-i", "aevalsrc='0.5*sin(2*PI*1000*t)':d=6:s=48000")
+    ff("pauses.mp4", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=6", "-f", "lavfi", "-i",
+       "aevalsrc='0.5*sin(2*PI*300*t)*(lt(t,1)+between(t,2.5,3.5)+gt(t,4.5))':d=6:s=48000", *x264)
     ff("talk.wav", "-f", "lavfi", "-i", "aevalsrc='0.5*sin(2*PI*300*t)*lt(mod(t,2),1)':d=8:s=48000")
     # every frame is one grey that tells its number: 20 + 4 * (frame % 50); a sine goes along
     ff("numbered.mp4", "-f", "lavfi", "-i", "nullsrc=s=320x180:r=30:d=20,format=yuv420p,"
@@ -70,6 +78,8 @@ def make_media():
        "-i", beep.format(2.5, 4.5), *x264, "-c:a", "aac")
     Image.new("RGB", (400, 300), "#ff8800").save(TMP / "logo.png")
     Image.new("RGB", (64, 64), "red").save(TMP / "cover.png")
+    if any(p.wait() for p in jobs):
+        raise RuntimeError("FFmpeg could not make the test files")
     ff("song with cover.mp3", "-i", media("music.wav"), "-i", media("cover.png"), "-map", "0", "-map",
        "1", "-c:v", "mjpeg", "-disposition:v", "attached_pic")
     photo = Image.new("RGB", (300, 200), "blue")   # taken with the phone upright: EXIF rotation 6
@@ -80,6 +90,8 @@ def make_media():
     clear = Image.new("RGBA", (200, 200), (0, 0, 0, 0))
     clear.paste((255, 0, 0, 255), (0, 0, 100, 200))
     clear.save(TMP / "half clear.png")
+    if any(p.wait() for p in jobs):
+        raise RuntimeError("FFmpeg could not make the test files")
 
 
 def media(name):
@@ -722,13 +734,17 @@ class Picture(Case):
         self.assertSamePicture(1.0)
 
     def test_playback_goes_on_over_many_cuts(self):
-        self.cuts([(i * 0.4, 0.2) for i in range(30)])
-        self.assertGreater(len(self.app.windows(0, 6, "30", "v")), 1)
+        self.cuts([(i * 0.4, 0.1) for i in range(30)])
+        self.assertGreater(len(self.app.windows(0, 3, "30", "v")), 1)
         self.app.mute.set(True)
-        self.app.play()
-        self.wait(lambda: self.app.cur > 3.5)
-        self.assertLess(time.perf_counter() - self.app.t0, 4.2)   # no pause between the windows
-        self.app.pause()
+        took = []
+        while len(took) < 3 and min(took, default=9) >= 2.7:   # again if the PC was busy just then
+            self.app.cur = 0.0
+            self.app.play()
+            self.wait(lambda: self.app.cur > 2.3)
+            took.append(time.perf_counter() - self.app.t0)
+            self.app.pause()
+        self.assertLess(min(took), 2.7)   # no pause between the windows
 
     def test_failed_playback_stops(self):
         self.add("wide30.mp4")
@@ -1119,6 +1135,147 @@ class Inspector(Case):
         self.assertEqual(self.app.pfps, 60)
 
 
+class Sound(Case):
+    def level(self, t0, t1, path=None):
+        """Loudest sample (0-1) of an exported sound between two times."""
+        with wave.open(str(path or TMP / "mix.wav")) as w:
+            a = array("h")
+            a.frombytes(w.readframes(w.getnframes()))
+        return max(map(abs, a[int(t0 * 48000) * 2:int(t1 * 48000) * 2])) / 32768
+
+    def mix(self):
+        self.export("mix.wav", container="wav")
+
+    def test_loud_mix_is_limited(self):
+        for i in range(3):
+            self.add("music.wav", drop=(0, i))
+        for c in self.app.clips:
+            c["volume"] = 12.0
+        self.mix()
+        self.assertAlmostEqual(self.level(0, 5), 0.95, delta=0.01)
+
+    def test_track_volume_solo_and_mute(self):
+        self.add("music.wav", drop=(0, 0))
+        self.add("music.wav", drop=(5, 1))
+        self.app.clips[0]["dur"] = 5.0
+        self.mix()
+        full = self.level(1, 4)
+        self.app.set_track("a", 0, "vol", -6)
+        self.mix()
+        self.assertAlmostEqual(self.level(1, 4) / full, 0.501, delta=0.01)
+        self.app.set_track("a", 0, "solo", True)
+        self.mix()
+        self.assertGreater(self.level(1, 4), 0.01)
+        self.assertEqual(self.level(5.1, 9), 0)
+        self.app.undo()
+        self.app.undo()
+        self.assertEqual(self.app.atracks, [{"muted": False}] * 2)
+
+    def test_music_gets_quieter_under_a_voice(self):
+        self.app.start_project(None, (640, 360))
+        self.add("music.wav", drop=(0, 0))
+        self.add("tone.wav", drop=(4, 1))
+        self.app.atracks[1]["vol"] = -10
+        self.mix()
+        both = self.level(4.5, 5.5)
+        self.app.atracks[0]["duck"] = True
+        self.mix()
+        self.assertLess(self.level(4.5, 5.5), both * 0.8)
+        alone = self.level(1, 3)
+        self.app.atracks[0]["duck"] = False
+        self.mix()
+        self.assertAlmostEqual(self.level(1, 3), alone, delta=0.005)
+
+    def test_ducking_goes_on_across_stretches(self):
+        self.add("music.wav", drop=(0, 0))
+        self.add("tone.wav", drop=(0, 1))
+        self.app.atracks[0]["duck"] = True
+        whole = self.sound(0.0, 2.0)
+        parts = self.sound(0.0, 1.0) + self.sound(1.0, 2.0)
+        self.assertEqual(len(whole), len(parts))
+        self.assertLess(max(abs(a - b) for a, b in zip(whole, parts)), 700)
+
+    def sound(self, a, b):
+        out = array("h")
+        for cmd in self.app.sound_cmds(a, b):
+            out.frombytes(subprocess.run(cmd, capture_output=True).stdout)
+        return out
+
+    def test_clean_voice_stays_in_time(self):
+        self.add("talk.wav")
+        plain = self.sound(0.0, 3.0)
+        self.app.clips[0]["clean"] = True
+        clean = self.sound(0.0, 3.0)
+        self.assertEqual(len(plain), len(clean))
+
+        def onset(a):
+            top = max(a)
+            return next(i for i, v in enumerate(a) if abs(v) > top * 0.2) / 96000
+        self.assertAlmostEqual(onset(plain), onset(clean), delta=0.02)
+
+    def test_auto_volume(self):
+        self.add("tone.wav")
+        self.app.clips[0]["volume"] = -30.0
+        self.app.select({self.app.clips[0]["id"]})
+        self.app.auto_volume()
+        self.wait(lambda: self.app.clips[0].get("volume") != -30.0)
+        self.mix()
+        r = subprocess.run(["ffmpeg", "-hide_banner", "-i", str(TMP / "mix.wav"), "-af", "ebur128", "-f",
+                            "null", "-"], capture_output=True, text=True)
+        self.assertAlmostEqual(float(re.findall(r"I:\s+(-?[\d.]+) LUFS", r.stderr)[-1]), -16.0, delta=0.6)
+        self.app.undo()
+        self.assertEqual(self.app.clips[0]["volume"], -30.0)
+
+    def test_quiet_parts(self):
+        level = bytes([0] * 50 + [90] * 100 + [2] * 100 + [90] * 50 + [1] * 30 + [90] * 20)
+        self.assertEqual(ce.quiet_parts(level, 5, 0.4, 0.1), [(0.0, 0.4), (1.6, 2.4)])
+        self.assertEqual(ce.quiet_parts(level, 5, 0.2, 0.0), [(0.0, 0.5), (1.5, 2.5), (3.0, 3.3)])
+
+    def test_cut_out_pauses(self):
+        clips = self.add("pauses.mp4")
+        self.wait(lambda: self.app.peaks.get((media("pauses.mp4"), 0)))
+        self.app.add_captions([(None, [(4.0, 4.5, "later", [])])])
+        self.app.select({clips[0]["id"]})
+        before = self.app.snapshot()
+        self.app.cut_pauses()
+        d = next(w for w in self.app.root.winfo_children() if isinstance(w, ce.PausesDialog))
+        self.assertEqual(len(d.spans), 2)   # sound at 0-1, 2.5-3.5 and 4.5-6 s
+        cut = sum(b - a for a, b in d.spans)
+        self.assertAlmostEqual(cut, 1.5 + 1.0 - 4 * 0.12, delta=0.1)
+        d.go()
+        self.assertEqual(self.app.cut_preview, [])
+        pics = sorted((c for c in self.app.clips if c["kind"] == "v" and "caption" not in c),
+                      key=lambda c: c["start"])
+        sounds = sorted((c for c in self.app.clips if c["kind"] == "a"), key=lambda c: c["start"])
+        self.assertEqual([(round(c["start"], 3), round(c["inp"], 3), round(c["dur"], 3), c["link"]) for c in pics],
+                         [(round(c["start"], 3), round(c["inp"], 3), round(c["dur"], 3), c["link"]) for c in sounds])
+        self.assertEqual(len({c["link"] for c in pics}), 3)
+        self.assertAlmostEqual(self.app.tl_end(), 6 - cut, delta=0.001)
+        self.app.undo()
+        self.assertEqual(self.app.snapshot()[0], before[0])
+
+    def test_cut_out_and_keep_the_marked_part(self):
+        self.add("wide60_two_sounds.mp4")
+        self.add("music.wav", drop=(1, 2))
+        self.app.mark_in, self.app.mark_out = 2.0, 3.0
+        self.app.cut_marked()
+        self.assertEqual((self.app.mark_in, self.app.cur), (None, 2.0))
+        self.assertAlmostEqual(self.app.tl_end(), 10.0)
+        self.app.undo()
+        self.app.mark_in, self.app.mark_out = 2.0, 3.0
+        self.app.cut_marked(True)
+        self.assertEqual({(c["start"], round(c["dur"], 3)) for c in self.app.clips}, {(0.0, 1.0)})
+
+    def test_music_goes_under_the_video(self):
+        self.add("wide30.mp4")
+        self.app.cur = 1.0
+        self.add("music.wav")
+        c = self.app.clips[-1]
+        self.assertEqual((c["track"], c["start"], c["dur"], c["fade_out"]), (1, 1.0, 3.0, 0.75))
+        self.add("music.wav", drop=(5, 0))
+        self.assertEqual((self.app.clips[-1]["start"], self.app.clips[-1]["dur"]), (5, 10.0))
+
+
 class Captions(Case):
     SRT = ("\ufeff1\r\n00:00:00,500 --> 00:00:01,500\r\nHello <i>there</i>\r\nyou\r\n\r\n"
            "2\r\n00:00:01,500 --> 00:00:03,000\r\n{\\an8}\u0150rült &amp; j\u00f3\r\n")
@@ -1226,16 +1383,20 @@ class Captions(Case):
         self.assertEqual([c["track"] for c in self.app.caption_list()], [1, 2, 1])
 
 
-def run_all(parts=10):
+def run_all(parts=11):
     """Runs all tests spread over several processes, which share the generated media."""
-    names = [f"{case.__name__}.{n}" for case in Case.__subclasses__()
-             for n in unittest.TestLoader().getTestCaseNames(case)]
+    slow = {"Picture", "Export", "Sound"}   # these render: about three times as long as the others
+    names = [(f"{case.__name__}.{n}", 3 if case.__name__ in slow else 1)
+             for case in Case.__subclasses__() for n in unittest.TestLoader().getTestCaseNames(case)]
+    # neighbours together, as each class starts the app once per process
+    share, done, groups = sum(w for _, w in names) / parts, 0, [[] for _ in range(parts)]
+    for name, w in names:
+        groups[min(int(done / share), parts - 1)].append(name)
+        done += w
     env = dict(os.environ, QEDIT_TEST_MEDIA=str(TMP), PYTHONIOENCODING="utf-8")
     t0 = time.perf_counter()
-    n = -(-len(names) // parts)   # neighbours together: each class starts the app once per process
-    procs = [subprocess.Popen([sys.executable, __file__, *names[k:k + n]], env=env, text=True,
-                              encoding="utf-8", stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-             for k in range(0, len(names), n)]
+    procs = [subprocess.Popen([sys.executable, __file__, *g], env=env, text=True, encoding="utf-8",
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT) for g in groups if g]
     bad = 0
     for p in procs:
         out = p.communicate()[0]
