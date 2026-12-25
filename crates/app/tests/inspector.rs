@@ -1,5 +1,6 @@
 //! The inspector and the effects library with real pointer events, and pictures of both.
 use egui::{Modifiers, vec2};
+use q_edit::panels::inspector::Tab;
 use q_edit::testing::{self, Stage};
 use q_edit::{App, Panel};
 use qedit_core::{ClipId, Effect, EffectKind, Prop, Source, Time, TrackKind};
@@ -68,6 +69,36 @@ fn text_and_effects() {
     assert_eq!(s.app().ed.project().seq().find(id).unwrap().0.kind, TrackKind::Video);
 }
 
+#[test]
+fn keyframes_drag_and_open_in_the_curve_editor() {
+    let mut s = open(|app| video_clips(app, 1));
+    s.app().ed.edit("Keys", |p| {
+        let zoom = p.seq_mut().video[0].clips[0].props.param_mut(Prop::Zoom);
+        zoom.set_key(Time::from_secs(1.0), 100.0);
+        zoom.set_key(Time::from_secs(4.0), 140.0);
+    });
+    s.run();
+    let (from, to) = (s.find("Keyframe at 00:00:01:00"), s.find("Keyframe at 00:00:04:00"));
+    s.drag(from, ((from.0 + to.0) / 2.0, from.1));
+    let key = |s: &mut Stage| s.app().ed.project().seq().video[0].clips[0].props.param(Prop::Zoom).keys[0].t;
+    assert!((key(&mut s).secs() - 2.5).abs() < 0.1, "{}", key(&mut s).secs());
+    s.key(Modifiers::CTRL, egui::Key::Z);
+    assert_eq!(key(&mut s), Time::from_secs(1.0));
+    let at = s.find("Keyframe at 00:00:01:00");
+    s.hover(at.0, at.1);
+    let (pos, button) = (egui::pos2(at.0, at.1), egui::PointerButton::Secondary);
+    for pressed in [true, false] {
+        s.harness().event(egui::Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE });
+        s.harness().step();
+    }
+    s.run();
+    s.click("Curve editor…");
+    assert!(s.has("Done"));
+    if std::env::var_os("QEDIT_PICTURES").is_some() {
+        s.picture("curve-editor");
+    }
+}
+
 fn dressed(app: &App) -> Vec<ClipId> {
     video_clips(app, 1)
 }
@@ -77,7 +108,7 @@ fn dressed(app: &App) -> Vec<ClipId> {
 #[ignore]
 fn pictures() {
     for (scale, tag) in [(1.0, "1x"), (1.5, "15x")] {
-        let mut s = Stage::sized(vec2(1400.0, 1000.0), scale, |app| {
+        let mut s = Stage::sized(vec2(1400.0, 1800.0), scale, |app| {
             app.set_project(testing::sample(), None);
             app.ed.edit("Dress", |p| {
                 let c = &mut p.seq_mut().video[0].clips[0];
@@ -94,7 +125,8 @@ fn pictures() {
             app.seek(Time::from_secs(2.0));
         });
         s.picture(&format!("inspector-video-{tag}"));
-        s.click("Effects");
+        s.app().ui.inspector.tab = Tab::Effects;
+        s.run();
         s.picture(&format!("inspector-effects-{tag}"));
         let title = s.app().ed.project().seq().video[2].clips.last().unwrap().id;
         s.app().sel.set_clips([title]);
@@ -111,5 +143,9 @@ fn pictures() {
         std::thread::sleep(std::time::Duration::from_secs(3));
         s.run();
         s.picture(&format!("inspector-text-{tag}"));
+        let sound = s.app().ed.project().seq().audio[0].clips[0].id;
+        s.app().sel.set_clips([sound]);
+        s.run();
+        s.picture(&format!("inspector-audio-{tag}"));
     }
 }

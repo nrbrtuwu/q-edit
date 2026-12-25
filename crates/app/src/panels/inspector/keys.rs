@@ -459,7 +459,7 @@ impl Dialog for Curve {
             }
             diamond(&p, at, 6.0, if i == self.sel { t.accent } else { t.dim }, t.text);
         }
-        w::gap(ui);
+        ui.add_space(6.0);
         let key = param.keys[self.sel];
         let mut ease = ease_index(key.ease);
         let before = ease;

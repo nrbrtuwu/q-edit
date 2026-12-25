@@ -5,7 +5,7 @@ use crate::drag::{self, Drag, LookDrag};
 use crate::icons::Icon;
 use crate::panels::{Panel, effects as library};
 use crate::widgets as w;
-use egui::{Rect, Stroke, Ui, vec2};
+use egui::{Rect, Stroke, Ui};
 use qedit_core::{Clip, ClipId, Effect, EffectKind};
 
 fn each(app: &mut App, ids: &[ClipId], label: &str, f: impl Fn(&mut Clip)) {
@@ -71,7 +71,7 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, ids: &[ClipId]) {
         }
     });
     if lead.effects.is_empty() {
-        w::gap(ui);
+        ui.add_space(6.0);
         w::note(ui, "No effects. Add one here, or drag one from the library onto the clip.");
     }
 
@@ -115,18 +115,20 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, ids: &[ClipId]) {
                     }
                 });
             }
-            w::right(ui, |ui| {
-                let n = lead.effects.len();
-                for (icon, name, enabled, what) in [
-                    (Icon::Trash, "Remove effect", true, Do::Remove(i)),
-                    (Icon::Save, "Save as preset", true, Do::Save(i)),
-                    (Icon::ArrowDown, "Move down", i + 1 < n, Do::Move(i, i + 1)),
-                    (Icon::ArrowUp, "Move up", i > 0, Do::Move(i, i.saturating_sub(1))),
-                ] {
-                    if w::IconBtn::new(icon, name).small().enabled(enabled).show(ui).clicked() {
-                        todo = Some(what);
+            ui.horizontal(|ui| {
+                w::right(ui, |ui| {
+                    let n = lead.effects.len();
+                    for (icon, name, enabled, what) in [
+                        (Icon::Trash, "Remove effect", true, Do::Remove(i)),
+                        (Icon::Save, "Save as preset", true, Do::Save(i)),
+                        (Icon::ArrowDown, "Move down", i + 1 < n, Do::Move(i, i + 1)),
+                        (Icon::ArrowUp, "Move up", i > 0, Do::Move(i, i.saturating_sub(1))),
+                    ] {
+                        if w::IconBtn::new(icon, name).small().enabled(enabled).show(ui).clicked() {
+                            todo = Some(what);
+                        }
                     }
-                }
+                });
             });
         });
         if out.switched {
@@ -199,7 +201,7 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, ids: &[ClipId]) {
         _ => {}
     }
     // effects, looks and presets dragged here from the library
-    let rest = Rect::from_min_max(area.min, area.max + vec2(0.0, 0.0));
+    let rest = area;
     if let Some(d) = drag::over(ui, rest)
         && matches!(*d, Drag::Look(_))
     {

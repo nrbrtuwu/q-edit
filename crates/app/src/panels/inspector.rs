@@ -111,7 +111,8 @@ fn clip_name(app: &App, c: &Clip) -> (String, &'static str) {
             (s.map_or_else(|| "Sequence".into(), |s| s.name.clone()), "Sequence")
         }
     };
-    (c.name.clone().unwrap_or(name), kind)
+    let sound = p.seq().find(c.id).is_some_and(|(r, _)| r.kind == TrackKind::Audio);
+    (c.name.clone().unwrap_or(name), if sound { "Sound" } else { kind })
 }
 
 fn head(app: &mut App, ui: &mut Ui) {
@@ -197,7 +198,7 @@ fn sequence_page(app: &mut App, ui: &mut Ui) {
             commands::cmd_text_button(ui, app, "project-settings", "Sequence settings");
         }
     });
-    w::gap(ui);
+    ui.add_space(6.0);
     w::note(ui, "Click a clip on the timeline to change its size, colour or sound.");
 }
 
