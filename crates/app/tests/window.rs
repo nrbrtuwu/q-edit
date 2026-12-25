@@ -30,7 +30,7 @@ fn all_workspaces_menus_and_dialogs_open() {
     s.app().dock.show_workspace("Edit");
     s.run();
     for (menu, item) in
-        [("File", "Save"), ("Playback", "Loop"), ("View", "Maximize panel"), ("Help", "Shortcuts")]
+        [("File", "Save"), ("Playback", "Play backwards"), ("View", "Maximize panel"), ("Help", "Shortcuts")]
     {
         s.click(menu);
         assert!(s.has(item), "{menu} shows {item}");

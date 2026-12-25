@@ -214,6 +214,66 @@ impl TextEngine {
         (l.width as f64, l.height as f64)
     }
 
+    /// Where the cursor stands in front of every letter (and after the last one), for typing on the picture: x and the
+    /// top of its line from the text's centre, in sequence pixels. Also the height of a line.
+    pub fn carets(&self, text: &Text, frame: (u32, u32)) -> (Vec<(f64, f64)>, f64) {
+        let wrap = frame.0 as f64 * text.wrap.max(0.0) / 100.0;
+        let l = layout::layout(&self.inner.fonts, text, line_px(text, frame) as f32, wrap as f32);
+        let mut letters: Vec<(f32, f32, usize)> = vec![];
+        for (i, line) in l.lines.iter().enumerate() {
+            for g in line.glyphs.iter().filter(|g| !g.space) {
+                letters.resize(letters.len().max(g.letter + 1), (f32::MAX, f32::MIN, i));
+                let (a, b) = (line.x + g.x, line.x + g.x + g.advance);
+                let x = &mut letters[g.letter];
+                *x = (x.0.min(a), x.1.max(b), i);
+            }
+        }
+        // a letter without a glyph of its own (part of a ligature) stands where the one before it ends
+        let mut last = (0.0, 0);
+        for x in &mut letters {
+            if x.0 == f32::MAX {
+                *x = (last.0, last.0, last.1);
+            }
+            last = (x.1, x.2);
+        }
+        let edge = match text.align {
+            qedit_core::Align::Left => 0.0,
+            qedit_core::Align::Center => l.width / 2.0,
+            qedit_core::Align::Right => l.width,
+        };
+        let start = |line: usize| l.lines.get(line).filter(|x| !x.glyphs.is_empty()).map_or(edge, |x| x.x);
+        let chars: Vec<char> = text.text.chars().collect();
+        let (mut n, mut at, mut out) = (0, (start(0), 0), vec![]);
+        let mut i = 0;
+        while i < chars.len() {
+            if chars[i] == '\n' {
+                out.push(at);
+                at = (start(at.1 + 1), at.1 + 1);
+                i += 1;
+            } else if chars[i].is_whitespace() {
+                let spaces = chars[i..].iter().take_while(|c| c.is_whitespace() && **c != '\n').count();
+                let next = letters.get(n).filter(|x| x.2 == at.1 && x.0 > at.0 && i + spaces < chars.len());
+                let step = next.map_or(l.fs * 0.25, |x| (x.0 - at.0) / spaces as f32);
+                for _ in 0..spaces {
+                    out.push(at);
+                    at.0 += step;
+                }
+                i += spaces;
+            } else {
+                let x = letters.get(n).copied().unwrap_or((at.0, at.0, at.1));
+                out.push((x.0, x.2));
+                at = (x.1, x.2);
+                n += 1;
+                i += 1;
+            }
+        }
+        out.push(at);
+        let place = |(x, line): (f32, usize)| {
+            ((x - l.width / 2.0) as f64, (line as f32 * l.step - l.height / 2.0) as f64)
+        };
+        (out.into_iter().map(place).collect(), l.fs as f64)
+    }
+
     /// `text` in white in the font `font`, with lines `height` pixels high: for the font menu.
     /// An empty `text` gives an empty picture.
     pub fn sample(&self, font: &str, text: &str, height: f64) -> Arc<TextPicture> {

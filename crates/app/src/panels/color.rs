@@ -177,6 +177,9 @@ fn clip_picture(app: &App, name: &str, id: ClipId, graded: bool, high: u32) -> O
 
 /// The picture at the playhead as the viewer shows it, small: what the scopes measure.
 pub fn viewer_picture(app: &App) -> Option<wgpu::Texture> {
+    if let Some((picture, _)) = super::viewer::measured(app) {
+        return Some(picture);
+    }
     let project = app.ed.project().clone();
     let lab = lab::lab(app)?;
     let before = showing_before(app);

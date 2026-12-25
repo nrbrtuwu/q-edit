@@ -275,7 +275,7 @@ pub(super) fn ruler_steps(fps: Fps, zoom: f64, room: f32) -> (i64, i64) {
 }
 
 /// A time as people chose to read it.
-pub(super) fn time_text(style: TimeStyle, fps: Fps, t: Time) -> String {
+pub(in crate::panels) fn time_text(style: TimeStyle, fps: Fps, t: Time) -> String {
     match style {
         TimeStyle::Frames => timecode(t, fps),
         TimeStyle::Millis => clock(t),

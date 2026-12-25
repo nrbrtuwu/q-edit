@@ -137,6 +137,10 @@ impl App {
     }
     /// Runs a command if it makes sense right now; true if it did.
     pub fn run(&mut self, id: &str) -> bool {
+        if panels::source::instead(self, id) {
+            self.ctx.request_repaint();
+            return true;
+        }
         let Some(c) = commands::get(id) else {
             log::error!("no command {id}");
             return false;
@@ -208,21 +212,35 @@ impl App {
             self.ed.cancel();
             self.drag_off = true;
         }
+        panels::viewer::keys(self, &ctx);
+        panels::source::keys(self, &ctx);
         commands::keys(self, &ctx, true);
         self.tidy();
 
         let t = theme::of(&ctx);
         let all = ui.max_rect();
         ui.painter().rect_filled(all, 0.0, t.window);
+        if self.start.is_some() {
+            self.ui.viewer.cinema.on = false;
+        }
+        let cinema = self.ui.viewer.cinema.on;
         let (bar, rest) = w::cut_top(all, theme::TOP_BAR);
         let (foot, middle) = w::cut_bottom(rest, theme::STATUS_BAR);
-        w::at(ui, bar, |ui| top::show(self, ui));
-        if self.start.is_some() {
+        if !cinema {
+            w::at(ui, bar, |ui| top::show(self, ui));
+        }
+        if cinema {
+            w::at(ui, all, |ui| panels::viewer::full::show(self, ui));
+        } else if self.start.is_some() {
             w::at(ui, middle, |ui| start::show(self, ui));
         } else {
             w::at(ui, middle, |ui| dock::show(self, ui));
         }
-        w::at(ui, foot, |ui| status::show(self, ui));
+        if !cinema {
+            w::at(ui, foot, |ui| status::show(self, ui));
+        }
+        panels::viewer::full::second(self, &ctx);
+        panels::source::tick(self, &ctx);
         files::take_dropped(self, ui);
         drag::show_tag(self, ui);
         overlay::show_toasts(self, &ctx);

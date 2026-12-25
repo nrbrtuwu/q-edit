@@ -1,9 +1,9 @@
 //! The engine as the program uses it: it always has the open project, the playhead and the settings, and its pictures can be
 //! drawn. Playing itself is started and stopped in transport.rs.
-use crate::App;
-use crate::panels::mixer;
 use crate::settings;
+use crate::{App, panels};
 use eframe::egui_wgpu::RenderState;
+use eframe::wgpu;
 use egui::TextureId;
 use qedit_audio::Output;
 use qedit_core::{Project, Rect};
@@ -27,10 +27,57 @@ pub struct Playback {
     /// Volume and mute.
     volume: (f32, bool),
     device: String,
-    /// The number of a surface and what egui calls it, the last used at the end.
-    textures: Vec<(u64, TextureId)>,
+    screen: Screen,
+}
+
+/// Shows the pictures of an engine through egui.
+#[derive(Default)]
+pub struct Screen {
+    /// The number of a surface, whether its pixels stay sharp when enlarged, and what egui calls it; the last used at the
+    /// end.
+    textures: Vec<((u64, bool), TextureId)>,
     /// What is on screen: held, so that the engine doesn't draw over it.
-    picture: Option<Picture>,
+    picture: Option<(TextureId, Picture)>,
+}
+
+impl Screen {
+    /// The newest picture of the engine; `size`, `part` and `sharp` as for [`App::picture`].
+    pub fn show(
+        &mut self,
+        gpu: &RenderState,
+        e: &Engine,
+        size: (u32, u32),
+        part: Option<Rect>,
+        sharp: bool,
+    ) -> Option<(TextureId, Picture)> {
+        e.set_view(size, part);
+        let p = e.frame()?;
+        let key = (p.surface.id, sharp);
+        let at = self.textures.iter().position(|t| t.0 == key);
+        let known = at.map(|i| self.textures.remove(i)).unwrap_or_else(|| {
+            let mut r = gpu.renderer.write();
+            while self.textures.len() >= TEXTURES {
+                r.free_texture(&self.textures.remove(0).1);
+            }
+            let filter = if sharp { wgpu::FilterMode::Nearest } else { wgpu::FilterMode::Linear };
+            (key, r.register_native_texture(&gpu.device, &p.surface.view, filter))
+        });
+        self.textures.push(known);
+        self.picture = Some((known.1, p));
+        self.picture.clone()
+    }
+    /// What it showed last.
+    pub fn shown(&self) -> Option<&(TextureId, Picture)> {
+        self.picture.as_ref()
+    }
+    /// Lets go of all textures.
+    pub fn clear(&mut self, gpu: &RenderState) {
+        let mut r = gpu.renderer.write();
+        for (_, id) in self.textures.drain(..) {
+            r.free_texture(&id);
+        }
+        self.picture = None;
+    }
 }
 
 impl App {
@@ -43,30 +90,22 @@ impl App {
         if self.start.is_some() {
             return;
         }
-        let project = self.ed.project().clone();
+        let project = panels::viewer::shown(self);
         let s = &self.settings;
-        let options = Options {
-            quality: match s.playback.quality {
-                settings::Quality::Auto => Quality::Auto,
-                settings::Quality::Full => Quality::Full,
-                settings::Quality::Half => Quality::Half,
-                settings::Quality::Quarter => Quality::Quarter,
-            },
-            cache: (s.playback.cache_mb.max(256) as usize) << 20,
-            hardware: s.playback.hardware_decoding,
-            proxies: s.playback.use_proxies,
-        };
-        // tests never make a sound
-        let sound = |name: &str| {
-            if self.quiet { Output::silent() } else { Output::open(Some(name).filter(|n| !n.is_empty())) }
-        };
-        let volume = mixer::monitor(self);
+        let options = self.engine_options();
+        let new_sound = self.gpu.is_some()
+            && (self.playback.engine.is_none() && !self.playback.failed
+                || self.playback.device != s.sound.output);
+        let volume = panels::mixer::monitor(self);
+        let mut sound = new_sound.then(|| self.sound_output());
         let b = &mut self.playback;
         if b.engine.is_none() && !b.failed {
             let Some(RenderState { device, queue, .. }) = &self.gpu else { return };
             let gpu = Gpu::new(device.clone(), queue.clone());
             let ctx = self.ctx.clone();
-            let made = sound(&s.sound.output)
+            let made = sound
+                .take()
+                .unwrap_or_else(Output::silent)
                 .and_then(|o| Engine::new(&gpu, project.clone(), o, options, move || ctx.request_repaint()));
             match made {
                 Ok(e) => b.engine = Some(e),
@@ -100,9 +139,10 @@ impl App {
         }
         if b.device != s.sound.output {
             b.device = s.sound.output.clone();
-            match sound(&b.device) {
-                Ok(o) => e.set_sound(o),
-                Err(e) => log::error!("sound: {e:#}"),
+            match sound {
+                Some(Ok(o)) => e.set_sound(o),
+                Some(Err(e)) => log::error!("sound: {e:#}"),
+                None => {}
             }
         }
         e.loop_range(s.playback.repeat.then(|| project.seq().range()));
@@ -118,22 +158,42 @@ impl App {
     /// The picture to be shown, to be drawn `size` pixels of the screen large. `part` is the part of the frame that is wanted
     /// (in pixels of the sequence), None = all of it; until it is there the result shows another part, see
     /// [`Picture::part`].
-    pub fn picture(&mut self, size: (u32, u32), part: Option<Rect>) -> Option<(TextureId, Picture)> {
+    /// `sharp`: enlarged pixels keep their edges.
+    pub fn picture(
+        &mut self,
+        size: (u32, u32),
+        part: Option<Rect>,
+        sharp: bool,
+    ) -> Option<(TextureId, Picture)> {
         let b = &mut self.playback;
-        let (e, g) = (b.engine.as_ref()?, self.gpu.as_ref()?);
-        e.set_view(size, part);
-        let p = e.frame()?;
-        let at = b.textures.iter().position(|t| t.0 == p.surface.id);
-        let known = at.map(|i| b.textures.remove(i)).unwrap_or_else(|| {
-            let mut r = g.renderer.write();
-            while b.textures.len() >= TEXTURES {
-                r.free_texture(&b.textures.remove(0).1);
-            }
-            let linear = eframe::wgpu::FilterMode::Linear;
-            (p.surface.id, r.register_native_texture(&g.device, &p.surface.view, linear))
-        });
-        b.textures.push(known);
-        b.picture = Some(p.clone());
-        Some((known.1, p))
+        b.screen.show(self.gpu.as_ref()?, b.engine.as_ref()?, size, part, sharp)
+    }
+    /// The picture that was shown last.
+    pub fn shown_picture(&self) -> Option<&(TextureId, Picture)> {
+        self.playback.screen.shown()
+    }
+    /// How the engines are to work, from the settings.
+    pub(crate) fn engine_options(&self) -> Options {
+        let s = &self.settings.playback;
+        Options {
+            quality: match s.quality {
+                settings::Quality::Auto => Quality::Auto,
+                settings::Quality::Full => Quality::Full,
+                settings::Quality::Half => Quality::Half,
+                settings::Quality::Quarter => Quality::Quarter,
+            },
+            cache: (s.cache_mb.max(256) as usize) << 20,
+            hardware: s.hardware_decoding,
+            proxies: s.use_proxies,
+        }
+    }
+    /// The sound device from the settings; a silent one in tests.
+    pub(crate) fn sound_output(&self) -> anyhow::Result<Output> {
+        let name = &self.settings.sound.output;
+        if self.quiet {
+            Output::silent()
+        } else {
+            Output::open(Some(name.as_str()).filter(|n| !n.is_empty()))
+        }
     }
 }
