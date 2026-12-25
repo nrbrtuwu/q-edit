@@ -233,7 +233,7 @@ pub struct Engine {
 }
 
 /// All engines share their decoded sound; when the last one is gone, its decoders are, too.
-fn store() -> Arc<PcmStore> {
+pub(crate) fn store() -> Arc<PcmStore> {
     static ONE: Mutex<Weak<PcmStore>> = Mutex::new(Weak::new());
     let mut one = ONE.lock();
     one.upgrade().unwrap_or_else(|| {

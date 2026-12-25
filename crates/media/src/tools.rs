@@ -10,11 +10,12 @@ use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::ptr::null;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use std::{env, io, mem, thread};
 use windows_sys::Win32::System::JobObjects::*;
-use windows_sys::Win32::System::Pipes::CreatePipe;
+use windows_sys::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, CreatePipe};
 use windows_sys::Win32::System::Threading::{
     BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW, TerminateProcess,
 };
@@ -123,6 +124,24 @@ impl Program {
             }
         })?;
         Ok(Program { child, out, log, kill, cancel: cancel.clone() })
+    }
+
+    /// Ends it now.
+    pub fn stop(&self) {
+        self.kill.now();
+    }
+
+    /// Waits until it has ended (true) or `done` says that nobody has to know any more.
+    pub fn ended_or(&mut self, done: impl Fn() -> bool) -> bool {
+        loop {
+            if !matches!(self.child.try_wait(), Ok(None)) {
+                return true;
+            }
+            if done() {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
     }
 
     /// Fills buf with what the program writes; less than its length only at the end.
@@ -252,6 +271,51 @@ fn pipe() -> Result<(File, OwnedHandle)> {
         return Err(anyhow!(io::Error::last_os_error()));
     }
     Ok(unsafe { (File::from(OwnedHandle::from_raw_handle(r)), OwnedHandle::from_raw_handle(w)) })
+}
+
+/// Another input for a program besides the one of [`Program::feed`]: it opens `path` like a file and
+/// reads what is written here.
+pub struct SideInput {
+    /// What the program gets as the name of its input.
+    pub path: String,
+    pipe: OwnedHandle,
+}
+
+impl SideInput {
+    pub fn new() -> Result<SideInput> {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let path = format!(r"\\.\pipe\qedit-{}-{}", std::process::id(), NEXT.fetch_add(1, Relaxed));
+        let name: Vec<u16> = path.encode_utf16().chain([0]).collect();
+        // outbound, and nobody else may have made a pipe of this name before
+        let mode = 2 | 0x0008_0000;
+        // SAFETY: the name ends in 0 and lives as long as the call; the handle is checked and owned
+        let pipe = unsafe {
+            let h = CreateNamedPipeW(name.as_ptr(), mode, 0, 1, 1 << 20, 0, 0, null());
+            if h as isize == -1 {
+                return Err(anyhow!(io::Error::last_os_error()));
+            }
+            OwnedHandle::from_raw_handle(h)
+        };
+        Ok(SideInput { path, pipe })
+    }
+
+    /// Waits until the program has opened it. Call `sync_all` on the file after the last byte: closing
+    /// it before everything was read would lose the rest.
+    pub fn open(self) -> Result<File> {
+        // SAFETY: a valid handle, and no overlapped structure is needed for a waiting call
+        let ok = unsafe { ConnectNamedPipe(self.pipe.as_raw_handle(), std::ptr::null_mut()) } != 0;
+        let e = io::Error::last_os_error();
+        // 535: it was quicker than we were
+        if !ok && e.raw_os_error() != Some(535) {
+            return Err(anyhow!(e));
+        }
+        Ok(File::from(self.pipe))
+    }
+
+    /// Ends a waiting [`open`](Self::open) in another thread when the program has ended before opening it.
+    pub fn give_up(path: &str) {
+        let _ = File::open(path);
+    }
 }
 
 /// A job for a program and all it starts. Windows ends them when the job's handle is closed, so also

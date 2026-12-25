@@ -165,7 +165,7 @@ pub(crate) fn follow(app: &mut App) {
     }
 }
 
-fn beep() {
+pub(crate) fn beep() {
     #[link(name = "user32")]
     unsafe extern "system" {
         fn MessageBeep(kind: u32) -> i32;
@@ -182,10 +182,11 @@ pub(crate) fn quit(app: &mut App) {
         app.quitting = true;
         app.ctx.send_viewport_cmd(ViewportCommand::Close);
     };
-    if app.jobs.list().is_empty() || !app.settings.general.confirm_quit_jobs {
+    if app.jobs.list().is_empty() && !app.ui.queue.waits() || !app.settings.general.confirm_quit_jobs {
         return go(app);
     }
-    let text = "What is still being worked on is stopped, and has to be started again.";
+    let text =
+        "What is still being worked on is stopped, and has to be started again. The export queue is emptied.";
     app.open(Ask::new("Quit while q-edit is still working?", text).button("Quit", move |app| {
         app.jobs.cancel_all();
         go(app);
@@ -194,6 +195,7 @@ pub(crate) fn quit(app: &mut App) {
 
 /// The very last thing before the program ends.
 pub(crate) fn close(app: &mut App) {
+    crate::panels::queue::close(app);
     if let Some(r) = app.keeping.recovery.take().and_then(Arc::into_inner) {
         r.close();
     }

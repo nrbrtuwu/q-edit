@@ -4,6 +4,7 @@
 //! (feed.rs, frames.rs) and draws a few pictures ahead; another one (engine.rs) shows each when the sound gets there.
 mod director;
 mod engine;
+pub mod export;
 mod feed;
 mod frames;
 mod snapshot;
