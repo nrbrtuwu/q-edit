@@ -1,4 +1,4 @@
-//! How fast files are decoded here: `cargo run --release -p qedit-media --example speed -- video.mp4 ...`
+//! How fast files are decoded here: `cargo run --release -p qedit-media --example read_speed -- video.mp4 ...`
 use qedit_core::Time;
 use qedit_core::{Media, MediaId};
 use qedit_media::{

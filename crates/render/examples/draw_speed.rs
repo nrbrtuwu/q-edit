@@ -1,4 +1,4 @@
-//! How many pictures a second: `cargo run --release -p qedit-render --example speed [effects]`
+//! How many pictures a second: `cargo run --release -p qedit-render --example draw_speed [effects]`
 //!
 //! Two videos (every frame a new one, uploaded each time), a text and colour correction, back to
 //! memory as NV12 like in an export. With `effects`: milliseconds of every effect on its own.
