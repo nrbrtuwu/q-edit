@@ -131,8 +131,20 @@ HL_COLORS = {"Yellow": "#FFE000", "Green": "#3CFF6A", "Cyan": "#3CDCFF", "Pink":
 PALETTE = dict({"White": "#FFFFFF", "Black": "#000000", "Grey": "#808080"}, **HL_COLORS,
                **{"Blue": "#2E7BFF", "Purple": "#9A4DFF"})
 # looks for captions and texts; the keys are clip settings (see CLIP_DEFAULTS)
+# how a caption or text comes in
+TEXT_ANIMS = ["None", "Pop", "Slide up", "Word by word"]
+SLIDE_SECS, SLIDE_WAY = 0.15, 0.04   # seconds; share of the frame's height
+
+
+def pop_size(t):
+    """How big a caption that pops in is, t seconds after its start."""
+    if t < 0.12:
+        return 0.6 + 0.5 * max(t, 0) / 0.12
+    return 1.1 - 0.1 * (t - 0.12) / 0.08 if t < 0.2 else 1.0
+
+
 TEXT_LOOK = ("font", "text_color", "outline", "outline_color", "box", "box_color", "upper",
-             "highlight", "hl_color")
+             "highlight", "hl_color", "anim")
 TEXT_STYLES = {
     "Classic": {},
     "Boxed": {"outline": 0.0, "box": 75.0},
@@ -256,7 +268,7 @@ CLIP_DEFAULTS = {"zoom": 1.0, "pos_x": 0.0, "pos_y": 0.0, "rotation": 0.0, "flip
                  "flip_v": False, "crop_l": 0.0, "crop_r": 0.0, "crop_t": 0.0, "crop_b": 0.0,
                  "opacity": 100.0, "fade_in": 0.0, "fade_out": 0.0, "volume": 0.0, "pan": 0.0,
                  "bright": 0.0, "contrast": 0.0, "satur": 0.0, "temp": 0.0, "blur_bg": False,
-                 "slow_zoom": 0.0, "hide": "Blur", "box_w": 30.0, "box_h": 20.0, "strength": 50.0,
+                 "slow_zoom": 0.0, "anim": "None", "hide": "Blur", "box_w": 30.0, "box_h": 20.0, "strength": 50.0,
                  "trans": 0.0, "trans_kind": "Dissolve", "clean": False, "speed": 100.0, "keep_pitch": True, "highlight": True, "hl_color": "Yellow",
                  "font": "Montserrat SemiBold", "text_color": "#FFFFFF", "outline": 100.0,
                  "outline_color": "#000000", "box": 0.0, "box_color": "#000000", "upper": False}
@@ -666,11 +678,15 @@ def fades(c):
     fi = cp(c, "fade_in")
     if c["kind"] == "a" or cp(c, "trans_kind") == "Dissolve":
         fi = max(fi, cp(c, "trans"))
+    if cp(c, "anim") == "Slide up":
+        fi = max(fi, SLIDE_SECS)
     return min(fi, c["dur"]), min(cp(c, "fade_out"), c["dur"])
 
 
 def slide_in(c, local):
     """(x, y) share of the frame a clip is still away from its place, `local` s after its start."""
+    if cp(c, "anim") == "Slide up" and local < SLIDE_SECS:
+        return 0.0, SLIDE_WAY * (1 - max(local, 0.0) / SLIDE_SECS)
     way, d = TRANSITIONS.get(cp(c, "trans_kind")), min(cp(c, "trans"), c["dur"])
     if not way or not d or local >= d:
         return 0.0, 0.0
@@ -1039,9 +1055,10 @@ def caption_size(c, vw, vh):
     return w + 2 * max(b, px), fs * len(lines) + 2 * max(b, py)
 
 
-def caption_image(c, vw, vh, scale, active=None):
+def caption_image(c, vw, vh, scale, active=None, upto=None):
     """A caption clip drawn like the export draws it (centered lines, outline, box), at `scale`
-    times frame pixels, as RGBA. active = index of the word drawn in the highlight colour."""
+    times frame pixels, as RGBA. active = index of the word drawn in the highlight colour; upto =
+    how many words are shown (None = all)."""
     face = cap_font(c)
     fs, bord = caption_style(vw, vh)
     font = caption_font(fs * scale, face)
@@ -1059,8 +1076,9 @@ def caption_image(c, vw, vh, scale, active=None):
     n = 0   # words before this line
     for i, (t, w) in enumerate(zip(lines, widths)):
         x, y = (W - w) / 2, top + i * lh
-        d.text((x, y), t, font=font, fill=cp(c, "text_color"), **stroke)
         words = t.split(" ")
+        shown = t if upto is None else " ".join(words[:max(upto - n, 0)])
+        d.text((x, y), shown, font=font, fill=cp(c, "text_color"), **stroke)
         if active is not None and n <= active < n + len(words):
             j = active - n
             pre = " ".join(words[:j]) + (" " if j else "")
@@ -1127,6 +1145,8 @@ def caption_words(c):
         return [(a, b, w) for (a, b, _), w in zip(timed, words)]
     n = max(len(words), 1)
     a0, d = c["inp"], c["dur"]
+    if cp(c, "anim") == "Word by word":   # typed text: the words come quickly, then it stays
+        d = min(d, 0.25 * n)
     return [(a0 + d * i / n, a0 + d * (i + 1) / n, w) for i, w in enumerate(words)]
 
 
@@ -4730,6 +4750,15 @@ class App:
                     self.btn(row, "Cut out pauses…", self.cut_pauses, style="Chip.TButton",
                              tip="Removes the parts where nobody talks").pack(side="left", padx=(4, 0))
                     r += 2
+                if kind == "c" and title == "Fade":
+                    ttk.Label(body, text="Comes in", style="PanelMuted.TLabel").grid(
+                        row=r, column=0, sticky="w")
+                    self.anim_var = tk.StringVar(value="None")
+                    ab = ttk.Combobox(body, textvariable=self.anim_var, values=TEXT_ANIMS,
+                                      state="readonly", width=20)
+                    ab.grid(row=r, column=1, columnspan=3, sticky="ew", pady=(4, 0))
+                    ab.bind("<<ComboboxSelected>>", lambda e: self.pick_look("anim", self.anim_var.get()))
+                    r += 1
                 if kind == "v" and title == "Fade":
                     self.trans_var = tk.StringVar(value="Dissolve")
                     tb = ttk.Combobox(body, textvariable=self.trans_var, values=list(TRANSITIONS),
@@ -4860,7 +4889,8 @@ class App:
                 sw.show(hl_color(c) if key == "hl_color" else cp(c, key))
             self.style_var.set(next((n for n, s in TEXT_STYLES.items() if all(
                 cp(c, k) == s.get(k, CLIP_DEFAULTS[k]) for k in TEXT_LOOK
-                if k != "font" and (k != "highlight" or "words" in c))), "Custom"))
+                if k not in ("font", "anim") and (k != "highlight" or "words" in c))), "Custom"))
+            self.anim_var.set(cp(c, "anim"))
             names = sorted(installed_fonts(), key=str.lower)
             if CAPTION_FONT not in installed_fonts():
                 names.insert(0, f"{CAPTION_FONT} (not installed)")
@@ -4959,10 +4989,10 @@ class App:
         self.pick_look("font", self.font_var.get().replace(" (not installed)", ""))
 
     def pick_style(self):
-        """A ready-made look; the font stays."""
+        """A ready-made look; the font and how it comes in stay."""
         look = TEXT_STYLES[self.style_var.get()]
         for key in TEXT_LOOK:
-            if key != "font" and (key != "highlight" or "words" in self.insp_clips("c")[0]):
+            if key not in ("font", "anim") and (key != "highlight" or "words" in self.insp_clips("c")[0]):
                 self.insp_set("c", key, look.get(key, CLIP_DEFAULTS[key]))
         self.insp_end()
         self.refresh_inspector(force=True)
@@ -6127,7 +6157,8 @@ class App:
             full = family if style in (None, "", "Regular") else f"{family} {style}"
             x, y = self.vw / 2 + cp(c, "pos_x"), self.vh / 2 - cp(c, "pos_y")
             z = cp(c, "zoom") * 100
-            base = (f"\\fn{full}\\b0\\an5\\pos({x:.1f},{y:.1f})"
+            anim = cp(c, "anim")
+            base = (f"\\fn{full}\\b0\\an5"
                     f"\\fscx{z:.1f}\\fscy{z:.1f}\\bord{bord * cp(c, 'outline') / 100 * z / 100:.2f}")
             normal = ass_color(cp(c, "text_color"))
             base += f"\\1c{normal}\\3c{ass_color(cp(c, 'outline_color'))}"
@@ -6142,7 +6173,7 @@ class App:
                     for line in caption_lines(shown_text(c), self.vw, self.vh, face)]
             # spoken-word highlight: one event per word, from its start to the next one's
             spans = [(s, e, None)]
-            if cp(c, "highlight"):
+            if cp(c, "highlight") or anim == "Word by word":
                 cuts = [c["start"] + a - c["inp"] for a, _, _ in caption_words(c)]
                 spans, prev = [], s
                 for i, a in enumerate(cuts + [e]):
@@ -6152,12 +6183,24 @@ class App:
                         prev = a
             hl = ass_color(hl_color(c))
 
-            def fade(a):
-                """Fade tags for an event from a on; their times count from there."""
-                if not (fi or fo):
-                    return ""
+            def fade(a, line=bord * cp(c, "outline") / 100 * z / 100):
+                """Place, fade and movement of an event from a on; their times count from there.
+                line = width of the outline."""
                 t1, d = -round((a - c["start"]) * 1000), round(c["dur"] * 1000)
-                return (f"\\fade(255,0,255,{t1},{t1 + round(fi * 1000)},"
+                tags = f"\\pos({x:.1f},{y:.1f})"
+                t2 = t1 + round(SLIDE_SECS * 1000)
+                if anim == "Slide up" and t2 > 0:
+                    tags = f"\\move({x:.1f},{y + SLIDE_WAY * self.vh:.1f},{x:.1f},{y:.1f},{t1},{t2})"
+                if anim == "Pop" and t1 > -200:
+                    def size(k):
+                        return f"\\fscx{z * k:.1f}\\fscy{z * k:.1f}" + (
+                            f"\\bord{line * k:.2f}" if line else "")
+                    # never "0" as the end: libass reads that as the end of the line
+                    ta, tb = (t or 1 for t in (t1 + 120, t1 + 200))
+                    tags += size(0.6) + f"\\t({t1},{ta},{size(1.1)})\\t({ta},{tb},{size(1.0)})"
+                if not (fi or fo):
+                    return tags
+                return tags + (f"\\fade(255,0,255,{t1},{t1 + round(fi * 1000)},"
                         f"{t1 + d - round(fo * 1000)},{t1 + d})")
             if cp(c, "box"):   # one drawing under the text for the whole caption
                 w, h = caption_size(c, self.vw, self.vh)
@@ -6165,14 +6208,17 @@ class App:
                 tags = re.sub(r"\\\\(bord|1c|3c|alpha)[^\\\\]*", "", base)
                 lines.append(f"Dialogue: 0,{ass_time(s - t0)},{ass_time(e - t0)},Cap,,0,0,0,,{{{tags}"
                              f"\\bord0\\1c{ass_color(cp(c, 'box_color'))}\\1a&H{round(255 * see):02X}&"
-                             f"{fade(s)}\\p1}}{ass_box(w, h, box_pad(fs)[2])}")
+                             f"{fade(s, 0)}\\p1}}{ass_box(w, h, box_pad(fs)[2])}")
             for a, b, active in spans:
                 tags = base + fade(a)
                 out, n = [], 0
                 for row in rows:
                     words = []
                     for w in row:
-                        words.append(f"{{\\1c{hl}}}{w}{{\\1c{normal}}}" if n == active else w)
+                        lit = n == active and cp(c, "highlight")
+                        late = anim == "Word by word" and n == (0 if active is None else active + 1)
+                        words.append(("{\\alpha&HFF&}" if late else "") +
+                                     (f"{{\\1c{hl}}}{w}{{\\1c{normal}}}" if lit else w))
                         n += 1
                     out.append(" ".join(words))
                 lines.append(f"Dialogue: 1,{ass_time(a - t0)},{ass_time(b - t0)},Cap,,0,0,0,,"
@@ -6375,8 +6421,11 @@ class App:
                     hide_spot(out, spot, cp(c, "hide"))
                 continue
             if "caption" in c:   # drawn with the export's font, size and outline
-                im = caption_image(c, self.vw, self.vh, k * cp(c, "zoom"),
-                                   active_word(c, t) if cp(c, "highlight") else None)
+                word, how = active_word(c, t), cp(c, "anim")
+                im = caption_image(c, self.vw, self.vh, k * cp(c, "zoom") * (
+                    pop_size(t - c["start"]) if how == "Pop" else 1),
+                    word if cp(c, "highlight") else None,
+                    (0 if word is None else word + 1) if how == "Word by word" else None)
             else:
                 im = self.src_cache[self.src_key(c, t)]
                 cl, cr, ct, cb = (cp(c, x) / 100 for x in ("crop_l", "crop_r", "crop_t", "crop_b"))

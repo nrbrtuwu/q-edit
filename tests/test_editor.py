@@ -1818,10 +1818,10 @@ class Captions(Case):
 
     def test_failed_captions_can_be_tried_again(self):
         self.add("wide30.mp4")
-        self.app.clips[0]["path"] = str(TMP / "\u0150 not there.mp4")
         ce.MODELS_DIR.mkdir(exist_ok=True)
         (ce.MODELS_DIR / "m.bin").write_bytes(b"x")
-        self.app.start_captions(self.app.clips[:1], "en", "m.bin", 20)
+        self.app.start_captions([dict(self.app.clips[0], path=str(TMP / "\u0150 not there.mp4"))], "en",
+                                "m.bin", 20)
         self.wait(lambda: self.app.cap_proc is None)
         self.assertEqual([b[0] for b in self.boxes], ["showerror"])
         self.assertIn("not there", self.boxes[0][1][1])
@@ -1867,6 +1867,32 @@ class Captions(Case):
     def test_caption_overlaps_go_on_two_tracks(self):
         self.app.add_captions([(None, [(0, 2, "a", []), (1, 3, "b", []), (2, 4, "c", [])])])
         self.assertEqual([c["track"] for c in self.app.caption_list()], [1, 2, 1])
+
+    def test_text_animations_match_the_export(self):
+        self.app.set_frame((640, 360))
+        self.app.start_project(None, (640, 360))
+        self.app.add_captions([(None, [(1.0, 3.0, "one two three four", [
+            [1.0, 1.4, "one"], [1.5, 1.9, "two"], [2.0, 2.4, "three"], [2.5, 2.9, "four"]])])])
+        c = self.app.clips[-1]
+        c.update(zoom=2.0, box=60.0)
+
+        def ink(im):
+            """Left, top, right and bottom of what is drawn."""
+            return im.convert("L").point(lambda v: 255 * (v > 40)).getbbox()
+        for anim, times in (("Pop", (1.0, 1.07, 1.14, 1.4)), ("Slide up", (1.05, 1.1, 1.5)),
+                            ("Word by word", (1.1, 1.6, 2.1, 2.8))):
+            for lit in (False, True):
+                c.update(anim=anim, highlight=lit)
+                for t in times:
+                    with self.subTest(anim=anim, lit=lit, t=t):
+                        a, b = self.ffmpeg_frame(t), self.live_frame(t)
+                        self.assertLess(max(ImageStat.Stat(ImageChops.difference(a, b)).mean), 5)
+                        for p, q in zip(ink(a), ink(b)):
+                            self.assertAlmostEqual(p, q, delta=5)
+        c.update(anim="Word by word", highlight=False, box=0.0)
+        widths = [ink(self.ffmpeg_frame(t)) for t in (1.1, 1.6, 2.1, 2.8)]
+        widths = [r - l for l, _, r, _ in widths]
+        self.assertEqual(widths, sorted(set(widths)))   # each time one word more
 
 
 def run_all(parts=11):
