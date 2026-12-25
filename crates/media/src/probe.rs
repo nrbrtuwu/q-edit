@@ -423,18 +423,25 @@ mod tests {
     }
 
     #[test]
-    fn cancelling_ends_a_program_at_once() {
-        let mut c = ffmpeg(true).unwrap();
-        c.args(["-re", "-f", "lavfi", "-i", "anullsrc", "-t", "60", "-f", "null", "-"]);
-        let cancel = Cancel::new();
-        let p = Program::start(c, &cancel).unwrap();
-        let other = cancel.clone();
-        let t = std::time::Instant::now();
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            other.cancel();
-        });
-        assert_eq!(p.output().unwrap_err().to_string(), "Cancelled");
-        assert!(t.elapsed().as_secs() < 5);
+    fn cancelling_ends_a_program_and_what_it_started() {
+        for through_another in [false, true] {
+            let mut c = ffmpeg(true).unwrap();
+            if through_another {
+                let mut cmd = command(Path::new("cmd.exe"), true);
+                cmd.arg("/c").arg(c.get_program()).args(c.get_args());
+                c = cmd;
+            }
+            c.args(["-re", "-f", "lavfi", "-i", "anullsrc", "-t", "60", "-f", "null", "-"]);
+            let cancel = Cancel::new();
+            let p = Program::start(c, &cancel).unwrap();
+            let other = cancel.clone();
+            let t = std::time::Instant::now();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                other.cancel();
+            });
+            assert_eq!(p.output().unwrap_err().to_string(), "Cancelled");
+            assert!(t.elapsed().as_secs() < 5);
+        }
     }
 }

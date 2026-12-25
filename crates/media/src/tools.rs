@@ -41,7 +41,10 @@ impl Tools {
             d.extend(env::var_os("PATH").iter().flat_map(env::split_paths));
             d
         };
-        let find = |dirs: &[PathBuf], exe: &str| dirs.iter().map(|d| d.join(exe)).find(|p| p.is_file());
+        let find = |dirs: &[PathBuf], exe: &str| {
+            let there = dirs.iter().map(|d| d.join(exe)).find(|p| p.is_file())?;
+            Some(behind_shim(&there).unwrap_or(there))
+        };
         let ff = dirs("ffmpeg", "QEDIT_FFMPEG");
         Some(Tools {
             ffmpeg: find(&ff, "ffmpeg.exe")?,
@@ -49,6 +52,14 @@ impl Tools {
             whisper: find(&dirs("whisper", "QEDIT_WHISPER"), "whisper-cli.exe"),
         })
     }
+}
+
+/// What Scoop puts on PATH only starts the real program, which a file next to it names. Doing that
+/// ourselves saves a process every time.
+fn behind_shim(exe: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(exe.with_extension("shim")).ok()?;
+    let (_, path) = text.lines().filter_map(|l| l.split_once('=')).find(|(k, _)| k.trim() == "path")?;
+    Some(PathBuf::from(path.trim().trim_matches('"'))).filter(|p| p.is_file())
 }
 
 /// A command without a console window; background work also gets a lower priority, so that playing
@@ -102,10 +113,7 @@ impl Program {
             Path::new(cmd.get_program()).file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let mut child = cmd.spawn().with_context(|| format!("{name} can't be started"))?;
         drop(cmd); // closes our copy of the writing end, else reading would never see the end
-        if let Some(job) = job() {
-            unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) };
-        }
-        let kill = Arc::new(Kill(child.as_handle().try_clone_to_owned()?));
+        let kill = Arc::new(Kill { job: job(&child), process: child.as_handle().try_clone_to_owned()? });
         cancel.watch(&kill);
         let log = Arc::new(Log::default());
         let (err, to) = (child.stderr.take(), log.clone());
@@ -185,11 +193,20 @@ impl Drop for Program {
     }
 }
 
-/// Ends a program, from any thread.
-pub(crate) struct Kill(OwnedHandle);
+/// Ends a program and everything it started, from any thread. What is left of it would keep the pipe
+/// open, and its reader would wait for ever.
+pub(crate) struct Kill {
+    process: OwnedHandle,
+    job: Option<OwnedHandle>,
+}
 impl Kill {
     pub(crate) fn now(&self) {
-        unsafe { TerminateProcess(self.0.as_raw_handle(), 1) };
+        unsafe {
+            if let Some(job) = &self.job {
+                TerminateJobObject(job.as_raw_handle(), 1);
+            }
+            TerminateProcess(self.process.as_raw_handle(), 1);
+        }
     }
 }
 
@@ -237,19 +254,19 @@ fn pipe() -> Result<(File, OwnedHandle)> {
     Ok(unsafe { (File::from(OwnedHandle::from_raw_handle(r)), OwnedHandle::from_raw_handle(w)) })
 }
 
-/// Windows ends the programs in this job when q-edit ends, also after a crash.
-fn job() -> Option<&'static OwnedHandle> {
-    static JOB: OnceLock<Option<OwnedHandle>> = OnceLock::new();
-    JOB.get_or_init(|| unsafe {
+/// A job for a program and all it starts. Windows ends them when the job's handle is closed, so also
+/// when q-edit crashes.
+fn job(child: &Child) -> Option<OwnedHandle> {
+    unsafe {
         let h = CreateJobObjectW(null(), null());
         if h.is_null() {
             return None;
         }
+        let job = OwnedHandle::from_raw_handle(h);
         let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = mem::zeroed();
         limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
         let size = size_of_val(&limits) as u32;
         SetInformationJobObject(h, JobObjectExtendedLimitInformation, (&raw const limits).cast(), size);
-        Some(OwnedHandle::from_raw_handle(h))
-    })
-    .as_ref()
+        (AssignProcessToJobObject(h, child.as_raw_handle()) != 0).then_some(job)
+    }
 }
