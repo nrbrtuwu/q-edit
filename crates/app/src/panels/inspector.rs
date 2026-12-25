@@ -13,7 +13,7 @@ use crate::theme::{self, theme};
 use crate::widgets as w;
 use egui::{Align, Ui, vec2};
 use qedit_core::edit::{self, Attributes};
-use qedit_core::{Clip, ClipId, Source, Text, Time, TrackKind, timecode};
+use qedit_core::{Clip, ClipId, Source, Time, TrackKind, timecode};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 
@@ -36,8 +36,10 @@ pub struct State {
     pub tab: Tab,
     /// Width and height can be set on their own.
     pub unlinked: bool,
-    /// Own text styles.
-    pub styles: Vec<(String, Text)>,
+    /// Fonts marked with a star, listed first.
+    pub favourite_fonts: Vec<String>,
+    /// Fonts used last, newest first.
+    pub recent_fonts: Vec<String>,
     /// The clip whose attributes were copied.
     #[serde(skip)]
     pub copied: Option<Box<Clip>>,

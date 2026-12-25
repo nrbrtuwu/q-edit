@@ -10,7 +10,7 @@ use crate::settings::{self, Look, Memory, Settings};
 use crate::status::{self, Status};
 use crate::transport::Transport;
 use crate::widgets::{self as w, Edit};
-use crate::{drag, files, start, theme, top};
+use crate::{drag, files, safety, start, theme, top};
 use eframe::egui_wgpu::RenderState;
 use egui::{Context, Ui};
 use qedit_core::{Editor, Project, Time};
@@ -53,6 +53,10 @@ pub struct App {
     pub art: qedit_media::Art,
     pub(crate) hwnd: Option<crate::window::Hwnd>,
     pub(crate) quitting: bool,
+    /// Counts the projects that were shown: background work checks that its project is still there.
+    pub(crate) opened: u64,
+    /// Automatic copies and the like.
+    pub(crate) safety: safety::Safety,
     /// Esc was pressed in a drag: the rest of it does nothing.
     drag_off: bool,
     /// Where playing began with "play and go back".
@@ -62,7 +66,7 @@ pub struct App {
     look: Option<Look>,
     keys_for: BTreeMap<String, Vec<String>>,
     seen: u64,
-    persist: bool,
+    pub(crate) persist: bool,
     saved: (Settings, Memory),
     next_save: f64,
 }
@@ -96,6 +100,8 @@ impl App {
             },
             hwnd: None,
             quitting: false,
+            opened: 0,
+            safety: Default::default(),
             drag_off: false,
             played_from: Time::ZERO,
             keeping: Default::default(),
@@ -187,6 +193,8 @@ impl App {
             call(self);
         }
         self.tick(&ctx);
+        safety::tick(self, &ctx);
+        crate::panels::media::import::take_incoming(self);
         let down = ctx.input(|i| i.pointer.any_down());
         if self.ed.editing() && down && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.ed.cancel();

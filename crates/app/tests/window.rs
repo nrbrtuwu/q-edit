@@ -1,5 +1,6 @@
 //! The window as people use it: menus, dialogs, keys, panels, drops. Without a screen or graphics card.
 use egui::{DragAndDrop, Event, Key, Modifiers, PointerButton, pos2};
+use egui_kittest::kittest::Queryable;
 use q_edit::drag::Drag;
 use q_edit::settings::Variant;
 use q_edit::{Panel, commands, dock, testing, testing::Stage};
@@ -13,7 +14,16 @@ fn stage() -> Stage {
 fn all_workspaces_menus_and_dialogs_open() {
     let mut s = stage();
     for name in dock::workspaces(s.app()) {
-        s.click(&name);
+        // "Captions" is also a menu and a panel: the workspace's button is the rightmost one at the top
+        let at = {
+            let nodes = s.harness().query_all_by_label(&name);
+            let top = nodes.map(|n| n.rect()).filter(|r| r.top() < 36.0);
+            top.max_by(|a, b| a.left().total_cmp(&b.left())).expect("a button for the workspace").center()
+        };
+        s.hover(at.x, at.y);
+        s.button((at.x, at.y), true);
+        s.button((at.x, at.y), false);
+        s.run();
         assert_eq!(s.app().dock.workspace(), name);
         assert!(s.app().dock.is_visible(Panel::Timeline) || name == "Export");
     }
@@ -112,13 +122,24 @@ fn keys_do_what_they_should() {
 fn files_from_explorer_reach_the_program() {
     let mut s = stage();
     let ctx = s.app().ctx.clone();
-    DragAndDrop::set_payload(&ctx, Drag::Files(vec!["C:/Demo/new.mp4".into()]));
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("new.png");
+    image::RgbImage::new(16, 16).save(&file).unwrap();
+    DragAndDrop::set_payload(&ctx, Drag::Files(vec![file.clone()]));
     s.hover(800.0, 300.0);
     let (pos, button, modifiers) = (pos2(800.0, 300.0), PointerButton::Primary, Modifiers::NONE);
     s.harness().event(Event::PointerButton { pos, button, pressed: false, modifiers });
     s.run();
-    assert_eq!(s.app().incoming, [std::path::PathBuf::from("C:/Demo/new.mp4")]);
     assert!(!DragAndDrop::has_any_payload(&ctx));
+    // the media panel takes it and imports it in the background
+    for _ in 0..300 {
+        s.run();
+        if s.app().ed.project().media.iter().any(|m| m.path == file) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("the file was not imported");
 }
 
 #[test]
