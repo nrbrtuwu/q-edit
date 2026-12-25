@@ -775,6 +775,69 @@ class Picture(Case):
         self.app.clips[-1].update(caption="D:\\new", zoom=2.5)
         self.assertSamePicture(1.0, limit=4.0)
 
+    def test_colours_and_filters_match_the_export(self):
+        self.add("wide30.mp4")
+        c = self.app.clips[0]
+        # (far beyond this, colours too bright to show are clipped a little differently)
+        for look in [*ce.FILTERS.values(), {"bright": 30.0, "contrast": 30.0, "satur": 40.0, "temp": -40.0},
+                     {"temp": 100.0, "opacity": 60.0, "rotation": 15.0}]:
+            for k in (*ce.COLOURS, "opacity", "rotation"):
+                c.pop(k, None)
+            c.update(look)
+            with self.subTest(look):
+                self.assertSamePicture(1.0, limit=5.0)
+        c.update(satur=-100.0, temp=0.0)
+        r, g, b = self.ffmpeg_frame(1.0).resize((1, 1)).getpixel((0, 0))
+        self.assertLess(max(r, g, b) - min(r, g, b), 4)
+
+    def test_blurred_background_matches_the_export(self):
+        self.app.start_project(None, (360, 640))
+        for look in ({}, {"rotation": 20.0, "pos_y": 100.0}, {"opacity": 50.0, "temp": 30.0},
+                     {"fade_in": 2.0, "slow_zoom": 30.0}, {"crop_l": 30.0, "flip_h": True}):
+            self.app.clips = []
+            self.add("wide30.mp4")
+            self.app.clips[0].update(look, blur_bg=True)
+            with self.subTest(look):
+                self.assertSamePicture(1.0, limit=6.0)   # hard edges of strong colours
+        top = self.ffmpeg_frame(3.0).crop((0, 0, 360, 100))
+        self.assertGreater(ImageStat.Stat(top.convert("L")).mean[0], 15)   # not a black bar
+
+    def test_blurred_background_of_a_picture(self):
+        self.app.start_project(None, (360, 640))
+        for name in ("logo.png", "half clear.png"):
+            for zoom in (0.0, 40.0, -40.0):
+                self.app.clips = []
+                self.add(name)
+                self.app.clips[0].update(blur_bg=True, slow_zoom=zoom)
+                with self.subTest(name, zoom=zoom):
+                    self.assertSamePicture(1.0, limit=3.0)
+
+    def test_slow_zoom_matches_the_export(self):
+        self.add("wide30.mp4")
+        c = self.app.clips[0]
+        c.update(slow_zoom=50.0, zoom=0.7)
+        for t in (0.0, 2.0, 3.9):
+            with self.subTest(t):
+                self.assertSamePicture(t, limit=3.0)
+        self.app.cur = 2.0
+        self.app.split()
+        self.export("zoom.mp4")
+        self.assertEqual(ce.probe(str(TMP / "zoom.mp4"))["size"], (640, 360))
+
+    def test_fit_and_fill(self):
+        self.app.start_project(None, (360, 640))
+        self.add("wide30.mp4")
+        c = self.app.clips[0]
+        self.assertIn("another shape", self.app.status.cget("text"))
+        self.app.select({c["id"]})
+        self.app.fit_frame(True)
+        c = self.app.clips[0]
+        x, y, w, h, _ = self.app.clip_geom(c)
+        self.assertEqual((x, y, round(h)), (180, 320, 640))
+        self.assertGreater(w, 1000)
+        self.app.fit_frame(False)
+        self.assertNotIn("zoom", self.app.clips[0])
+
 
 class Export(Case):
     def test_export(self):
