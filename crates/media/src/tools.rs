@@ -1,8 +1,23 @@
 //! Finding and starting FFmpeg and whisper.cpp.
-use std::env;
+use crate::Cancel;
+use anyhow::{Context, Result, anyhow, bail};
+use parking_lot::{Condvar, Mutex};
+use std::collections::VecDeque;
+use std::ffi::c_void;
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read};
+use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::OnceLock;
+use std::process::{Child, Command, Stdio};
+use std::ptr::null;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+use std::{env, io, mem, thread};
+use windows_sys::Win32::System::JobObjects::*;
+use windows_sys::Win32::System::Pipes::CreatePipe;
+use windows_sys::Win32::System::Threading::{
+    BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW, TerminateProcess,
+};
 
 #[derive(Clone, Debug)]
 pub struct Tools {
@@ -40,8 +55,201 @@ impl Tools {
 /// and editing stay smooth.
 pub fn command(exe: &Path, background: bool) -> Command {
     use std::os::windows::process::CommandExt;
-    use windows_sys::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW};
     let mut c = Command::new(exe);
     c.creation_flags(CREATE_NO_WINDOW | if background { BELOW_NORMAL_PRIORITY_CLASS } else { 0 });
     c
+}
+
+/// FFmpeg, ready for its arguments; it only reports errors.
+pub fn ffmpeg(background: bool) -> Result<Command> {
+    let tools = Tools::get().context("FFmpeg wasn't found. Install q-edit again to get it back.")?;
+    let mut c = command(&tools.ffmpeg, background);
+    c.args(["-hide_banner", "-nostdin", "-v", "error"]);
+    Ok(c)
+}
+
+/// How much a program may write ahead of its reader: enough that the two hardly ever wait for each other.
+const PIPE: u32 = 1 << 20;
+
+/// A running program and what it writes. It is ended when this is dropped, when its `Cancel` is
+/// used, and at the latest together with q-edit itself; none of that ever waits.
+pub struct Program {
+    child: Child,
+    out: File,
+    log: Arc<Log>,
+    kill: Arc<Kill>,
+    cancel: Cancel,
+}
+
+impl Program {
+    pub fn start(mut cmd: Command, cancel: &Cancel) -> Result<Program> {
+        cmd.stdin(Stdio::null());
+        Program::spawn(cmd, cancel)
+    }
+
+    /// Starts a program that reads what is written into the file; closing that is the end of its input.
+    pub fn feed(mut cmd: Command, cancel: &Cancel) -> Result<(Program, File)> {
+        let (theirs, ours) = pipe()?;
+        cmd.stdin(Stdio::from(theirs));
+        Ok((Program::spawn(cmd, cancel)?, File::from(ours)))
+    }
+
+    fn spawn(mut cmd: Command, cancel: &Cancel) -> Result<Program> {
+        cancel.check()?;
+        let (out, theirs) = pipe()?;
+        cmd.stdout(theirs).stderr(Stdio::piped());
+        let name =
+            Path::new(cmd.get_program()).file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let mut child = cmd.spawn().with_context(|| format!("{name} can't be started"))?;
+        drop(cmd); // closes our copy of the writing end, else reading would never see the end
+        if let Some(job) = job() {
+            unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) };
+        }
+        let kill = Arc::new(Kill(child.as_handle().try_clone_to_owned()?));
+        cancel.watch(&kill);
+        let log = Arc::new(Log::default());
+        let (err, to) = (child.stderr.take(), log.clone());
+        thread::Builder::new().name(format!("{name} messages")).stack_size(256 << 10).spawn(move || {
+            if let Some(err) = err {
+                to.collect(err);
+            }
+        })?;
+        Ok(Program { child, out, log, kill, cancel: cancel.clone() })
+    }
+
+    /// Fills buf with what the program writes; less than its length only at the end.
+    pub fn fill(&mut self, buf: &mut [u8]) -> usize {
+        let mut n = 0;
+        while n < buf.len() {
+            match self.out.read(&mut buf[n..]) {
+                Ok(0) => break,
+                Ok(k) => n += k,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+        n
+    }
+
+    /// The first number one of FFmpeg's expressions wrote with `print()`. It is written before the
+    /// picture or sound it belongs to, so this hardly waits once there is output.
+    pub fn printed(&self) -> Option<f64> {
+        let end = Instant::now() + Duration::from_secs(2);
+        let mut s = self.log.state.lock();
+        while s.printed.is_none() && !s.ended && !self.log.changed.wait_until(&mut s, end).timed_out() {}
+        s.printed
+    }
+
+    /// What the program said about problems so far.
+    pub fn messages(&self) -> String {
+        self.log.state.lock().lines.iter().cloned().collect::<Vec<_>>().join("\n")
+    }
+
+    /// Calls f with every line the program writes, until it has ended.
+    pub fn lines(&mut self, mut f: impl FnMut(&str)) -> Result<()> {
+        let mut line = vec![];
+        let mut out = BufReader::new(&self.out);
+        while out.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
+            f(String::from_utf8_lossy(&line).trim());
+            line.clear();
+        }
+        self.finish()
+    }
+
+    /// Everything the program still writes, once it has ended; an error with its messages if it failed.
+    pub fn output(mut self) -> Result<Vec<u8>> {
+        let mut all = vec![];
+        self.out.read_to_end(&mut all)?;
+        self.finish()?;
+        Ok(all)
+    }
+
+    /// Waits until the program has ended by itself; an error with its messages if it failed.
+    pub fn finish(&mut self) -> Result<()> {
+        let status = self.child.wait()?;
+        self.cancel.check()?;
+        if !status.success() {
+            let end = Instant::now() + Duration::from_secs(1);
+            let mut s = self.log.state.lock();
+            while !s.ended && !self.log.changed.wait_until(&mut s, end).timed_out() {}
+            drop(s);
+            bail!("{}", self.messages());
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Program {
+    fn drop(&mut self) {
+        self.kill.now();
+    }
+}
+
+/// Ends a program, from any thread.
+pub(crate) struct Kill(OwnedHandle);
+impl Kill {
+    pub(crate) fn now(&self) {
+        unsafe { TerminateProcess(self.0.as_raw_handle(), 1) };
+    }
+}
+
+/// The last messages of a program.
+#[derive(Default)]
+struct Log {
+    state: Mutex<LogState>,
+    changed: Condvar,
+}
+#[derive(Default)]
+struct LogState {
+    lines: VecDeque<String>,
+    printed: Option<f64>,
+    ended: bool,
+}
+impl Log {
+    fn collect(&self, from: impl Read) {
+        let (mut from, mut line) = (BufReader::new(from), vec![]);
+        while from.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
+            let text = String::from_utf8_lossy(&line).trim().to_string();
+            line.clear();
+            let mut s = self.state.lock();
+            if text.starts_with("[Eval @") {
+                s.printed = s.printed.or(text.rsplit(' ').next().and_then(|v| v.parse().ok()));
+            } else if !text.is_empty() {
+                if s.lines.len() == 40 {
+                    s.lines.pop_front();
+                }
+                s.lines.push_back(text);
+            }
+            self.changed.notify_all();
+        }
+        self.state.lock().ended = true;
+        self.changed.notify_all();
+    }
+}
+
+/// (our reading end, the program's writing end)
+fn pipe() -> Result<(File, OwnedHandle)> {
+    let (mut r, mut w): (*mut c_void, *mut c_void) =
+        (null::<c_void>().cast_mut(), null::<c_void>().cast_mut());
+    if unsafe { CreatePipe(&mut r, &mut w, null(), PIPE) } == 0 {
+        return Err(anyhow!(io::Error::last_os_error()));
+    }
+    Ok(unsafe { (File::from(OwnedHandle::from_raw_handle(r)), OwnedHandle::from_raw_handle(w)) })
+}
+
+/// Windows ends the programs in this job when q-edit ends, also after a crash.
+fn job() -> Option<&'static OwnedHandle> {
+    static JOB: OnceLock<Option<OwnedHandle>> = OnceLock::new();
+    JOB.get_or_init(|| unsafe {
+        let h = CreateJobObjectW(null(), null());
+        if h.is_null() {
+            return None;
+        }
+        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = mem::zeroed();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let size = size_of_val(&limits) as u32;
+        SetInformationJobObject(h, JobObjectExtendedLimitInformation, (&raw const limits).cast(), size);
+        Some(OwnedHandle::from_raw_handle(h))
+    })
+    .as_ref()
 }

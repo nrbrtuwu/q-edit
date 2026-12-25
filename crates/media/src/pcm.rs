@@ -43,6 +43,11 @@ pub trait Sound: Send + Sync {
     fn read(&self, at: i64, out: &mut [[f32; 2]]) -> bool;
     /// Waits until everything up to `to` (or the end of the file) is decoded.
     fn wait(&self, to: i64);
+    /// Waits only until from..to is decoded, which can be long before wait(to) would be through: what
+    /// is asked for is decoded first.
+    fn wait_for(&self, _from: i64, to: i64) {
+        self.wait(to)
+    }
     /// Length in samples; None until it is known.
     fn len(&self) -> Option<i64>;
     /// Why it can't be read, if it can't.
