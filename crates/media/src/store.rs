@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering::*};
 use std::sync::{Arc, OnceLock, Weak};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Samples in one file of the cache.
 const PART: i64 = 30 * RATE as i64;
@@ -24,6 +24,7 @@ const PARTS: usize = 2880;
 /// Where two runs of FFmpeg meet, one fades into the other over this many samples.
 const JOIN: usize = 960;
 const WORKERS: usize = 3;
+const RETRY: Duration = Duration::from_secs(5);
 /// Speech without hum and hiss, and evenly loud. The noise filter is NOISE_LATE samples late.
 const CLEAN_VOICE: &str = "highpass=f=80,apad=pad_len=1200,afftdn=nr=12:nf=-40:tn=1,\
     acompressor=threshold=0.1:ratio=3:attack=10:release=200:makeup=2";
@@ -71,7 +72,10 @@ impl PcmStore {
         // backwards is the same sound, read from its end
         let forward = PcmKey { reversed: false, ..key.clone() };
         let mut sounds = self.0.sounds.lock();
-        let pcm = sounds.get(&forward).and_then(Weak::upgrade).unwrap_or_else(|| {
+        // a file that couldn't be read may be back by now
+        let failed = |p: &Arc<Pcm>| p.error.get().is_some_and(|(_, t)| t.elapsed() > RETRY);
+        let there = sounds.get(&forward).and_then(Weak::upgrade).filter(|p| !failed(p));
+        let pcm = there.unwrap_or_else(|| {
             sounds.retain(|_, p| p.strong_count() > 0);
             let pcm = Arc::new(Pcm::new(forward.clone(), self.0.stop.clone()));
             sounds.insert(forward, Arc::downgrade(&pcm));
@@ -147,7 +151,7 @@ struct Pcm {
     /// What somebody waits for, and when he asked.
     asked: AtomicI64,
     when: AtomicU64,
-    error: OnceLock<String>,
+    error: OnceLock<(String, Instant)>,
     lock: Mutex<()>,
     changed: Condvar,
     stop: Cancel,
@@ -228,22 +232,25 @@ impl Pcm {
     fn fail(&self, e: anyhow::Error) {
         let name = self.key.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         log::warn!("sound of {name}: {e:#}");
-        let _ = self.error.set(format!("The sound of {name} can't be decoded"));
+        let _ = self.error.set((format!("The sound of {name} can't be decoded"), Instant::now()));
         self.tell();
     }
 
-    /// Works on what is missing, most wanted first. False: something else is more urgent.
+    /// Works on what is missing, most wanted first. False: it isn't complete, but something else is
+    /// more urgent or nobody needs it any more. Whoever asks for it again finds it in the queue.
     fn decode(self: &Arc<Pcm>, shared: &Shared) -> Result<bool> {
         let info = probe(&self.key.path)?.1;
         let dir = self.open(&shared.dir, &info)?;
         while let Some(p) = self.gap(self.asked.load(Relaxed), i64::MAX).or_else(|| self.gap(0, i64::MAX)) {
             if Arc::strong_count(self) == 1 {
-                return Ok(true); // nobody needs it any more
+                return Ok(false);
             }
             if !self.run((p / PART) as usize, &info, &dir, shared)? {
                 return Ok(false);
             }
         }
+        self.known.store(true, Release);
+        self.tell();
         Ok(true)
     }
 
@@ -282,7 +289,7 @@ impl Pcm {
     }
 
     /// Decodes from the start of a part on: until the end, a part that is there already, or until
-    /// something else is wanted. False if that is another sound.
+    /// something else is wanted. False: leave this sound for now.
     fn run(self: &Arc<Pcm>, first: usize, info: &MediaInfo, dir: &Path, shared: &Shared) -> Result<bool> {
         let k = self.key.speed();
         // codecs and filters need a moment before they are right
@@ -317,6 +324,8 @@ impl Pcm {
             }
             let file = dir.join(format!("{i:04}.tmp"));
             if part.map.get().is_none() {
+                // the cache may be cleared at any time: what is in use stays readable
+                fs::create_dir_all(dir).context("The cache folder can't be written")?;
                 let _ = part.map.set(map(&file).context("The cache folder is full or can't be written")?);
             }
             let mut filled = 0;
@@ -336,24 +345,25 @@ impl Pcm {
                     break;
                 }
                 if Arc::strong_count(self) == 1 {
-                    return Ok(true);
+                    return Ok(false);
                 }
             }
             if i == 0 && filled == 0 {
                 program.finish()?; // says what is wrong with it
             }
+            let mut keep = filled > 0;
             if filled < PART {
                 // the end, or, right after a jump, a place behind it
                 self.end.fetch_min(i as i64 * PART + filled, AcqRel);
                 if filled > 0 || i == 0 || i > first {
                     self.known.store(true, Release);
-                    fs::write(dir.join("length"), self.end.load(Acquire).to_string())?;
+                    keep &= fs::write(dir.join("length"), self.end.load(Acquire).to_string()).is_ok();
                 }
             }
-            if filled > 0 {
-                fs::rename(&file, file.with_extension("pcm"))?;
-                part.done.store(true, Release);
+            if keep && let Err(e) = fs::rename(&file, file.with_extension("pcm")) {
+                log::info!("sound not kept for the next time: {e}");
             }
+            part.done.store(filled > 0, Release);
             self.tell();
             if filled < PART {
                 return Ok(true);
@@ -502,7 +512,7 @@ impl Sound for Pcm {
     }
 
     fn error(&self) -> Option<String> {
-        self.error.get().cloned()
+        self.error.get().map(|(text, _)| text.clone())
     }
 }
 
@@ -656,6 +666,21 @@ mod tests {
         let t = std::time::Instant::now();
         assert!(same(&all(&*sound, n), &want));
         assert!(t.elapsed().as_millis() < 1000, "{:?}", t.elapsed());
+        // clearing the cache doesn't hurt what is in use, complete or growing
+        let clean = store.get(&PcmKey { clean_voice: true, ..key(&file) });
+        clean.wait(100);
+        crate::cache::limit_folder(dir.path(), 0, Duration::ZERO);
+        clean.wait(i64::MAX);
+        assert_eq!((clean.error(), clean.len()), (None, Some(n as i64)));
+        assert!(same(&all(&*sound, n), &want));
+        // taken and let go many times, it is still finished in the end
+        let k = PcmKey { stream: 0, keep_pitch: false, ..key(&file) };
+        for i in 0..400u32 {
+            let s = store.get(&k);
+            thread::sleep(Duration::from_micros((i % 40 * 50) as u64));
+            drop(s);
+        }
+        assert!(same(&all(&*store.get(&k), n), &want));
     }
 
     #[test]

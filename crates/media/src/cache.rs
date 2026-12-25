@@ -69,7 +69,7 @@ pub fn clear_cache() -> u64 {
     limit_folder(&paths::cache_dir(), 0, Duration::ZERO)
 }
 
-fn limit_folder(root: &Path, limit: u64, young: Duration) -> u64 {
+pub(crate) fn limit_folder(root: &Path, limit: u64, young: Duration) -> u64 {
     let mut all = items(root);
     // proxies take the longest to make: they stay a month longer than the rest
     let bonus = |i: &Item| {
