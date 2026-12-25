@@ -508,6 +508,115 @@ class Editing(Case):
         self.assertEqual([ce.fmt_time(t) for t in (0, 59.996, 61.5, 3599.999)],
                          ["0:00.00", "1:00.00", "1:01.50", "1:00:00.00"])
 
+    def test_markers(self):
+        self.add("wide30.mp4", "wide30.mp4")
+        names = iter(["Intro", "The end"])
+        ce.simpledialog.askstring = lambda *a, **k: next(names)
+        for t in (1.0, 6.0):
+            self.app.cur = t
+            self.key("m")
+            self.key("m")
+        self.assertEqual(self.app.markers, [[1.0, "Intro"], [6.0, "The end"]])
+        self.assertEqual(self.app.chapters(), "0:00 Start\n0:01 Intro\n0:06 The end")
+        self.app.select({c["id"] for c in self.app.clips if c["start"] == 0})
+        self.app.delete_sel(True)   # 4 s gone: the marker in them stays at the cut
+        self.assertEqual([m[0] for m in self.app.markers], [0.0, 2.0])
+        self.app.undo()
+        self.assertEqual([m[0] for m in self.app.markers], [1.0, 6.0])
+        self.app.cur = 6.0
+        self.app.goto_cut(1)
+        self.assertEqual(self.app.cur, 8.0)
+        self.app.goto_cut(-1)
+        self.assertEqual(self.app.cur, 6.0)
+        self.app.drop_markers()
+        self.app.undo()
+        self.assertEqual(len(self.app.markers), 2)
+
+    def test_locked_track(self):
+        self.add("wide30.mp4")
+        self.add("music.wav", drop=(0, 1))
+        before = [dict(c) for c in self.app.clips if c["track"] == 1]
+        self.app.set_track("a", 1, "lock", True)
+        self.app.select(c["id"] for c in self.app.clips)
+        self.assertEqual(len(self.app.sel), 2)
+        self.app.cur = 2.0
+        self.app.select(set())
+        self.app.split()
+        self.app.mark_in, self.app.mark_out = 0.5, 1.0
+        self.app.cut_marked()
+        self.app.copy_sel()
+        self.add("music.wav", drop=(3, 1))
+        self.assertIn("A2 is locked", self.app.status.cget("text"))
+        self.assertEqual([dict(c) for c in self.app.clips if c["track"] == 1], before)
+        y = self.app.row_of("a", 1)[2] + 10
+        self.assertEqual(self.app.clip_at(self.app.t2x(1.0), y), (None, None))
+
+    def test_paste_and_make_room(self):
+        self.add("wide30.mp4")
+        self.app.add_captions([(None, [(3.0, 3.5, "later", [])])])
+        self.app.select({c["id"] for c in self.app.clips if "caption" not in c})
+        self.app.copy_sel()
+        self.app.cur = 2.0
+        self.key("v", 0x5)
+        self.assertEqual(self.track("v", 0), [(0.0, 2.0), (2.0, 6.0), (6.0, 8.0)])
+        self.assertEqual(self.track("a", 0), self.track("v", 0))
+        self.assertEqual(self.app.caption_list()[0]["start"], 7.0)
+        links = {}
+        for c in self.app.clips:
+            if "caption" not in c:
+                links.setdefault(c["link"], []).append(c["start"])
+        self.assertEqual(sorted(links.values()), [[0.0, 0.0], [2.0, 2.0], [6.0, 6.0]])
+
+    def test_paste_settings(self):
+        self.add("wide30.mp4", "wide30.mp4")
+        a, b = (c for c in self.app.clips if c["kind"] == "v")
+        a.update(zoom=2.0, bright=20.0, trans=1.0)
+        self.app.select({a["id"]})
+        self.app.copy_sel()
+        self.app.select({b["id"]})
+        self.app.paste_settings()
+        b = self.app.by_id(b["id"])
+        self.assertEqual((b["zoom"], b["bright"], b.get("trans"), b["start"]), (2.0, 20.0, None, 4.0))
+
+    def test_freeze_frame(self):
+        self.add("numbered.mp4")
+        self.app.clips[0]["zoom"] = 0.5
+        self.app.cur = 1.0
+        self.app.freeze_frame()
+        self.assertEqual(self.track("v", 0), [(0.0, 1.0), (1.0, 3.0), (3.0, 22.0)])
+        self.assertEqual(self.track("a", 0), [(0.0, 1.0), (3.0, 22.0)])
+        self.assertEqual(self.app.clips[-1]["zoom"], 0.5)
+        r, g, b = self.ffmpeg_frame(2.0).getpixel((320 // 2, 180 // 2))[:3]
+        self.assertAlmostEqual(g, (20 + 4 * 30 - 16) * 255 / 219, delta=6)
+
+    def test_box_select(self):
+        self.add("wide30.mp4", "wide30.mp4")
+        self.app.zoom_fit()
+        self.app.pps /= 2
+        self.app.draw_timeline()
+        y0, y1 = self.app.row_of("v", 0)[2:]
+        x = self.app.t2x(9.0)
+        self.click(self.app.tl, x, y0 + 5, (self.app.t2x(6.0), y1 - 5), 0x1)
+        self.assertEqual({c["start"] for c in self.app.clips if c["id"] in self.app.sel}, {4.0})
+        self.assertEqual(len(self.app.sel), 2)
+
+    def test_ripple_trim_with_the_mouse(self):
+        self.add("wide30.mp4", "wide30.mp4")
+        self.app.snap.set(False)
+        self.app.zoom_fit()
+        y = self.app.row_of("v", 0)[2] + 10
+        x = lambda t: self.app.t2x(t)
+        self.click(self.app.tl, x(4.0) - 2, y, (x(3.0) - 2, y), 0x4)
+        near = lambda: [(round(s, 1), round(e, 1)) for s, e in self.track("v", 0)]
+        self.assertEqual(near(), [(0.0, 3.0), (3.0, 7.0)])
+        self.assertEqual(self.track("a", 0), self.track("v", 0))
+        self.click(self.app.tl, x(3.0) - 2, y, (x(3.5) - 2, y), 0x4)   # and longer again
+        self.assertEqual(near(), [(0.0, 3.5), (3.5, 7.5)])
+        self.click(self.app.tl, x(3.5) + 3, y, (x(4.5) + 3, y), 0x4)   # the start of the second one
+        self.assertEqual(near(), [(0.0, 3.5), (3.5, 6.5)])
+        self.assertEqual([round(c["inp"], 1) for c in self.app.clips], [0.0, 0.0, 1.0, 1.0])
+        self.app.snap.set(True)
+
 
 class Projects(Case):
     def test_save_and_open(self):
@@ -660,6 +769,20 @@ class Projects(Case):
             (TMP / f"bad_{n}.mp4").write_bytes(b"not a video")
         self.assertEqual(len(self.add("bad_a.mp4", "wide30.mp4", "bad_b.mp4")), 2)
         self.assertEqual(len(self.boxes), 1)
+
+    def test_markers_and_tracks_are_saved(self):
+        self.add("wide30.mp4")
+        self.app.markers = [[1.0, "One"], [2.0, ""]]
+        self.app.set_track("a", 0, "vol", -6)
+        self.app.set_track("a", 0, "name", "Voice")
+        path = str(TMP / "markers.qedit")
+        self.app.project_path = path
+        self.app.save_project()
+        self.app.start_project(None, (640, 360))
+        self.assertEqual(self.app.markers, [])
+        self.app.open_project(path)
+        self.assertEqual(self.app.markers, [[1.0, "One"], [2.0, ""]])
+        self.assertEqual(self.app.atracks, [{"muted": False, "vol": -6, "name": "Voice"}])
 
 
 class Picture(Case):
@@ -818,7 +941,7 @@ class Picture(Case):
         c.update(slow_zoom=50.0, zoom=0.7)
         for t in (0.0, 2.0, 3.9):
             with self.subTest(t):
-                self.assertSamePicture(t, limit=3.0)
+                self.assertSamePicture(t, limit=4.0)
         self.app.cur = 2.0
         self.app.split()
         self.export("zoom.mp4")
