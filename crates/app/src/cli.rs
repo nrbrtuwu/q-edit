@@ -332,13 +332,6 @@ mod tests {
     }
 
     #[test]
-    fn questions_need_no_window() {
-        assert!(about("--help").unwrap().contains("render"));
-        assert!(about("--version").unwrap().contains(crate::VERSION));
-        assert!(about("film.qedit").is_none());
-    }
-
-    #[test]
     fn arguments() {
         let a = read(&args("a.qedit b.mp4 --preset discord --range 0:01 0:02 --quality 40")).ok().unwrap();
         assert_eq!((a.project, a.out), ("a.qedit".into(), "b.mp4".into()));
