@@ -647,10 +647,8 @@ mod tests {
         for name in ["One", "Two"] {
             s.app().ed.edit("Rename", |p| p.seq_mut().name = name.into());
             assert!(s.app().save_to(&f));
-            wait(&mut s, &|app| app.jobs.list().is_empty());
-            std::thread::sleep(std::time::Duration::from_millis(100));
         }
-        assert_eq!(autosave::backups(&f).len(), 2);
+        assert_eq!(autosave::backups(&f).len(), 2, "the copy is there as soon as it is saved");
         // half of the file is lost
         let data = std::fs::read(&f).unwrap();
         std::fs::write(&f, &data[..data.len() / 2]).unwrap();

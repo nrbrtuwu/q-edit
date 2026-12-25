@@ -223,21 +223,16 @@ pub(crate) fn close(app: &mut App) {
 }
 
 impl App {
-    /// Keeps a numbered copy of the project that was just saved.
+    /// Keeps a numbered copy of the project that was just saved. Not in the background: the next save or the end of
+    /// the program could come first, and a version would be missing.
     pub(crate) fn keep_backup(&mut self, f: &Path) {
         let keep = self.settings.general.backups as usize;
         if keep == 0 || f.starts_with(paths::recovery_dir()) {
             return;
         }
-        let f = f.to_owned();
-        self.jobs.quietly(
-            move |_| Ok(autosave::backup(&f, keep)?),
-            |_, r| {
-                if let Err(e) = r {
-                    log::error!("backup: {e:#}");
-                }
-            },
-        );
+        if let Err(e) = autosave::backup(f, keep) {
+            log::error!("backup: {e:#}");
+        }
     }
 }
 
