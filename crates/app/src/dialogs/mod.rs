@@ -5,8 +5,10 @@ mod media;
 pub mod notices;
 pub mod preferences;
 mod project;
+pub mod record;
 mod search;
 mod shortcuts;
+pub mod sound;
 
 pub use about::About;
 pub use media::{Missing, Properties, SaveTemplate, Templates, clean_up, collect_files};
