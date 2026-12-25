@@ -539,6 +539,116 @@ class Projects(Case):
         self.app.save_project()
         self.assertFalse(self.app.recovery.exists())
 
+    def saved(self, name="p.qedit"):
+        self.app.project_path = str(TMP / name)
+        self.assertTrue(self.app.save_project())
+        return self.app.project_path
+
+    def test_missing_file_stays_and_is_found_again(self):
+        moved = TMP / "gone here.mp4"
+        shutil.copy2(media("wide30.mp4"), moved)
+        clips = self.add("gone here.mp4", "logo.png")
+        clips[0]["zoom"] = 1.3
+        path = self.saved()
+        (TMP / "elsewhere" / "deep").mkdir(parents=True)
+        self.app.reset_project()
+        self.app.media.pop(str(moved))
+        os.replace(moved, TMP / "elsewhere" / "deep" / "Gone Here.mp4")
+        ce.filedialog.askdirectory = lambda **k: ""   # not now
+        self.app.open_project(path)
+        self.assertEqual(len(self.app.clips), 3)
+        self.assertTrue(self.app.offline(self.app.clips[0]))
+        self.ffmpeg_frame(1.0)                          # black, but it renders
+        self.saved()                                    # saving keeps them too
+        ce.filedialog.askdirectory = lambda **k: str(TMP / "elsewhere")
+        self.app.open_project(path)
+        self.assertFalse(any(self.app.offline(c) for c in self.app.clips))
+        self.assertEqual((self.app.clips[0]["zoom"], self.app.clips[0]["dur"]), (1.3, 4.0))
+
+    def test_replace_file_keeps_cuts(self):
+        self.add("wide60_two_sounds.mp4")
+        self.app.cur = 5.0
+        self.app.split()
+        self.app.replace_files({media("wide60_two_sounds.mp4"): media("wide30.mp4")})   # only 4 s
+        self.assertEqual(self.track("v", 0), [(0, 4), (5, 5.05)])
+        self.app.undo()
+        self.assertEqual(self.track("v", 0), [(0, 5), (5, 6)])
+
+    def test_project_survives_deleting_its_template(self):
+        self.add("logo.png")
+        self.assertTrue(self.app.save_template(ce.TEMPLATES_DIR / "Gone", "Gone", self.app.clips, True))
+        self.app.start_project(ce.TEMPLATES_DIR / "Gone", (640, 360))
+        path = self.saved()
+        shutil.rmtree(ce.TEMPLATES_DIR / "Gone")
+        self.app.open_project(path)
+        self.assertEqual([b for b in self.boxes if "Missing" in b[1][0]], [])
+        self.assertTrue(os.path.exists(self.app.clips[0]["path"]))
+
+    def test_template_without_stretch_and_same_names(self):
+        (TMP / "other").mkdir(exist_ok=True)
+        for name in ("logo.png", "Logo.png", "x/logo.png"):
+            f = TMP / "other" / name.replace("/", "_") if "/" in name else TMP / "other" / name
+            f.parent.mkdir(exist_ok=True)
+            shutil.copy2(media("logo.png"), f)
+        (TMP / "third").mkdir(exist_ok=True)
+        shutil.copy2(media("logo.png"), TMP / "third" / "LOGO.png")
+        self.add("logo.png", "other/logo.png", "third/LOGO.png")
+        self.app.clips[0]["fill"] = True
+        self.assertTrue(self.app.save_template(ce.TEMPLATES_DIR / "T", "T", self.app.clips, False))
+        d = ce.json.loads((ce.TEMPLATES_DIR / "T" / "template.qedit").read_text(encoding="utf-8"))
+        self.assertEqual(len({c["rel"].lower() for c in d["clips"]}), 3)
+        self.assertFalse(any("fill" in c for c in d["clips"]))
+
+    def test_template_dialog_stays_small(self):
+        self.add("wide30.mp4")
+        for i in range(120):
+            self.app.clips.append({"id": self.app.new_id(), "kind": "v", "track": 0, "start": 10 + i,
+                                   "inp": 0.0, "dur": 1.0, "link": None, "caption": f"line {i}",
+                                   "path": self.app.caption_media()})
+        d = ce.TemplateSaveDialog(self.app)
+        d.update()
+        self.assertLess(d.winfo_height(), 600)
+        d.destroy()
+
+    def test_damaged_files(self):
+        bad = TMP / "bad.qedit"
+        for text in ("[]", "{", '{"app": "q-edit", "clips": 5}', '{"app": "q-edit", "frame": "x"}',
+                     '{"app": "q-edit", "clips": [{"id": 1}, 7, {"id": 1, "kind": "v", "track": 0, '
+                     '"path": "nope.mp4", "start": 0, "inp": 0, "dur": "NaN"}], "frame": [640, 360]}'):
+            bad.write_text(text, encoding="utf-8")
+            self.app.open_project(str(bad))
+            self.pump(0.02)
+            self.assertEqual(self.app.clips, [], text)
+        (ce.TEMPLATES_DIR / "Broken").mkdir(parents=True, exist_ok=True)
+        (ce.TEMPLATES_DIR / "Broken" / "template.qedit").write_text('{"template": 3}', encoding="utf-8")
+        ce.list_templates()
+
+    def test_reopening_the_open_project_after_saving(self):
+        self.add("wide30.mp4")
+        path = self.saved()
+        self.add("logo.png")
+        ce.messagebox.askyesnocancel = lambda *a, **k: True   # "Save changes?" yes
+        self.app.open_project(path)
+        self.assertEqual(len(self.app.clips), 3)
+
+    def test_frame_rate_of_a_project(self):
+        self.add("wide60_two_sounds.mp4")
+        self.app.set_project((640, 360), 24.0)
+        self.app.open_project(self.saved())
+        self.assertEqual((self.app.pfps, self.app.fps_fixed), (24.0, True))
+        self.app.set_project((640, 360), None)
+        self.assertEqual(self.app.pfps, 60)
+        data = self.app.project_data()          # as 1.14 saved it: 30 fps whatever the video is
+        data.update(format=1, fps=30.0)
+        self.app.load_project_data(data, TMP)
+        self.assertEqual(self.app.pfps, 60)
+
+    def test_one_message_for_bad_files(self):
+        for n in "ab":
+            (TMP / f"bad_{n}.mp4").write_bytes(b"not a video")
+        self.assertEqual(len(self.add("bad_a.mp4", "wide30.mp4", "bad_b.mp4")), 2)
+        self.assertEqual(len(self.boxes), 1)
+
 
 class Picture(Case):
     def test_preview_matches_export(self):
