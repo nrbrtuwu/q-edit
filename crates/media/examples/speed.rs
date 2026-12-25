@@ -1,7 +1,9 @@
 //! How fast files are decoded here: `cargo run --release -p qedit-media --example speed -- video.mp4 ...`
 use qedit_core::Time;
 use qedit_core::{Media, MediaId};
-use qedit_media::{Art, FrameSpec, FrameStream, PcmKey, PcmStore, Picture, probe, still};
+use qedit_media::{
+    Art, Cancel, FrameSpec, FrameStream, PcmKey, PcmStore, Picture, Progress, make_proxy, probe, still,
+};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -107,8 +109,8 @@ fn main() {
                 let near = |p: Arc<Picture>| (p.time - t).0.abs() <= step.0 / 2 + 1 && (rough || !p.rough);
                 pictures.thumb(&media, t, step, 60).is_some_and(near)
             };
-            wait(what, &|| (0..count).all(|i| there(i, true)));
-            wait("  the exact ones", &|| (0..count).all(|i| there(i, false)));
+            wait(what, &|| (0..count).filter(|i| there(*i, true)).count() as i32 == count);
+            wait("  the exact ones", &|| (0..count).filter(|i| there(*i, false)).count() as i32 == count);
         }
         let mut spec =
             FrameSpec::of(&media, false, Time::from_secs(media.info.dur.secs() / 2.0), fps, (640, 360));
@@ -119,6 +121,13 @@ fn main() {
         if sound {
             wait("waveform", &|| pictures.peaks(&media, 0).is_some_and(|p| p.complete()));
         }
+        let (t, frames) = (Instant::now(), fps.frame(media.info.dur));
+        let proxy = make_proxy(&media, &Progress::new(), &Cancel::new()).unwrap();
+        let bytes = std::fs::metadata(&proxy).unwrap().len();
+        println!("  proxy {:.0} fps, {} KB a second", frames as f64 / t.elapsed().as_secs_f64(), {
+            (bytes as f64 / 1024.0 / media.info.dur.secs()).round()
+        });
+        let _ = std::fs::remove_file(proxy);
         drop(pictures);
         let _ = std::fs::remove_dir_all(dir);
     }

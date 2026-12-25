@@ -65,7 +65,8 @@ it with everything it started; none of that waits.
   What a reader misses is decoded next, wherever it is in the file. Backwards is a view of the same samples.
 - `Art`: thumbnails (`thumb(media, time, step, height)`, `poster(media)`) and waveforms (`peaks(media, stream)`, then
   `.columns(...)`) from background threads, cached on disk; gives the nearest there is until the right one is ready and
-  calls the notify function then. `step` is the time one tile covers, so that zoom levels share pictures.
+  calls the notify function then. `step` is the time one tile
+  covers, so that zoom levels share pictures; `Picture::rough` marks a key picture that stands in for the exact one.
 - `encoders()`: which video encoders work on this PC, tested by encoding a few frames (AMF, NVENC, QSV, CPU).
   `Encoder::args`, `audio_args`, `Container` know what FFmpeg wants to hear.
 - `make_proxy(media, progress, cancel)`: small copies of key pictures only. `cache_size`, `limit_cache`, `clear_cache`.

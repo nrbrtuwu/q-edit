@@ -41,29 +41,12 @@ fn proxy_in(dir: &Path, media: &Media, progress: &Progress, cancel: &Cancel) -> 
     }
     fs::create_dir_all(dir).context("The cache folder can't be written")?;
     let part = file.with_extension("part");
-    let (w, hh) = proxy_size(i);
-    let mut c = ffmpeg(true)?;
-    if i.width as u64 * i.height as u64 >= 2560 * 1440 {
-        c.args(["-hwaccel", "d3d11va"]);
+    // the graphics card takes the load of decoding big videos, where it can
+    let big = i.width as u64 * i.height as u64 >= 2560 * 1440;
+    let mut run = copy(media, &part, big, progress, cancel);
+    if big && run.is_err() && !cancel.cancelled() {
+        run = copy(media, &part, false, progress, cancel);
     }
-    c.arg("-copyts").arg("-i").arg(&media.path).args(["-map", "0:V:0"]);
-    let deinterlace = if i.interlaced { "bwdif=mode=send_frame:deint=interlaced," } else { "" };
-    let look = look(i, MediaKind::Video, w, hh);
-    c.args(["-vf", &format!("settb=1/{TICKS},setpts=PTS-{},{deinterlace}{look}", i.start.0)]);
-    c.args(["-fps_mode", "passthrough", "-enc_time_base", "1:90000", "-video_track_timescale", "90000"]);
-    c.args(
-        "-c:v libx264 -preset superfast -tune fastdecode -g 1 -crf 21 -colorspace bt709 -color_trc bt709 \
-            -color_primaries bt709 -color_range tv -progress pipe:1 -nostats -y -f mp4"
-            .split_whitespace(),
-    );
-    c.arg(&part);
-    let run = Program::start(c, cancel).and_then(|mut p| {
-        p.lines(|l| {
-            if let Some(t) = l.strip_prefix("out_time_us=").and_then(|t| t.parse::<f64>().ok()) {
-                progress.set(t / 1e6 / i.dur.secs().max(0.01));
-            }
-        })
-    });
     if let Err(e) = run.and_then(|_| Ok(fs::rename(&part, &file)?)) {
         let _ = fs::remove_file(&part);
         cancel.check()?;
@@ -72,6 +55,31 @@ fn proxy_in(dir: &Path, media: &Media, progress: &Progress, cancel: &Cancel) -> 
     }
     progress.set(1.0);
     Ok(file)
+}
+
+fn copy(media: &Media, to: &Path, hw: bool, progress: &Progress, cancel: &Cancel) -> Result<()> {
+    let i = &media.info;
+    let mut c = ffmpeg(true)?;
+    if hw {
+        c.args(["-hwaccel", "d3d11va"]);
+    }
+    c.arg("-copyts").arg("-i").arg(&media.path).args(["-map", "0:V:0"]);
+    let deinterlace = if i.interlaced { "bwdif=mode=send_frame:deint=interlaced," } else { "" };
+    let (w, h) = proxy_size(i);
+    let look = look(i, MediaKind::Video, w, h);
+    c.args(["-vf", &format!("settb=1/{TICKS},setpts=PTS-{},{deinterlace}{look}", i.start.0)]);
+    c.args(["-fps_mode", "passthrough", "-enc_time_base", "1:90000", "-video_track_timescale", "90000"]);
+    c.args(
+        "-c:v libx264 -preset superfast -tune fastdecode -g 1 -crf 21 -colorspace bt709 -color_trc bt709 \
+         -color_primaries bt709 -color_range tv -progress pipe:1 -nostats -y -f mp4"
+            .split_whitespace(),
+    );
+    c.arg(to);
+    Program::start(c, cancel)?.lines(|l| {
+        if let Some(t) = l.strip_prefix("out_time_us=").and_then(|t| t.parse::<f64>().ok()) {
+            progress.set(t / 1e6 / i.dur.secs().max(0.01));
+        }
+    })
 }
 
 #[cfg(test)]
