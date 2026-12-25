@@ -185,7 +185,7 @@ pub fn response() -> Response {
     out.expect("one frame ran")
 }
 
-/// Where the demo footage of tools/make_demo.py is: the folder in QEDIT_DEMO. Without it the files of the sample
+/// Where the footage of the example `demo_footage` is: the folder in QEDIT_DEMO. Without it the files of the sample
 /// project are missing, which most tests don't mind.
 pub fn demo() -> PathBuf {
     std::env::var_os("QEDIT_DEMO").map_or_else(|| "C:/Demo".into(), PathBuf::from)

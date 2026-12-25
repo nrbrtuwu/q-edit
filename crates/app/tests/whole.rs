@@ -1,5 +1,5 @@
 //! A whole video from the first click to the finished file, the way somebody would make it: with the demo footage of
-//! tools/make_demo.py (QEDIT_DEMO), offscreen and silent. Without the footage there is nothing to do.
+//! the example `demo_footage` (QEDIT_DEMO), offscreen and silent. Without the footage there is nothing to do.
 use egui::{Key, Modifiers, vec2};
 use image::RgbaImage;
 use q_edit::App;
