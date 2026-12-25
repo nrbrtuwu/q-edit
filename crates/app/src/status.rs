@@ -63,7 +63,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         let r = figure(ui, Icon::Memory, &bytes(used), t.faint);
         w::tip(r, "Finished frames in memory", "", &format!("{} of at most {}.", bytes(used), bytes(most)));
     }
-    if s.dropped > 0 {
+    // a few at the start are normal and nobody sees them
+    if s.dropped >= 10 {
         let r = figure(ui, Icon::Warning, &format!("{} dropped", s.dropped), t.warn);
         w::tip(r, "Dropped frames", "", "The picture couldn't keep up. A lower preview quality helps.");
     }

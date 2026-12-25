@@ -100,10 +100,10 @@ fn targets(app: &App) -> Vec<ClipId> {
     ids
 }
 
-/// The moment of a clip that is looked at: the playhead, or its middle if that is elsewhere.
-fn moment(app: &App, id: ClipId) -> Option<(Time, Time)> {
+/// The moment of a clip that is looked at: the playhead, or its middle if that is elsewhere or not wanted.
+fn moment(app: &App, id: ClipId, playhead: bool) -> Option<(Time, Time)> {
     let c = app.ed.project().seq().clip(id)?;
-    let t = if c.start <= app.playhead && app.playhead < c.end() {
+    let t = if playhead && c.start <= app.playhead && app.playhead < c.end() {
         app.playhead
     } else {
         Time(c.start.0 + c.dur.0 / 2)
@@ -164,7 +164,8 @@ fn size(p: &Project, high: u32) -> (u32, u32) {
 /// Draws one clip under `name` and gives the texture.
 fn clip_picture(app: &App, name: &str, id: ClipId, graded: bool, high: u32) -> Option<egui::TextureId> {
     let project = app.ed.project().clone();
-    let (t, src) = moment(app, id)?;
+    // the strip's pictures stay the same while playing
+    let (t, src) = moment(app, id, !name.starts_with("strip"))?;
     let lab = lab::lab(app)?;
     let c = project.seq().clip(id)?;
     let sig = lab::sig((std::sync::Arc::as_ptr(&project) as usize, id.0, src.0, graded, format!("{:?}", c.props)));
@@ -214,7 +215,7 @@ pub fn ungraded(p: &Project) -> Project {
 /// The untouched frame of a clip, measured; None while it is being read.
 fn source_stats(app: &App, id: ClipId) -> Option<Stats> {
     let p = app.ed.project().clone();
-    let (t, _) = moment(app, id)?;
+    let (t, _) = moment(app, id, true)?;
     let lab = lab::lab(app)?;
     let one = solo(&p, id, false)?;
     let scene = qedit_render::scene(&one, one.active, t);
@@ -625,7 +626,7 @@ fn looks_page(app: &mut App, ui: &mut Ui, id: ClipId) {
         }
     });
     let project = app.ed.project().clone();
-    let Some((t_at, src)) = moment(app, id) else { return };
+    let Some((t_at, src)) = moment(app, id, true) else { return };
     let Some(one) = solo(&project, id, false) else { return };
     let t = theme(ui);
     let frame = ui.ctx().cumulative_frame_nr();

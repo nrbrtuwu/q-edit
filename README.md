@@ -4,14 +4,15 @@
 </picture>
 
 <p align="center">
-  <b>A small multi-track video editor for Windows that makes captions from speech and keeps your files on your computer.</b>
+  <b>A fast video editor for Windows: timeline, colour, sound, captions from speech and export, all on your own computer.</b>
 </p>
 
 <p align="center">
   <a href="https://github.com/nrbrtuwu/q-edit/releases/latest"><img src="https://img.shields.io/github/v/release/nrbrtuwu/q-edit" alt="Latest release"></a>
   <a href="https://github.com/nrbrtuwu/q-edit/releases"><img src="https://img.shields.io/github/downloads/nrbrtuwu/q-edit/total" alt="Downloads"></a>
+  <a href="https://github.com/nrbrtuwu/q-edit/actions/workflows/build.yml"><img src="https://github.com/nrbrtuwu/q-edit/actions/workflows/build.yml/badge.svg?branch=main" alt="Build"></a>
   <img src="https://img.shields.io/badge/Windows%2010%20%2F%2011-x64%20%7C%20ARM64-0078d4" alt="Windows 10 and 11, x64 and ARM64">
-  <img src="https://img.shields.io/badge/Python-3-3776ab" alt="Written in Python 3">
+  <img src="https://img.shields.io/badge/Rust%20%2B%20Vulkan-b7410e" alt="Written in Rust, drawn with Vulkan">
 </p>
 
 <p align="center">
@@ -20,6 +21,7 @@
   <a href="#quick-start">Quick start</a> ·
   <a href="#keyboard-shortcuts">Shortcuts</a> ·
   <a href="#faq">FAQ</a> ·
+  <a href="docs/BUILDING.md">Building</a> ·
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
@@ -28,27 +30,15 @@
 ## Why q-edit
 
 For cutting a clip, stacking a few layers, adding captions and exporting, you should not need an account,
-an upload or a large editing suite. q-edit is one window with a timeline, a preview and an inspector. It
-renders with [FFmpeg](https://ffmpeg.org), so the preview, playback and the exported file come from the
-same description of your timeline. Speech recognition runs on your own machine with
-[whisper.cpp](https://github.com/ggml-org/whisper.cpp).
+an upload or a large editing suite. q-edit is one small program with the tools and the layout of a
+professional editor:
+
+- **Quick.** Written in Rust, and the graphics card draws the window and the video through Vulkan.
+- **Private.** Nothing is uploaded, captions included. No account.
+- **What you see is what you get.** The viewer and the export draw every picture with the same code.
+- **Yours to arrange.** Five workspaces, panels you can move, shortcuts you can change, more than a hundred preferences.
 
 ## Features
-
-### Captions
-
-![Captions on a video, with the spoken word highlighted](docs/images/captions.gif)
-
-![The captions workspace: the list of captions, the viewer and the styles in the inspector](docs/images/captions.png)
-
-| | |
-| --- | --- |
-| **From speech, offline** | English, Hungarian and 22 more languages, or automatic detection. Short or long captions. |
-| **Word highlight** | The word being said lights up, in a colour you pick. |
-| **Styles and animation** | Ready-made styles, font, colours, outline, box, and pop, slide up or word by word. |
-| **Editing** | Change one on the preview or in the inspector, or all of them in a list with find and replace. |
-| **Subtitle files** | Import and export `.srt` and `.vtt`. |
-| **Text** | The same tools for titles you type yourself (**T**). |
 
 ### Timeline and editing
 
@@ -57,22 +47,39 @@ same description of your timeline. Speech recognition runs on your own machine w
 | | |
 | --- | --- |
 | **Tracks** | Any number of video and audio tracks, with filmstrips and waveforms; name, lock, mute, hide or solo them. |
-| **Cutting** | Split, trim, ripple delete, ripple trim (Ctrl + drag an edge), freeze frame, box selection. |
-| **Pasting** | Paste over, paste and make room, or paste only the settings of a clip. |
-| **Importing** | Drop videos, pictures, sounds, subtitles or folders from Explorer. A video with several audio tracks (game and mic) gets a clip for each. |
-| **Speed** | 10 to 400 %, with or without pitch correction. |
-| **Transitions and markers** | Dissolve and slide transitions; markers, which can be exported as YouTube chapters. |
+| **Tools** | Select, blade, slip, slide, select forward; ripple and roll at every cut. |
+| **Cutting** | Split, trim to the playhead, lift, cut out a marked part, freeze frame, close gaps. |
+| **Source viewer** | Mark a part of a file and insert, overwrite, append or replace with it. |
+| **Speed** | Slower, faster or backwards, with or without pitch correction. |
+| **Transitions** | 22 kinds, from the dissolve to wipes and slides, with moving previews. |
+| **Nesting and markers** | Several sequences in a project, one inside another; markers, which can be exported as YouTube chapters. |
 
-### Picture and colour
+### Colour and effects
 
 ![The colour workspace: scopes, viewer, colour wheels and sliders](docs/images/colour.png)
 
 | | |
 | --- | --- |
-| **On the preview** | Drag to move a clip, pull a corner to scale it. |
-| **Transform** | Zoom, position, rotation, flip, cropping, opacity and fades. |
-| **Colour** | Brightness, contrast, saturation, temperature and ready-made filters. |
-| **Effects** | Slow zoom, a blurred background for videos of another shape, a blur box that hides a face or a name. |
+| **Grading** | Lift, gamma and gain wheels, exposure, contrast, temperature, saturation and more, LUT files. |
+| **Scopes** | Waveform, parade, vectorscope and histogram, up to four at a time. |
+| **Looks** | Ready-made looks and your own; match a clip to another one, or copy its grade. |
+| **Effects** | 24 effects such as blur, glow, green screen or camera shake, plus a blur box that hides a face or a name. |
+| **Keyframes** | Animate position, zoom, rotation, opacity, colours, volume and the settings of effects. |
+| **On the picture** | Move, scale, rotate and crop clips in the viewer, with guides and snapping. |
+
+### Captions and titles
+
+![Captions on a video, with the spoken word highlighted](docs/images/captions.gif)
+
+![The captions workspace: the list of captions, the viewer and the styles in the inspector](docs/images/captions.png)
+
+| | |
+| --- | --- |
+| **From speech, offline** | English, Hungarian and more than 20 other languages, or automatic detection. |
+| **Word highlight** | The word being said lights up, in a colour you pick. |
+| **Styles and animation** | Ready-made styles and your own; font, colours, outline, box; pop, slide up or word by word. |
+| **Editing** | All captions in one list: type, split, join, shift, find and replace. |
+| **Subtitle files** | Import and export `.srt` and `.vtt`. |
 
 ### Sound
 
@@ -80,8 +87,9 @@ same description of your timeline. Speech recognition runs on your own machine w
 
 | | |
 | --- | --- |
-| **Mixing** | Volume, pan and fades per clip, volume per track, music that gets quieter while somebody speaks. |
-| **Voice** | Clean-up, auto volume (as loud as other videos online), cutting out all pauses at once. |
+| **Mixer** | Volume, pan, mute, solo and level for every track, loudness meters for the whole mix. |
+| **Clips** | Volume, pan, equaliser and fades; voice clean-up; music that gets quieter while somebody speaks. |
+| **Tools** | Match loudness, cut out pauses, markers on the beat of the music. |
 | **Recording** | Record your voice while the video plays (**R**). |
 
 ### Projects and export
@@ -89,19 +97,24 @@ same description of your timeline. Speech recognition runs on your own machine w
 <table>
   <tr>
     <td width="50%" valign="top"><img src="docs/images/export.png" alt="The export workspace with presets by purpose and the detailed options"></td>
-    <td width="50%" valign="top"><img src="docs/images/start.png" alt="The start window with recent projects and project shapes"></td>
+    <td width="50%" valign="top"><img src="docs/images/start.png" alt="The start screen with recent projects and project shapes"></td>
   </tr>
 </table>
 
 | | |
 | --- | --- |
-| **Presets by purpose** | YouTube, TikTok, Discord under 10 MB, GIF, sound only and more, plus your own presets. |
-| **Every setting** | Format, codec, encoder speed, quality or target size, frame rate, sound. |
-| **Shapes** | Wide, tall, square, portrait or any size; crop the whole video and save single frames. |
-| **Projects** | `.qedit` files, recovery after a crash, finding moved files again. |
+| **Presets by purpose** | YouTube, TikTok, Instagram, Discord under 10 MB, ProRes, GIF, sound only and more, plus your own. |
+| **Queue** | Exports run in the background while you go on editing. |
+| **Command line** | `q-edit render project.qedit film.mp4` |
+| **Proxies** | Small copies of heavy files for smooth editing; the export uses the originals. |
+| **Safety** | Recovery after a crash, earlier versions of a project, finding moved files again. |
 | **Templates** | Keep a logo or an outro in place for every new video. |
 
 ## Download and install
+
+> [!NOTE]
+> Version 3, described on this page, has not been released yet. The installers on the releases page are
+> version 2.0.1, which was written in Python. To try version 3 now, [build it](docs/BUILDING.md).
 
 Get the installer from the [latest release](https://github.com/nrbrtuwu/q-edit/releases/latest):
 
@@ -110,51 +123,57 @@ Get the installer from the [latest release](https://github.com/nrbrtuwu/q-edit/r
 | Intel or AMD (most PCs) | `q-edit-Setup-<version>.exe` |
 | Windows on ARM (Snapdragon) | `q-edit-Setup-<version>-arm64.exe` (not yet tested on ARM hardware) |
 
-FFmpeg and whisper.cpp are included, so there is nothing else to install. By default q-edit is installed
-for your user only and needs no administrator rights.
+It needs Windows 10 or 11 and a graphics card with Vulkan or Direct3D 12. FFmpeg and whisper.cpp are
+included, so there is nothing else to install. By default q-edit is installed for your user only and
+needs no administrator rights.
 
 **Windows SmartScreen** may show "Windows protected your PC". That is because the installer is not
 code-signed, so Windows does not know the publisher. Click **More info**, then **Run anyway**. If you
-would rather not, [run it from source](#run-from-source).
+would rather not, [build it yourself](docs/BUILDING.md).
 
 ## Quick start
 
-1. Start q-edit and pick a shape in the Projects window (or **From a video…**).
-2. Drag your videos, pictures and music onto the timeline.
-3. Cut: move the playhead and press **Ctrl+B** to split, **Del** to delete, or drag a clip's edge to trim.
-4. Right-click a clip with speech and choose **Auto captions…**.
+1. Start q-edit and pick a shape, or drop your videos on the start screen.
+2. Drag videos, pictures and music from the media panel onto the timeline.
+3. Cut: press **Ctrl+B** to split at the playhead, **Del** to delete, or drag a clip's edge to trim.
+4. Press **Ctrl+Shift+C** to make captions from what is said.
 5. Press **Ctrl+E**, choose what the video is for, and export.
+
+**Ctrl+K** finds every command, setting and clip by name.
 
 ## Keyboard shortcuts
 
-Press **F1** in the app for the full list.
+**F1** shows them all on a keyboard; every one can be changed there.
 
 | Keys | Action |
 | --- | --- |
-| Space | Play / pause |
-| J / K / L | Slower / stop / faster |
+| Space, J / K / L | Play or pause; backwards / stop / faster |
 | , / . | Back / forward one frame |
+| V, B, Y, U | Select, blade, slip, slide |
 | Ctrl+B | Split at the playhead |
 | Q / W | Cut away the start / the end of a clip up to the playhead |
 | Del / Shift+Del | Delete / delete and close the gap |
-| T / B / R | Text / blur box / record your voice |
-| Ctrl+T, Shift+F | Transition, freeze frame |
-| I / O | Mark in / mark out |
-| Ctrl+Shift+X | Cut out what is between the marks |
-| M | Marker |
-| C, F11 | Crop, fullscreen preview |
+| I / O, Ctrl+Shift+X | Mark in / mark out, cut out what is between them |
+| Ctrl+T, Ctrl+R, Shift+F | Transition, speed, freeze frame |
+| T, Shift+B, R | Title, blur box, record your voice |
+| M, S | Marker, snapping on or off |
+| C, Shift+C, F11 | Crop the clip, crop the whole frame, full screen |
+| Alt+1 to Alt+5 | Workspaces |
 | Ctrl+S, Ctrl+E | Save, export |
+
+**Coming from version 2?** A few keys have moved: **B** is the blade now and the blur box is **Shift+B**; **C**
+crops the clip and **Shift+C** the whole frame. Projects of version 2 open as they are.
+[docs/PARITY.md](docs/PARITY.md) lists every feature and what became of it.
 
 ## Formats and encoders
 
 | | |
 | --- | --- |
-| **Video in** | MP4, MOV, MKV, AVI, WebM, M4V, GIF, WMV, FLV, TS, MTS, M2TS, MPG, MPEG, 3GP, OGV |
-| **Pictures in** | PNG, JPG, BMP, WebP |
-| **Sound in** | MP3, WAV, M4A, AAC, FLAC, OGG, Opus, WMA |
-| **Subtitles in and out** | SRT, VTT |
-| **Video out** | MP4, MKV, MOV, WebM, GIF |
-| **Sound out** | MP3, M4A, WAV |
+| **Video in** | MP4, MOV, MKV, AVI, WebM, GIF, WMV, MTS, MXF and whatever else FFmpeg reads |
+| **Pictures in** | PNG, JPG, WebP, BMP, TIFF, HEIC, AVIF, PSD and more |
+| **Sound in** | MP3, WAV, M4A, AAC, FLAC, OGG, Opus, WMA, AIFF and more |
+| **Video out** | MP4, MOV, MKV, WebM, GIF, WebP, PNG pictures |
+| **Sound out** | MP3, M4A, WAV, FLAC |
 
 | Encoder | H.264 | H.265 | AV1 | VP9 |
 | --- | :---: | :---: | :---: | :---: |
@@ -163,8 +182,8 @@ Press **F1** in the app for the full list.
 | NVIDIA graphics (NVENC) | yes | yes | yes | |
 | Intel graphics (Quick Sync) | yes | yes | yes | |
 
-q-edit tests the graphics card encoders when it starts and offers the ones that work on your PC. Which of
-them that is depends on the card and its driver. The ARM64 build has no VP9 encoder; WebM is AV1 there.
+ProRes and DNxHR are there for passing a video on to another editor. q-edit tries the graphics card's
+encoders and offers the ones that work on your PC. The ARM64 build has no VP9 encoder; WebM is AV1 there.
 
 ## FAQ
 
@@ -181,82 +200,48 @@ fails. The ARM64 build uses OpenCL for Snapdragon graphics.
 
 **Where are my projects and settings?**
 Projects are `.qedit` files wherever you save them; they point to your media, which stays where it is.
-The installed app keeps settings, templates, recovery copies and speech models in `%APPDATA%\q-edit`.
-From source, settings and templates are kept next to the script.
+Settings, templates, recovery copies and speech models are in `%APPDATA%\q-edit`.
 
-**What happens after a crash?**
-Unsaved work is saved to a recovery copy every 20 seconds and offered at the next start.
+**Playback stutters. What helps?**
+Choose a lower quality above the viewer (the export is not affected), or make proxies: right-click a file in
+the media panel. Heavy 4K footage played backwards still stutters.
 
-## Run from source
-
-Needs Python 3, FFmpeg on PATH (`winget install ffmpeg`), and:
+## Building and contributing
 
 ```
 git clone https://github.com/nrbrtuwu/q-edit
 cd q-edit
-pip install pillow tkinterdnd2
-python clip_editor.py
+cargo run --release -p q-edit
 ```
 
-`tkinterdnd2` is optional; without it everything works except dragging files in from Explorer. For auto
-captions, put `whisper-cli.exe` on PATH, or unzip `whisper-bin-x64.zip` from the
-[whisper.cpp releases](https://github.com/ggml-org/whisper.cpp/releases) into `packaging/whisper_dl/bin`.
+This needs [Rust](https://rustup.rs), the Visual Studio C++ build tools and FFmpeg on `PATH`.
+[docs/BUILDING.md](docs/BUILDING.md) has the details, also for the installers.
 
-## Tests
-
-```
-python tests/test_editor.py
-```
-
-The tests drive the real app with small generated videos (your files are not touched) and check, among
-other things, that the preview shows what the export renders. Name a group or a test to run only that:
-`python tests/test_editor.py Captions Sound.test_fast_playback`. They need FFmpeg and Pillow.
-
-## Building the installers
-
-| Script | Result |
+| Folder | What is in it |
 | --- | --- |
-| [packaging/build.ps1](packaging/build.ps1) | `packaging/Output/q-edit-Setup-<version>.exe`, with PyInstaller and Inno Setup |
-| [packaging/build_arm64.ps1](packaging/build_arm64.ps1) | `q-edit-Setup-<version>-arm64.exe`, built on an x64 PC |
+| [crates/core](crates/core) | the project: clips, tracks, time, undo, files |
+| [crates/media](crates/media) | reading files, thumbnails, speech recognition |
+| [crates/render](crates/render) | the picture: layers, effects, colour, text, scopes |
+| [crates/audio](crates/audio) | the mix, playing and recording |
+| [crates/engine](crates/engine) | playback and export |
+| [crates/app](crates/app) | the window |
+| [assets](assets) | the 193 icons, drawn for q-edit, and the logo |
+| [docs](docs) | [architecture](docs/ARCHITECTURE.md), [interface](docs/UI.md), [icons](docs/ICONS.md), [building](docs/BUILDING.md) |
+| [clip_editor.py](clip_editor.py), [tests](tests) | version 2, in Python |
 
-The downloads each one needs first are listed in the comments at its top. PyInstaller cannot cross-build,
-so the ARM64 installer ships an ARM64 Python with `clip_editor.py` instead of a packaged program.
-
-## Project structure
-
-```
-clip_editor.py        the whole application
-video_edit.py         older command-line tool: trim, crop, watermark
-fonts/                the bundled caption font
-tests/                tests that drive the app
-packaging/            installer scripts
-tools/make_demo.py    renders the footage seen in the screenshots
-docs/images/          pictures for this page
-```
-
-## Roadmap
-
-- A native rewrite in Rust with a Vulkan-drawn interface is in the works on the `rust` branch.
-- Testing that has not been done yet and where reports help: ARM hardware, voice recording with a real
-  microphone, NVIDIA and Intel graphics cards.
-
-## Contributing
-
-Bug reports and ideas are welcome in the [issues](https://github.com/nrbrtuwu/q-edit/issues). Code
-changes: see [CONTRIBUTING.md](CONTRIBUTING.md).
+Bug reports and ideas are welcome in the [issues](https://github.com/nrbrtuwu/q-edit/issues). For code, see
+[CONTRIBUTING.md](CONTRIBUTING.md). Reports help most where nobody has tested yet: ARM hardware, voice
+recording with real microphones, NVIDIA and Intel graphics cards.
 
 ## Credits
 
 | Component | Use | Licence |
 | --- | --- | --- |
-| [FFmpeg](https://ffmpeg.org), builds by [BtbN](https://github.com/BtbN/FFmpeg-Builds) | decoding, rendering, export (bundled) | GPL |
-| [whisper.cpp](https://github.com/ggml-org/whisper.cpp) | speech recognition (bundled) | MIT |
-| [llama.cpp](https://github.com/ggml-org/llama.cpp) `ggml-vulkan.dll` | captions on the graphics card (x64, bundled) | MIT |
-| [Montserrat](https://github.com/JulietaUla/Montserrat) SemiBold | default caption font (bundled) | [SIL OFL](fonts/Montserrat-OFL.txt) |
-| [Python](https://www.python.org) | the language; bundled in the installers | PSF |
-| [Pillow](https://python-pillow.org) | preview pictures | MIT-CMU |
-| [tkinterdnd2](https://github.com/Eliav2/tkinterdnd2) | drag and drop from Explorer | MIT |
-| [PyInstaller](https://pyinstaller.org) | packaging the x64 app | GPL with an exception for packaged apps |
+| [FFmpeg](https://ffmpeg.org), builds by [BtbN](https://github.com/BtbN/FFmpeg-Builds) | reading and writing media (separate program, bundled) | GPL |
+| [whisper.cpp](https://github.com/ggml-org/whisper.cpp) | speech recognition (separate program, bundled) | MIT |
+| [egui](https://github.com/emilk/egui) and [wgpu](https://wgpu.rs) | the interface and the way to the graphics card | MIT / Apache-2.0 |
+| [Montserrat](https://github.com/JulietaUla/Montserrat) | default caption font (bundled) | [SIL OFL](assets/fonts/Montserrat-OFL.txt) |
 | [Inno Setup](https://jrsoftware.org/isinfo.php) | the installers | Inno Setup License |
 
-The footage in the screenshots is generated by `tools/make_demo.py`.
+[THIRD-PARTY.md](THIRD-PARTY.md) lists all of them. The footage in the screenshots is generated by
+[tools/make_demo.py](tools/make_demo.py).
