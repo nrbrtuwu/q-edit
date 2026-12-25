@@ -61,13 +61,16 @@ HANDLE = 6
 MIN_CROP = 32
 PREVIEW_FPS_CAP = 30
 SOUND_LEAD = 0.12   # s: ffplay needs about this long to open the device, so its sound starts ahead
-IMAGE_EXT = {".png", ".jpg", ".jpeg", ".bmp", ".webp"}
-MEDIA_EXT = IMAGE_EXT | {".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v", ".mp3", ".wav", ".m4a",
-                         ".aac", ".flac", ".ogg"}
+IMAGE_EXT = {".png", ".jpg", ".jpeg", ".jfif", ".bmp", ".webp"}
+VIDEO_EXT = {".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v", ".gif", ".wmv", ".flv", ".ts", ".mts",
+             ".m2ts", ".mpg", ".mpeg", ".3gp", ".ogv"}
+AUDIO_EXT = {".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".wma"}
+MEDIA_EXT = IMAGE_EXT | VIDEO_EXT | AUDIO_EXT
 IMAGE_DUR = 5.0
 MIN_CLIP = 0.05
-MEDIA_TYPES = [("Media", "*.mp4 *.mov *.mkv *.avi *.webm *.m4v *.mp3 *.wav *.m4a *.aac *.flac "
-                         "*.ogg *.png *.jpg *.jpeg *.bmp *.webp"), ("All files", "*.*")]
+MEDIA_TYPES = [(name, " ".join(f"*{e}" for e in sorted(exts))) for name, exts in (
+    ("Media", MEDIA_EXT), ("Videos", VIDEO_EXT), ("Images", IMAGE_EXT), ("Sound", AUDIO_EXT))] + \
+    [("All files", "*.*")]
 APP_VERSION = "1.15.0"
 # True when installed: the x64 build's q-edit.exe, or the ARM64 build, which runs this script
 # on its own ARM64 Python and ships an "installed" marker file next to it
@@ -1438,7 +1441,7 @@ class ExportDialog(tk.Toplevel):
             else self.app.exp_settings.get("audio", "AAC"), "abr": self.v["abr"].get(),
         }
         ext = settings["container"]
-        first = Path(min(self.app.clips, key=lambda c: c["start"])["path"])
+        first = Path(self.app.first_file() or "video")
         out = filedialog.asksaveasfilename(
             parent=self, defaultextension=f".{ext}",
             initialdir=self.app.export_dir() or str(first.parent),
@@ -1468,6 +1471,12 @@ def center_on(win, parent):
     win.geometry(f"+{max(x, 0)}+{max(y, 0)}")
 
 
+def show_file(path):
+    """Opens the file's folder with the file selected."""
+    if os.name == "nt":
+        subprocess.Popen(f'explorer /select,"{os.path.normpath(path)}"')
+
+
 def clean_cache():
     """Removes the files old renders left behind."""
     for pattern in ("cap_*.ass", "captions_*.wav", "graph_*.txt", "export_*"):
@@ -1479,6 +1488,37 @@ def clean_cache():
                 pass
 
 
+def clean_clips(data):
+    """The usable clips of a project file that may be damaged or edited by hand."""
+    out = []
+    for c in data.get("clips") or []:
+        try:
+            c = dict(c, start=max(0.0, float(c["start"])), inp=max(0.0, float(c["inp"])),
+                     dur=float(c["dur"]), track=min(max(0, int(c["track"])), 99), id=int(c["id"]),
+                     path=str(c["path"]), link=c.get("link"))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if c["kind"] in ("v", "a") and c["dur"] > 0 and math.isfinite(c["start"] + c["dur"]):
+            out.append(c)
+    return out
+
+
+def keep_file(path):
+    """A copy of a template's file (a hard link, so it takes no space) that stays when the
+    template is changed or deleted: projects made from it go on using it."""
+    src = Path(path)
+    st = src.stat()
+    key = hashlib.md5(f"{src}|{st.st_size}|{st.st_mtime_ns}".encode("utf-8")).hexdigest()[:12]
+    dest = USER_DIR / "template_media" / key / src.name
+    if not dest.exists():
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.link(src, dest)
+        except OSError:   # another drive
+            shutil.copy2(src, dest)
+    return str(dest)
+
+
 def list_templates():
     """[(folder, data)] of saved templates, by name."""
     out = []
@@ -1486,9 +1526,13 @@ def list_templates():
         for d in TEMPLATES_DIR.iterdir():
             f = d / ("template" + PROJECT_EXT)
             try:
-                out.append((d, json.loads(f.read_text(encoding="utf-8"))))
+                data = json.loads(f.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 continue
+            if isinstance(data, dict):
+                if not isinstance(data.get("template"), dict):
+                    data["template"] = {}
+                out.append((d, data))
     return sorted(out, key=lambda x: x[1].get("template", {}).get("name", x[0].name).lower())
 
 
@@ -1518,17 +1562,35 @@ class TemplateSaveDialog(tk.Toplevel):
         clips = sorted(app.clips, key=lambda c: (c["kind"] != "v", -c["track"] if c["kind"] == "v"
                                                  else c["track"], c["start"]))
         # by default keep what isn't on V1 / A1 (logos, overlays, music), or everything if that's all
-        upper = [c for c in clips if c["track"] > 0]
-        self.keep = {}
-        box = ttk.Frame(body)
-        box.pack(fill="x")
+        upper = any(c["track"] > 0 for c in clips)
+        self.keep, rows = {}, {}   # one row per file and track, however often it was cut
         for c in clips:
-            var = tk.BooleanVar(value=(c in upper) if upper else True)
-            self.keep[c["id"]] = var
+            rows.setdefault((c["kind"], c["track"], "caption" in c, c["path"]), []).append(c)
+        wrap = ttk.Frame(body)
+        wrap.pack(fill="x")
+        cv = tk.Canvas(wrap, bg=BG, highlightthickness=0, width=440)
+        box = ttk.Frame(cv)
+        for (kind, track, caption, path), part in rows.items():
+            var = tk.BooleanVar(value=track > 0 if upper else True)
+            for c in part:
+                self.keep[c["id"]] = var
+            n = len(part)
+            name = ((f"{n} captions / texts" if n > 1 else part[0]["caption"].replace("\n", " ")[:40])
+                    if caption else Path(path).name[:50] + (f"   ({n} pieces)" if n > 1 else ""))
             ttk.Checkbutton(box, variable=var, takefocus=False,
-                            text=f"{c['kind'].upper()}{c['track'] + 1}   {Path(c['path']).name}   "
-                                 f"{fmt_time(c['start'])} – {fmt_time(c['start'] + c['dur'])}"
+                            text=f"{kind.upper()}{track + 1}   {name}   {fmt_time(part[0]['start'])} – "
+                                 f"{fmt_time(max(c['start'] + c['dur'] for c in part))}"
                             ).pack(anchor="w")
+        box.update_idletasks()
+        cv.create_window(0, 0, window=box, anchor="nw")
+        cv.configure(height=min(box.winfo_reqheight(), 260),
+                     scrollregion=(0, 0, 0, box.winfo_reqheight()))
+        if box.winfo_reqheight() > 260:
+            sb = ttk.Scrollbar(wrap, orient="vertical", command=cv.yview)
+            cv.configure(yscrollcommand=sb.set)
+            sb.pack(side="right", fill="y")
+            self.bind("<MouseWheel>", lambda e: cv.yview_scroll(-e.delta // 120, "units"))
+        cv.pack(side="left", fill="x", expand=True)
         self.stretch = tk.BooleanVar(value=True)
         ttk.Checkbutton(body, text="Stretch kept clips to the length of the video you add",
                         variable=self.stretch, takefocus=False).pack(anchor="w", pady=(12, 0))
@@ -1830,21 +1892,30 @@ class ShortcutsDialog(tk.Toplevel):
         self.focus_set()
 
 
-def ask_resolution(parent, initial):
-    """Small dialog: a resolution from RESOLUTIONS or typed. (w, h) or None."""
+FPS_AUTO = "From the first video"
+
+
+def ask_settings(parent, size, fps):
+    """Project settings: (w, h) and the frame rate (None = from the first video), or None."""
     win = tk.Toplevel(parent)
-    win.title("Project resolution")
+    win.title("Project settings")
     win.configure(bg=BG)
     win.transient(parent)
     win.resizable(False, False)
     body = ttk.Frame(win, padding=(18, 16, 18, 14))
     body.pack(fill="both", expand=True)
-    ttk.Label(body, text="Every clip is fit into this frame; positions scale along.",
-              style="Muted.TLabel").pack(anchor="w", pady=(0, 8))
-    var = tk.StringVar(value=next((r for r in RESOLUTIONS if size_of(r) == size_of(initial)),
-                                  initial))
+    ttk.Label(body, text="Resolution").grid(row=0, column=0, sticky="w", padx=(0, 14), pady=4)
+    var = tk.StringVar(value=next((r for r in RESOLUTIONS if size_of(r) == size), "%dx%d" % size))
     box = ttk.Combobox(body, textvariable=var, values=RESOLUTIONS, width=44)
-    box.pack(fill="x")
+    box.grid(row=0, column=1, pady=4)
+    ttk.Label(body, text="Every clip is fit into this frame; positions scale along.",
+              style="Muted.TLabel").grid(row=1, column=1, sticky="w", pady=(0, 8))
+    ttk.Label(body, text="Frame rate").grid(row=2, column=0, sticky="w", padx=(0, 14), pady=4)
+    rate = tk.StringVar(value=f"{fps:g}" if fps else FPS_AUTO)
+    ttk.Combobox(body, textvariable=rate, values=[FPS_AUTO] + FPS_OPTS[1:], width=44
+                 ).grid(row=2, column=1, pady=4)
+    ttk.Label(body, text="Frames per second of the export.", style="Muted.TLabel").grid(
+        row=3, column=1, sticky="w")
     out = []
 
     def ok():
@@ -1853,10 +1924,19 @@ def ask_resolution(parent, initial):
             messagebox.showerror("Resolution", "Type a size like 1920x1080 (16 to 8192 px).",
                                  parent=win)
             return
-        out.append(size)
+        fps = None
+        if rate.get().strip() not in ("", FPS_AUTO):
+            try:
+                fps = float(rate.get().replace(",", "."))
+            except ValueError:
+                fps = 0.0
+            if not 1 <= fps <= 240:
+                messagebox.showerror("Frame rate", "Type a number from 1 to 240.", parent=win)
+                return
+        out.append((size, fps))
         win.destroy()
     btns = ttk.Frame(body)
-    btns.pack(fill="x", pady=(14, 0))
+    btns.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(14, 0))
     ttk.Button(btns, text="OK", style="Accent.TButton", command=ok).pack(side="right")
     ttk.Button(btns, text="Cancel", command=win.destroy).pack(side="right", padx=(0, 8))
     win.bind("<Return>", lambda e: ok())
@@ -2073,7 +2153,7 @@ class App:
         self.next_id = 1
         self.undo_stack, self.redo_stack = [], []
         self.vw = self.vh = 0
-        self.pfps = 30.0
+        self.pfps, self.fps_fixed = 30.0, False   # fixed = picked by hand, not from the first video
         self.cur = 0.0
         self.mark_in = self.mark_out = None
         self.pps, self.view_t, self.yoff = 40.0, 0.0, 0.0
@@ -2186,7 +2266,8 @@ class App:
                                   ("Save", "Ctrl+S", self.save_project),
                                   ("Save as…", "Ctrl+Shift+S", lambda: self.save_project(True)),
                                   ("Save as template…", "", self.save_as_template), None,
-                                  ("Import media…", "Ctrl+I", self.add_media), None,
+                                  ("Import media…", "Ctrl+I", self.add_media),
+                                  ("Find missing files…", "", self.find_missing), None,
                                   ("Export…", "Ctrl+E", self.export), None,
                                   ("Exit", "Alt+F4", self.on_close)])
         self.recent_menu = tk.Menu(file_menu, tearoff=0, bg=FIELD, fg=FG, activebackground=ACCENT,
@@ -2216,7 +2297,7 @@ class App:
                           ("Zoom in", "+", lambda: self.zoom(1.5)),
                           ("Zoom out", "−", lambda: self.zoom(1 / 1.5)),
                           ("Zoom to fit", "Shift+Z", self.zoom_fit), None,
-                          ("Project resolution…", "", self.change_resolution), None,
+                          ("Project settings…", "", self.change_settings), None,
                           ("check", "Snapping", "N", self.snap),
                           ("check", "Ripple all tracks", "", self.ripple_all, self.save_ripple),
                           ("check", "Loop playback", "", self.loop),
@@ -2616,14 +2697,14 @@ class App:
         self.insp_commit()    # typing or a slider still open: that was its own step, before this
         self.cut_links = {}   # one edit: old link -> link of the pieces cut off it (clear_range)
         return copy.deepcopy((self.clips, self.vtracks, self.atracks,
-                              (self.vw, self.vh, self.crop, self.pfps, self.ratio.get(),
-                               self.outsize.get())))
+                              (self.vw, self.vh, self.crop, (self.pfps, self.fps_fixed),
+                               self.ratio.get(), self.outsize.get())))
 
     def restore(self, snap):
         self.clips, self.vtracks, self.atracks, frame = copy.deepcopy(snap)
         if frame[:2] != (self.vw, self.vh):
             self.frame = None
-        self.vw, self.vh, crop, self.pfps, ratio, outsize = frame
+        self.vw, self.vh, crop, (self.pfps, self.fps_fixed), ratio, outsize = frame
         for var, value in ((self.ratio, ratio), (self.outsize, outsize)):
             if var.get() != value:
                 var.set(value)   # re-shapes the crop, which is why that comes after
@@ -2985,7 +3066,7 @@ class App:
             self.vw, self.vh = (m and m.get("size")) or (1920, 1080)
             self.crop = [0.0, 0.0, float(self.vw), float(self.vh)]
             self.apply_ratio()
-        if not self.has_video():
+        if not self.has_video() and not self.fps_fixed:
             self.pfps = next((self.media[n["path"]]["fps"] for n in sorted(
                 new, key=lambda n: n["start"]) if self.is_video(n)), self.pfps)
         for n in new:
@@ -3498,6 +3579,9 @@ class App:
                           else (CLIP_A, CLIP_A_D))
             tr = self.tracks(cl["kind"])[cl["track"]]
             off = tr.get("hidden") or tr.get("muted")
+            lost = self.offline(cl)
+            if lost:
+                body, dark = "#7a2f35", "#54202a"
             sel = cl["id"] in self.sel
             X0 = self.t2x(cl["start"])
             cy0, cy1 = y0 + 2, y1 - 3
@@ -3536,6 +3620,8 @@ class App:
                 label = f"{Path(cl['path']).name}   {fmt_time(cl['dur'])}"
                 if caption:
                     label = cl["caption"].replace("\n", " ")
+                elif lost:
+                    label = "Missing: " + label
                 if cp(cl, "speed") != 100:
                     label += f"   {cp(cl, 'speed'):.0f}%"
                 if cl["link"]:
@@ -4016,6 +4102,12 @@ class App:
                              state="normal" if len(chosen) > 1 or cl["link"] else "disabled")
             menu.add_command(label="Auto captions…", command=self.auto_captions,
                              state="normal" if self.caption_sources() else "disabled")
+            if self.offline(cl):
+                menu.add_command(label="Find missing files…", command=self.find_missing)
+            if "caption" not in cl:
+                menu.add_command(label="Replace file…", command=lambda: self.replace_media(cl))
+                menu.add_command(label="Show in Explorer", command=lambda: show_file(cl["path"]),
+                                 state="disabled" if self.offline(cl) else "normal")
             menu.add_separator()
             kind, i = cl["kind"], cl["track"]
             menu.add_command(label=f"Delete track {kind.upper()}{i + 1}",
@@ -4061,7 +4153,7 @@ class App:
             for c in sorted((c for c in self.clips if (c["kind"], c["track"]) == (kind, i)),
                             key=lambda c: c["start"]):
                 s, e = max(c["start"], t0), min(c["start"] + c["dur"], t1)
-                if e > s:
+                if e > s and not self.offline(c):
                     yield c, s, e
 
         vout = aout = None
@@ -4157,6 +4249,7 @@ class App:
         """Cuts t0..t1 into stretches that need only a few files open at a time (the first one
         fewer, so playback starts quickly), at whole frames counted from t0."""
         clips = sorted((c for c in self.clips if c["kind"] in kinds and "caption" not in c
+                        and not self.offline(c)
                         and not self.tracks(c["kind"])[c["track"]].get("hidden")
                         and not self.tracks(c["kind"])[c["track"]].get("muted")
                         and c["start"] < t1 and c["start"] + c["dur"] > t0),
@@ -4365,7 +4458,7 @@ class App:
         """Visual clips under time t, bottom track first: what graph() overlays there."""
         return [c for ti, tr in enumerate(self.vtracks) if not tr["hidden"]
                 for c in self.clips if c["kind"] == "v" and c["track"] == ti
-                and c["start"] <= t < c["start"] + c["dur"]]
+                and c["start"] <= t < c["start"] + c["dur"] and not self.offline(c)]
 
     def src_key(self, c, t):
         image = self.media[c["path"]]["image"]
@@ -4789,14 +4882,80 @@ class App:
         self.undo_stack.clear()
         self.redo_stack.clear()
 
-    def load_media(self, path):
+    def offline(self, c):
+        """True for a clip whose file was not found."""
+        return bool(self.media[c["path"]].get("offline"))
+
+    def replace_files(self, names):
+        """Points clips at other files: names = {old path: new path}. Cuts and settings stay."""
+        before, done = self.snapshot(), 0
+        self.pause()
+        for old, new in names.items():
+            m = self.load_media(new)
+            if not m:
+                continue
+            for c in self.clips:
+                if c["path"] != old or "caption" in c or not (m["video"] if c["kind"] == "v"
+                                                              else c.get("stream", 0) < astreams(m)):
+                    continue
+                c["path"] = new
+                done += 1
+                if not m["image"]:   # a shorter file: the clip can't go past its end
+                    c["inp"] = min(c["inp"], max(0.0, m["dur"] - MIN_CLIP * spd(c)))
+                    c["dur"] = min(c["dur"], (m["dur"] - c["inp"]) / spd(c))
+        self.commit(before)
+        return done
+
+    def replace_media(self, c):
+        """Right-click > Replace file: another file for this clip and all others that use it."""
+        old = c["path"]
+        new = filedialog.askopenfilename(title=f"Replace {Path(old).name} with",
+                                         initialdir=self.last_dir, filetypes=MEDIA_TYPES)
+        if not new or os.path.normcase(os.path.abspath(new)) == os.path.normcase(old):
+            return
+        n = self.replace_files({old: str(Path(new))})
+        self.status.config(text=f"{Path(new).name} is now in {n} clip{'' if n == 1 else 's'}" if n else
+                           f"{Path(new).name} has no {'picture' if c['kind'] == 'v' else 'sound'}")
+
+    def find_missing(self):
+        """Asks for a folder and looks there (and in the folders inside) for the missing files."""
+        lost = sorted({c["path"] for c in self.clips if self.offline(c)})
+        if not lost:
+            messagebox.showinfo("Find missing files", "Every file of this project is there.")
+            return
+        folder = filedialog.askdirectory(title=f"Where is {Path(lost[0]).name}?",
+                                         initialdir=self.last_dir)
+        if not folder:
+            return
+        want, found, seen = {Path(p).name.lower(): p for p in lost}, {}, 0
+        for root, dirs, files in os.walk(folder):
+            for f in files:
+                old = want.get(f.lower())
+                if old and old not in found:
+                    found[old] = str(Path(root) / f)
+            seen += len(files)
+            if len(found) == len(lost) or seen > 200000:
+                break
+        if found:
+            self.replace_files(found)
+        left = len(lost) - len(found)
+        self.status.config(text=f"Found {len(found)} of {len(lost)} missing files"
+                                + ("" if left else "   ·   save the project to keep this"))
+
+    def load_media(self, path, bad=None):
+        """A file's probe, read if it is new. Unreadable: None and a message, or, with a list
+        `bad`, its name goes there so one message can name them all."""
         if path in self.media:
             return self.media[path]
         self.status.config(text=f"Loading {Path(path).name}...")
         self.root.update_idletasks()
         m = read_media(path)
         if not m:
-            messagebox.showerror("Error", f"FFmpeg could not read {Path(path).name}.")
+            if bad is None:
+                messagebox.showerror("q-edit", f"{Path(path).name} could not be read as a video, "
+                                               f"picture or sound.")
+            else:
+                bad.append(Path(path).name)
             return None
         self.remember_media(path, m)
         return m
@@ -4832,9 +4991,10 @@ class App:
         if drop:
             vt = at = drop[1]
             cursor = 0.0 if was_empty else max(drop[0], 0.0)
-        added = []
+        added, bad = [], []
         for path in paths:
-            m = self.load_media(path)
+            path = str(Path(path))   # one spelling: C:\\ from a drop, C:/ from the dialog
+            m = self.load_media(path, bad)
             if not m:
                 continue
             self.last_dir = str(Path(path).parent)
@@ -4842,14 +5002,14 @@ class App:
                 img = None if m["image"] else grab_frame(path, 0)
                 size = m["size"] if m["image"] else (img.size if img else None)
                 if not size:
-                    messagebox.showerror("Error", f"FFmpeg could not read {Path(path).name}.")
+                    bad.append(Path(path).name)
                     continue
                 self.vw, self.vh = size
                 self.crop = [0.0, 0.0, float(self.vw), float(self.vh)]
                 self.apply_ratio()
             # the first real video sets the project's frame rate (export "Source"), whether or
             # not the frame size was picked already in the Projects window
-            if m["video"] and not m["image"] and not self.has_video():
+            if m["video"] and not m["image"] and not self.has_video() and not self.fps_fixed:
                 self.pfps = m["fps"]
 
             def end_of(kind, i):
@@ -4878,8 +5038,11 @@ class App:
                     self.clear_range(kind, track, start, start + dur, set(added))
                 self.clips.append(c)
                 added.append(c["id"])
+        if bad:
+            messagebox.showerror("Import", "These files could not be read as a video, picture or "
+                                           "sound:\n\n" + "\n".join(bad[:15]))
         if not added:
-            self.status.config(text="Ready")
+            self.status.config(text="Nothing was imported")
             return
         if not self.vw:
             self.vw, self.vh = 1920, 1080
@@ -5581,6 +5744,12 @@ class App:
         """The name offered for an export: the project's, else the first clip's."""
         return Path(self.project_path).stem if self.project_path else f"{stem}_edited"
 
+    def first_file(self):
+        """The earliest clip's file (not a caption's), for suggesting names. None = no media."""
+        real = [c for c in self.clips if "caption" not in c]
+        real.sort(key=lambda c: (not self.is_video(c), c["start"]))
+        return real[0]["path"] if real else None
+
     def uses_file(self, path):
         """True when a clip on the timeline (or in the undo history's media) is this very file."""
         for p in {c["path"] for c in self.clips} | set(self.media):
@@ -5837,7 +6006,8 @@ class App:
                 return os.path.relpath(path, base)
             except ValueError:   # on another drive
                 return None
-        return {"app": "q-edit", "format": 1, "frame": [self.vw, self.vh], "fps": self.pfps,
+        return {"app": "q-edit", "format": 2, "frame": [self.vw, self.vh], "fps": self.pfps,
+                "fps_fixed": self.fps_fixed,
                 "crop": [round(float(v), 2) for v in self.crop], "ratio": self.ratio.get(),
                 "outsize": self.outsize.get(), "vtracks": self.vtracks, "atracks": self.atracks,
                 "clips": [dict(c, rel=rel(c["path"])) if base else dict(c) for c in self.clips],
@@ -5873,7 +6043,7 @@ class App:
         self.clips, self.sel = [], set()
         self.vtracks, self.atracks = [{"hidden": False}], [{"muted": False}]
         self.vw = self.vh = 0
-        self.pfps = 30.0
+        self.pfps, self.fps_fixed = 30.0, False
         self.cur, self.mark_in, self.mark_out = 0.0, None, None
         self.crop = [0.0, 0.0, 0.0, 0.0]
         self.ratio.set("Free")
@@ -5892,7 +6062,7 @@ class App:
         """True when saved."""
         path = self.project_path
         if as_new or not path:
-            first = min(self.clips, key=lambda c: c["start"])["path"] if self.clips else None
+            first = self.first_file()
             path = filedialog.asksaveasfilename(
                 title="Save project", defaultextension=PROJECT_EXT, filetypes=PROJECT_TYPES,
                 initialdir=str(Path(path).parent) if path else (self.last_dir or None),
@@ -5932,15 +6102,20 @@ class App:
             self.open_video(path)
 
     def open_project(self, path):
-        try:
+        def read():
             data = json.loads(Path(path).read_text(encoding="utf-8"))
-            if data.get("app") != "q-edit":
+            if not isinstance(data, dict) or data.get("app") != "q-edit":
                 raise ValueError
+            return data
+        try:
+            read()
+            if not self.confirm_discard():
+                return
+            data = read()   # again: saving just now may have changed this very file
         except (OSError, ValueError):
-            messagebox.showerror("Open project", f"{Path(path).name} is not a q-edit project.")
+            messagebox.showerror("Open project", f"{Path(path).name} is not a q-edit project, or it "
+                                                 f"is damaged.")
             self.drop_recent(path)
-            return
-        if not self.confirm_discard():
             return
         self.load_project_data(data, Path(path).parent)
         self.project_path = str(path)
@@ -5951,35 +6126,47 @@ class App:
         self.status.config(text=f"Opened {Path(path).name}   ·   {len(self.clips)} clips")
 
     def load_project_data(self, data, base):
-        """Rebuilds the timeline from project / template data. Clips whose file is gone (and
-        not found next to the project either) are left out, with a warning."""
+        try:
+            self.build_project(data, base)
+        except (KeyError, TypeError, ValueError, AttributeError, IndexError):
+            log_error(traceback.format_exc())
+            self.reset_project()
+            messagebox.showerror("Open project", "This project file is damaged and could not be opened.")
+
+    def build_project(self, data, base):
+        """Rebuilds the timeline from project / template data. Clips whose file is gone (and not
+        found next to the project either) stay on the timeline, marked as missing."""
         self.reset_project()
-        clips, missing = [], []
-        for c in data.get("clips", []):
-            c = dict(c)
+        clips, missing = [], {}
+        for c in clean_clips(data):
             rel = c.pop("rel", None)
             if "caption" in c:   # the picture is only a stand-in; it lives in the cache
                 c["path"] = self.caption_media()
             if not os.path.exists(c["path"]) and rel and (base / rel).exists():
                 c["path"] = str((base / rel).resolve())
-            if os.path.exists(c["path"]) and self.load_media(c["path"]):
-                clips.append(c)
-            else:
-                missing.append(Path(c["path"]).name)
-        self.vtracks = data.get("vtracks") or [{"hidden": False}]
-        self.atracks = data.get("atracks") or [{"muted": False}]
+            if c["path"] not in missing and not (os.path.exists(c["path"])
+                                                 and self.load_media(c["path"], [])):
+                missing[c["path"]] = self.media[c["path"]] = {
+                    "offline": True, "dur": 0.0, "fps": 30.0, "audio": False, "astreams": 0,
+                    "video": False, "image": False}
+            if c["path"] in missing:
+                m = missing[c["path"]]
+                m["dur"] = max(m["dur"], c["inp"] + c["dur"] * spd(c))
+            clips.append(c)
+        self.vtracks = [dict({"hidden": False}, **t) for t in data.get("vtracks") or [{}]]
+        self.atracks = [dict({"muted": False}, **t) for t in data.get("atracks") or [{}]]
         for c in clips:   # a damaged file shouldn't point at a track that isn't there
             tracks = self.tracks(c["kind"])
             while len(tracks) <= c["track"]:
                 tracks.append({"hidden": False} if c["kind"] == "v" else {"muted": False})
         self.clips = clips
         self.vw, self.vh = (int(v) for v in data.get("frame") or (0, 0))
-        self.pfps = float(data.get("fps") or 30.0)
-        # the frame rate comes from the earliest real video; projects saved by 1.8.0-1.14.0
-        # stored 30 fps whatever the videos were
-        first = min((c for c in clips if c["kind"] == "v" and "caption" not in c
-                     and not self.media[c["path"]]["image"]), key=lambda c: c["start"], default=None)
-        if first:
+        self.pfps = min(max(float(data.get("fps") or 30.0), 1.0), 240.0)
+        self.fps_fixed = bool(data.get("fps_fixed"))
+        # projects saved by 1.8.0-1.14.0 stored 30 fps whatever the videos were
+        first = min((c for c in clips if self.is_video(c) and not self.offline(c)),
+                    key=lambda c: c["start"], default=None)
+        if first and data.get("format", 1) < 2:
             self.pfps = self.media[first["path"]]["fps"]
         self.ratio.set(data.get("ratio", "Free"))
         self.outsize.set(data.get("outsize", ""))   # this resets the crop, so the crop comes after
@@ -5994,9 +6181,12 @@ class App:
         self.update_range()
         self.zoom_fit()
         self.redraw()
-        if missing:
-            messagebox.showwarning("Missing files", "These files were not found and were left "
-                                   "out:\n\n" + "\n".join(sorted(set(missing))[:15]))
+        if missing and messagebox.askyesno(
+                "Missing files", "These files were moved, renamed or deleted:\n\n" +
+                "\n".join(sorted({Path(p).name for p in missing})[:15]) +
+                "\n\nTheir clips stay on the timeline in red. Look for the files in another folder "
+                "now?\n(Later: File > Find missing files)"):
+            self.find_missing()
 
     def add_recent(self, path):
         path = str(Path(path).resolve())
@@ -6039,14 +6229,20 @@ class App:
             return
         try:
             data = json.loads((template / ("template" + PROJECT_EXT)).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            if not isinstance(data, dict):
+                raise ValueError
+            for c in data.get("clips") or []:   # the project gets files of its own
+                f = template / str(c.get("rel") or "")
+                if "caption" not in c and f.is_file():
+                    c["path"] = keep_file(f)
+        except (OSError, ValueError, AttributeError, TypeError):
             messagebox.showerror("New project", "That template could not be read.")
             return
         self.load_project_data(data, template)
         if size:
             self.set_frame(size)
             self.undo_stack.clear()
-        if data.get("export"):
+        if isinstance(data.get("export"), dict) and data["export"]:
             self.exp_settings = dict(data["export"])
         self.project_path = None
         self.saved_key = self.state_key()
@@ -6073,12 +6269,14 @@ class App:
                 if c["path"] not in copies:
                     src = Path(c["path"])
                     target = src.name
-                    while target in copies.values():
-                        target = f"{src.stem}_{len(copies)}{src.suffix}"
+                    n, used = 2, {t.lower() for t in copies.values()}   # a.png and A.png are one file
+                    while target.lower() in used:
+                        target, n = f"{src.stem} ({n}){src.suffix}", n + 1
                     shutil.copy2(src, tmp / target)
                     copies[c["path"]] = target
             data = self.project_data()
-            data["clips"] = [dict(c, path=str(dest / copies[c["path"]]), rel=copies[c["path"]],
+            data["clips"] = [dict({k: v for k, v in c.items() if k != "fill"},
+                                  path=str(dest / copies[c["path"]]), rel=copies[c["path"]],
                                   **({"fill": True} if stretch else {})) for c in kept]
             data["marks"] = [None, None]
             data["export"] = dict(self.exp_settings)
@@ -6144,17 +6342,23 @@ class App:
         self.src_cache.clear()
         self.redraw()
 
-    def change_resolution(self):
-        """Timeline > Project resolution."""
-        size = ask_resolution(self.root, f"{self.vw}x{self.vh}" if self.vw else RESOLUTIONS[0])
-        if not size or size == (self.vw, self.vh):
-            return
+    def change_settings(self):
+        """Timeline > Project settings: resolution and frame rate."""
+        got = ask_settings(self.root, (self.vw, self.vh) if self.vw else size_of(RESOLUTIONS[0]),
+                           self.pfps if self.fps_fixed else None)
+        if got:
+            self.set_project(*got)
+
+    def set_project(self, size, fps):
         before = self.snapshot()
         self.set_frame(size)
+        self.fps_fixed = fps is not None
+        first = min((c for c in self.clips if self.is_video(c)), key=lambda c: c["start"], default=None)
+        self.pfps = fps or (self.media[first["path"]]["fps"] if first else 30.0)
         self.settings["frame"] = list(size)
         save_settings(self.settings)
         self.commit(before)
-        self.status.config(text=f"Project resolution {self.vw}x{self.vh}")
+        self.status.config(text=f"Project   ·   {self.vw}x{self.vh}   ·   {self.pfps:.2f} fps")
 
     def apply_fills(self):
         """Template clips marked "fill" stretch to the end of everything else (an image to any
@@ -6187,6 +6391,7 @@ class App:
                 os.remove(self.export_part)   # half a video is no use to anyone
             except (OSError, subprocess.TimeoutExpired):
                 pass
+        self.cancel_captions()   # whisper would go on without a window
         self.clear_recovery()
         if self.recovery_lock:
             self.recovery_lock.close()
@@ -6212,9 +6417,9 @@ def main():
     root = tk.Tk()
     if not (shutil.which("ffmpeg") and shutil.which("ffprobe")):
         root.withdraw()
-        messagebox.showerror("q-edit",
-                             "FFmpeg was not found.\nInstall it (winget install ffmpeg) "
-                             "and restart your terminal.")
+        messagebox.showerror("q-edit", "FFmpeg, which q-edit needs for all video work, was not found."
+                             "\n\n" + ("Please install q-edit again." if FROZEN else
+                                       "Install it (winget install ffmpeg) and restart your terminal."))
         return
     app = App(root)
     given = next((a for a in sys.argv[1:] if os.path.isfile(a)), None)   # "Open with", or a drop
