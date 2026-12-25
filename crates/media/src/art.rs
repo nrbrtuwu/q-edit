@@ -1,7 +1,7 @@
 //! Thumbnails and waveforms for the interface: made in the background, what is on screen first, and
 //! kept on disk.
 use crate::store::sound_filters;
-use crate::stream::{key_still, one};
+use crate::stream::one;
 use crate::{Cancel, Frame, FrameSpec, FrameStream, Layout, Program, RATE, cache, ffmpeg};
 use anyhow::{Context, Result, bail};
 use image::codecs::jpeg::JpegEncoder;
@@ -9,15 +9,15 @@ use image::codecs::png::PngEncoder;
 use image::{ExtendedColorType, ImageEncoder};
 use parking_lot::{Condvar, Mutex};
 use qedit_core::{Fps, Media, MediaKind, TICKS, Time, paths};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::thread;
 use std::time::{Duration, Instant};
+use std::{mem, thread};
 
 /// A small picture, ready for the screen: RGBA, alpha not multiplied in.
 #[derive(Debug)]
@@ -26,6 +26,8 @@ pub struct Picture {
     pub id: u64,
     /// The time in the file it was asked for.
     pub time: Time,
+    /// Only the last key picture before that time: shown until the right one is there, or in overviews.
+    pub rough: bool,
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
@@ -33,11 +35,15 @@ pub struct Picture {
 
 /// Thumbnails are taken at whole multiples of 1/32 s, so that different zoom levels share them.
 const UNIT: i64 = TICKS / 32;
+/// From this distance on (4 s), the last key picture before a time is good enough to stay.
+const FAR: i64 = 128;
 /// Heights thumbnails are made in; the third kind is the poster.
 const HEIGHTS: [u32; 2] = [90, 200];
 const POSTER: usize = 2;
 /// Decoded pictures kept in memory, in bytes.
 const MOST: usize = 96 << 20;
+/// What wasn't asked for again for so long while other things were is off the screen by now.
+const STALE: Duration = Duration::from_millis(1500);
 
 /// Gives out what is ready at once and asks for the rest; safe to call for everything on screen in
 /// every frame. Dropping it stops all work.
@@ -54,9 +60,9 @@ struct Inner {
 #[derive(Default)]
 struct State {
     files: HashMap<PathBuf, Entry>,
-    /// Missing pictures, and when they were last asked for.
+    /// Missing pictures and when they were last asked for; and those being made.
     wanted: HashMap<Want, Instant>,
-    busy: HashSet<Want>,
+    busy: HashMap<Want, Instant>,
     /// Missing waveforms, the newest last.
     waves: Vec<(PathBuf, u32)>,
     latest: Option<Instant>,
@@ -73,6 +79,8 @@ struct Want {
     at: i64,
     /// Distance to the next one, in UNITs.
     grid: i64,
+    /// Otherwise the last key picture before it will do.
+    exact: bool,
 }
 
 struct Entry {
@@ -92,11 +100,17 @@ enum Disk {
 
 #[derive(Default)]
 struct Shot {
+    /// The rough one and the exact one.
+    kinds: [Kind; 2],
+    asked: u64,
+}
+
+#[derive(Default)]
+struct Kind {
     /// As JPEG or PNG.
     file: Option<Arc<[u8]>>,
     picture: Option<Arc<Picture>>,
     failed: bool,
-    asked: u64,
 }
 
 enum Wave {
@@ -115,12 +129,19 @@ impl Art {
     pub fn at(dir: PathBuf, notify: impl Fn() + Send + Sync + 'static) -> Art {
         let (state, notify) = (Mutex::default(), Box::new(notify));
         let inner = Arc::new(Inner { dir, state, wake: Condvar::new(), stop: Cancel::new(), notify });
-        for (name, work) in [("pictures", paint as fn(&Inner)), ("waveforms", listen)] {
-            for _ in 0..2 {
-                let i = inner.clone();
-                if let Err(e) = thread::Builder::new().name(name.into()).spawn(move || work(&i)) {
-                    log::error!("{e}");
-                }
+        type Work = fn(&Inner);
+        let work: [(&str, Work); 5] = [
+            // one is always free for what is quick
+            ("pictures", |i| paint(i, true)),
+            ("pictures", |i| paint(i, false)),
+            ("pictures", |i| paint(i, false)),
+            ("waveforms", listen),
+            ("waveforms", listen),
+        ];
+        for (name, work) in work {
+            let i = inner.clone();
+            if let Err(e) = thread::Builder::new().name(name.into()).spawn(move || work(&i)) {
+                log::error!("{e}");
             }
         }
         Art(inner)
@@ -153,26 +174,44 @@ impl Art {
         let s = &mut *state;
         s.clock += 1;
         let entry = entry(&mut s.files, media);
+        let unsure = entry.disk != Disk::Read;
         let shot = entry.shots[size].entry(at).or_default();
         shot.asked = s.clock;
-        if let Some(p) = &shot.picture {
+        let shot = &entry.shots[size][&at];
+        let [rough, exact] = &shot.kinds;
+        let far = grid >= FAR && exact.file.is_none();
+        if let Some(p) = exact.picture.as_ref().or(rough.picture.as_ref().filter(|_| far)) {
             return Some(p.clone());
         }
-        let missing = !shot.failed && (!media.offline || shot.file.is_some() || entry.disk != Disk::Read);
-        let near = |shots: &BTreeMap<i64, Shot>| {
-            let there = |(t, s): (&i64, &Shot)| Some(((at - t).abs(), s.picture.clone()?));
-            let (before, after) =
-                (shots.range(..at).rev().find_map(there), shots.range(at..).find_map(there));
-            before.into_iter().chain(after).min_by_key(|(d, _)| *d).map(|(_, p)| p)
+        let near = |shots: &BTreeMap<i64, Shot>, kinds: &[usize]| {
+            let there = |(t, s): (&i64, &Shot)| {
+                Some(((at - t).abs(), kinds.iter().find_map(|k| s.kinds[*k].picture.clone())?))
+            };
+            let before = shots.range(..at).rev().take(200).find_map(there);
+            let after = shots.range(at..).take(200).find_map(there);
+            before.into_iter().chain(after).min_by_key(|(d, _)| *d)
         };
+        // an exact one half a second off beats a key picture, which may be seconds off
         let other = if size == POSTER { POSTER } else { 1 - size };
-        let nearest = near(&entry.shots[size]).or_else(|| near(&entry.shots[other]));
-        if missing {
-            let want = Want { path: media.path.clone(), size, at, grid };
-            if !s.busy.contains(&want) {
-                let now = Instant::now();
-                s.latest = Some(now);
-                s.wanted.insert(want, now);
+        let close = near(&entry.shots[size], &[1]).filter(|(d, _)| *d <= 16);
+        let open = |k: &Kind| !k.failed && (!media.offline || k.file.is_some() || unsure);
+        let quick = media.kind == MediaKind::Video
+            && size != POSTER
+            && close.is_none()
+            && rough.picture.is_none()
+            && exact.file.is_none();
+        let wants = [quick && open(rough), !far && open(exact)];
+        let nearest = close
+            .or_else(|| near(&entry.shots[size], &[1, 0]))
+            .or_else(|| near(&entry.shots[other], &[1, 0]))
+            .map(|(_, p)| p);
+        let now = Instant::now();
+        for exact in [false, true].into_iter().filter(|e| wants[*e as usize]) {
+            s.latest = Some(now);
+            let want = Want { path: media.path.clone(), size, at, grid, exact };
+            if let Some(t) = s.busy.get_mut(&want) {
+                *t = now;
+            } else if s.wanted.insert(want, now).is_none() {
                 self.0.wake.notify_all();
             }
         }
@@ -239,120 +278,170 @@ fn name(media: &Media) -> String {
 enum Task {
     /// Read what is on disk.
     Load(Arc<Media>),
-    Unpack(Want, Arc<[u8]>),
+    Unpack(Arc<Media>, Want, Arc<[u8]>),
     /// Pictures that follow each other at the same distance.
     Make(Arc<Media>, Vec<Want>),
 }
 
-fn paint(inner: &Inner) {
-    while let Some(task) = inner.next() {
+/// The work of one thread. A quick one leaves the exact pictures to others.
+fn paint(inner: &Inner, quick: bool) {
+    while let Some(task) = inner.next(quick) {
         match task {
             Task::Load(media) => {
                 let all = read_shots(&inner.dir.join(name(&media)));
                 let mut s = inner.state.lock();
                 if let Some(e) = s.files.get_mut(&media.path).filter(|e| Arc::ptr_eq(&e.media, &media)) {
-                    for (size, at, file) in all {
-                        e.shots[size].entry(at).or_default().file = Some(file);
+                    for (size, exact, at, file) in all {
+                        e.shots[size].entry(at).or_default().kinds[exact as usize].file = Some(file);
                     }
                     e.disk = Disk::Read;
                 }
                 drop(s);
                 inner.wake.notify_all();
             }
-            Task::Unpack(want, file) => {
+            Task::Unpack(media, want, file) => {
                 let picture = image::load_from_memory(&file).ok().map(|i| i.into_rgba8());
                 let picture = picture.map(|i| (i.width(), i.height(), i.into_raw()));
-                inner.put(&want, picture, None);
+                inner.put(&media, &want, picture, None);
             }
-            Task::Make(media, wants) => {
-                let mut left = wants.iter();
-                let made = make(&media, &wants, &inner.stop, &mut |frame| {
+            Task::Make(media, run) => {
+                let mut left = run.iter();
+                let made = make(inner, &media, &run, &mut |frame| {
                     let Some(want) = left.next() else { return };
-                    let rgba = frame.rgba();
-                    let (w, h) = (frame.width, frame.height);
-                    let file = pack(&rgba, w, h, frame.layout == Layout::Rgba);
+                    if inner.has(want) {
+                        inner.state.lock().busy.remove(want);
+                        return;
+                    }
+                    let (w, h, rgba) = (frame.width, frame.height, frame.rgba());
+                    let keep = want.exact || want.grid >= FAR;
+                    let file = keep.then(|| pack(&rgba, w, h, frame.layout == Layout::Rgba)).flatten();
                     if let Some(f) = &file {
                         let _ = append(&inner.dir.join(name(&media)), want, f);
                     }
-                    inner.put(want, Some((w, h, rgba)), file.map(Arc::from));
+                    inner.put(&media, want, Some((w, h, rgba)), file.map(Arc::from));
                 });
-                if let Err(e) = made {
-                    log::info!("thumbnails of {}: {e:#}", media.name);
+                match made {
+                    // the rest went off the screen meanwhile
+                    Ok(()) => left.for_each(|w| _ = inner.state.lock().busy.remove(w)),
+                    Err(e) => {
+                        log::info!("thumbnails of {}: {e:#}", media.name);
+                        left.for_each(|w| inner.put(&media, w, None, None));
+                    }
                 }
-                left.for_each(|w| inner.put(w, None, None));
             }
         }
     }
 }
 
 impl Inner {
-    fn next(&self) -> Option<Task> {
+    fn next(&self, quick: bool) -> Option<Task> {
         let mut state = self.state.lock();
         loop {
             if self.stop.cancelled() {
                 return None;
             }
             let s = &mut *state;
-            // what wasn't asked for again while other things were is off the screen by now
             let latest = s.latest;
-            s.wanted.retain(|_, t| latest.is_none_or(|l| l - *t < Duration::from_millis(1500)));
+            s.wanted.retain(|_, t| latest.is_none_or(|l| l - *t < STALE));
+            // what is quick first, then what was asked for last
             let files = &s.files;
-            let ready = |w: &Want| files.get(&w.path).is_none_or(|e| e.disk != Disk::Reading);
-            let best = s.wanted.iter().filter(|(w, _)| ready(w)).max_by_key(|(_, t)| **t);
-            let best = best.map(|(w, _)| w.clone());
-            let Some(want) = best else {
+            let rank = |w: &Want| {
+                let e = files.get(&w.path).filter(|e| e.disk != Disk::Reading)?;
+                let shot = e.shots[w.size].get(&w.at);
+                let there = shot.is_some_and(|s| s.kinds[w.exact as usize].file.is_some());
+                let easy = !w.exact || there || e.disk == Disk::Unread;
+                (easy || !quick).then_some(easy)
+            };
+            let ranked = s.wanted.iter().filter_map(|(w, t)| Some((rank(w)?, *t, w)));
+            let Some(want) = ranked.max_by_key(|(easy, t, _)| (*easy, *t)).map(|(_, _, w)| w.clone()) else {
                 self.wake.wait(&mut state);
                 continue;
             };
-            let Some(e) = s.files.get_mut(&want.path) else {
-                s.wanted.remove(&want);
-                continue;
-            };
+            let e = s.files.get_mut(&want.path)?;
+            let media = e.media.clone();
             if e.disk == Disk::Unread {
                 e.disk = Disk::Reading;
-                return Some(Task::Load(e.media.clone()));
+                return Some(Task::Load(media));
             }
-            let (media, shots) = (e.media.clone(), &e.shots[want.size]);
-            if let Some(f) = shots.get(&want.at).and_then(|s| s.file.clone()) {
+            let kind = |w: &Want, exact: bool| e.shots[w.size].get(&w.at).map(|s| &s.kinds[exact as usize]);
+            if let Some(f) = kind(&want, want.exact).and_then(|k| k.file.clone()) {
+                let asked = s.wanted.remove(&want)?;
+                s.busy.insert(want.clone(), asked);
+                return Some(Task::Unpack(media, want, f));
+            }
+            // it may have been made for another zoom level, or something better may be there by now
+            let open = |w: &Want| {
+                let nothing = |k: &Kind| k.file.is_none() && k.picture.is_none();
+                s.wanted.contains_key(w)
+                    && kind(w, true).is_none_or(nothing)
+                    && kind(w, w.exact).is_none_or(|k| nothing(k) && !k.failed)
+            };
+            if !open(&want) {
                 s.wanted.remove(&want);
-                s.busy.insert(want.clone());
-                return Some(Task::Unpack(want, f));
+                continue;
             }
-            // neighbours up to half a second apart are decoded in one go
-            let next = |w: &Want, by: i64| Want { at: w.at + by, ..w.clone() };
-            let open =
-                |w: &Want| s.wanted.contains_key(w) && shots.get(&w.at).is_none_or(|s| s.file.is_none());
-            let mut run = vec![want];
-            while want_run(&run[0]) && run.len() < 16 && open(&next(&run[0], -run[0].grid)) {
-                run.insert(0, next(&run[0], -run[0].grid));
+            // tiles on screen seldom need every step: what lies between two of them is made as well
+            let to = |at: i64| Want { at, ..want.clone() };
+            let next = |from: i64, by: i64| (1..=3).map(|n| from + n * by).find(|t| open(&to(*t)));
+            let (grid, most) = (want.grid, longest_run(&want, &media));
+            let (mut first, mut last) = (want.at, want.at);
+            while let Some(t) = next(first, -grid).filter(|t| (last - t) / grid < most * 2 / 3) {
+                first = t;
             }
-            while want_run(&run[0]) && run.len() < 24 && open(&next(&run[run.len() - 1], run[0].grid)) {
-                run.push(next(&run[run.len() - 1], run[0].grid));
+            while let Some(t) = next(last, grid).filter(|t| (t - first) / grid < most) {
+                last = t;
             }
+            let run: Vec<Want> = (first..=last).step_by(grid as usize).map(to).collect();
             for w in &run {
-                s.wanted.remove(w);
-                s.busy.insert(w.clone());
+                if let Some(t) = s.wanted.remove(w) {
+                    s.busy.insert(w.clone(), t);
+                }
             }
             return Some(Task::Make(media, run));
         }
     }
 
-    fn put(&self, want: &Want, picture: Option<(u32, u32, Vec<u8>)>, file: Option<Arc<[u8]>>) {
+    fn has(&self, w: &Want) -> bool {
+        let s = self.state.lock();
+        let shot = s.files.get(&w.path).and_then(|e| e.shots[w.size].get(&w.at));
+        shot.is_some_and(|s| {
+            s.kinds[w.exact as usize..].iter().any(|k| k.file.is_some() || k.picture.is_some())
+        })
+    }
+
+    /// Whether any of these is still looked at.
+    fn needed(&self, run: &[Want]) -> bool {
+        let s = self.state.lock();
+        let Some(latest) = s.latest.filter(|_| !self.stop.cancelled()) else { return false };
+        run.iter().any(|w| s.busy.get(w).is_some_and(|t| latest - *t < STALE))
+    }
+
+    fn put(
+        &self,
+        media: &Arc<Media>,
+        want: &Want,
+        picture: Option<(u32, u32, Vec<u8>)>,
+        file: Option<Arc<[u8]>>,
+    ) {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let mut state = self.state.lock();
         let s = &mut *state;
         s.busy.remove(want);
-        if self.stop.cancelled() {
-            return;
-        }
-        let Some(e) = s.files.get_mut(&want.path) else { return };
+        let entry = s.files.get_mut(&want.path).filter(|e| Arc::ptr_eq(&e.media, media));
+        let Some(e) = entry.filter(|_| !self.stop.cancelled()) else { return };
         let shot = e.shots[want.size].entry(want.at).or_default();
-        shot.failed = picture.is_none();
-        shot.file = file.or(shot.file.take()).filter(|_| !shot.failed);
+        let kind = &mut shot.kinds[want.exact as usize];
+        kind.failed = picture.is_none();
+        kind.file = file.or(kind.file.take()).filter(|_| !kind.failed);
         if let Some((width, height, rgba)) = picture {
             s.bytes += rgba.len();
-            let id = NEXT.fetch_add(1, Ordering::Relaxed);
-            shot.picture = Some(Arc::new(Picture { id, time: Time(want.at * UNIT), width, height, rgba }));
+            let (id, time) = (NEXT.fetch_add(1, Ordering::Relaxed), Time(want.at * UNIT));
+            kind.picture = Some(Arc::new(Picture { id, time, rough: !want.exact, width, height, rgba }));
+        }
+        if shot.kinds[1].picture.is_some()
+            && let Some(p) = mem::take(&mut shot.kinds[0]).picture
+        {
+            s.bytes = s.bytes.saturating_sub(p.rgba.len());
         }
         if s.bytes > MOST {
             s.forget();
@@ -362,16 +451,26 @@ impl Inner {
     }
 }
 
-fn want_run(w: &Want) -> bool {
-    w.size != POSTER && w.grid <= 16
+/// How many pictures in a row are worth decoding in one go.
+fn longest_run(w: &Want, media: &Media) -> i64 {
+    let secs = if w.size == POSTER || w.grid >= FAR {
+        0.0
+    } else if w.exact {
+        16.0
+    } else {
+        // few pictures get decoded, but all of the file is read
+        (150e6 * media.info.dur.secs() / media.info.bytes.max(1) as f64).min(90.0)
+    };
+    ((secs * 32.0 / w.grid as f64) as i64).clamp(1, 48)
 }
 
 impl State {
     /// Lets go of the pictures nobody asked for lately; they are still there as files.
     fn forget(&mut self) {
         let shots = || self.files.values().flat_map(|e| &e.shots).flat_map(|m| m.values());
+        let size = |s: &Shot| s.kinds.iter().flat_map(|k| &k.picture).map(|p| p.rgba.len()).sum::<usize>();
         let mut ages: Vec<(u64, usize)> =
-            shots().filter_map(|s| Some((s.asked, s.picture.as_ref()?.rgba.len()))).collect();
+            shots().map(|s| (s.asked, size(s))).filter(|(_, bytes)| *bytes > 0).collect();
         ages.sort_unstable();
         let (mut limit, mut left) = (0, ages.iter().map(|a| a.1).sum::<usize>());
         for (asked, bytes) in ages {
@@ -382,18 +481,18 @@ impl State {
         }
         for s in self.files.values_mut().flat_map(|e| &mut e.shots).flat_map(|m| m.values_mut()) {
             if s.asked <= limit {
-                s.picture = None;
+                s.kinds.iter_mut().for_each(|k| k.picture = None);
             }
         }
         self.bytes = left;
     }
 }
 
-/// Decodes the pictures of a run, in order.
-fn make(media: &Media, run: &[Want], stop: &Cancel, done: &mut dyn FnMut(&Frame)) -> Result<()> {
+/// Decodes the pictures of a run, in order, for as long as they are needed.
+fn make(inner: &Inner, media: &Media, run: &[Want], done: &mut dyn FnMut(&Frame)) -> Result<()> {
     let first = &run[0];
     if media.kind == MediaKind::Audio {
-        return cover(media, stop).map(|f| done(&f));
+        return cover(media, &inner.stop).map(|f| done(&f));
     }
     let (w, h) = (media.info.width.max(1) as f64, media.info.height.max(1) as f64);
     let k = if first.size == POSTER { (480.0 / w).min(360.0 / h) } else { HEIGHTS[first.size] as f64 / h };
@@ -401,16 +500,17 @@ fn make(media: &Media, run: &[Want], stop: &Cancel, done: &mut dyn FnMut(&Frame)
     let proxy = media.proxy.as_ref().is_some_and(|p| p.exists());
     let fps = Fps::new(32, first.grid as u32);
     let mut spec = FrameSpec::of(media, proxy, Time(first.at * UNIT), fps, size);
-    (spec.background, spec.hw) = (true, true);
+    (spec.background, spec.hw, spec.keys) = (true, true, !first.exact);
     if run.len() == 1 {
-        // tiles that are far apart: the last key picture is near enough, and there in no time
-        let quick = if first.grid >= 128 { key_still(&spec, stop) } else { None };
-        done(&*quick.map_or_else(|| one(spec, stop), Ok)?);
+        done(&*one(spec, &inner.stop)?);
         return Ok(());
     }
     let mut stream = FrameStream::open(&spec)?;
-    stop.also(&stream.stopper());
-    for _ in run {
+    inner.stop.also(&stream.stopper());
+    for i in 0..run.len() {
+        if !inner.needed(&run[i..]) {
+            break;
+        }
         done(&*stream.next().context("no picture")?);
     }
     Ok(())
@@ -444,17 +544,20 @@ fn pack(rgba: &[u8], w: u32, h: u32, alpha: bool) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// All thumbnails of a file are in one file: size, time, length, data; and again.
+/// All thumbnails of a file are in one file: size and kind, time, length, data; and again.
 fn append(file: &Path, want: &Want, data: &[u8]) -> Result<()> {
     fs::create_dir_all(file.parent().context("no folder")?)?;
-    let mut all = vec![b'q', want.size as u8];
+    let mut all = vec![b'q', want.size as u8 | if want.exact { 0 } else { ROUGH_BIT }];
     all.extend(want.at.to_le_bytes());
     all.extend((data.len() as u32).to_le_bytes());
     all.extend(data);
     Ok(File::options().append(true).create(true).open(file)?.write_all(&all)?) // in one go
 }
 
-fn read_shots(file: &Path) -> Vec<(usize, i64, Arc<[u8]>)> {
+const ROUGH_BIT: u8 = 128;
+
+/// (size, exact, time, data)
+fn read_shots(file: &Path) -> Vec<(usize, bool, i64, Arc<[u8]>)> {
     let all = fs::read(file).unwrap_or_default();
     if !all.is_empty() {
         cache::touch(file);
@@ -463,10 +566,11 @@ fn read_shots(file: &Path) -> Vec<(usize, i64, Arc<[u8]>)> {
     while let Some((head, more)) = rest.split_first_chunk::<14>() {
         let at = i64::from_le_bytes(head[2..10].try_into().expect("8 bytes"));
         let len = u32::from_le_bytes(head[10..].try_into().expect("4 bytes")) as usize;
-        if head[0] != b'q' || head[1] > 2 || more.len() < len {
+        let size = (head[1] & !ROUGH_BIT) as usize;
+        if head[0] != b'q' || size > POSTER || more.len() < len {
             break;
         }
-        out.push((head[1] as usize, at, Arc::from(&more[..len])));
+        out.push((size, head[1] & ROUGH_BIT == 0, at, Arc::from(&more[..len])));
         rest = &more[len..];
     }
     out
@@ -777,7 +881,8 @@ mod tests {
         assert!(art.thumb(&m, secs(3.0), secs(1.0), 60).is_none());
         let exact = |art: &Art, m: &Media, t: f64, step: f64, height: u32| {
             until(|| {
-                art.thumb(m, secs(t), secs(step), height).filter(|p| (p.time.secs() - t).abs() <= step / 2.0)
+                art.thumb(m, secs(t), secs(step), height)
+                    .filter(|p| !p.rough && (p.time.secs() - t).abs() <= step / 2.0)
             })
         };
         // in one go, single ones, and more than there is
@@ -793,8 +898,15 @@ mod tests {
         let p = exact(&art, &m, 13.0, 1.0, 150);
         assert_eq!((seen(&p), p.width, p.height), (13 * 32, 356, 200));
         assert!(art.thumb(&m, secs(12.9), secs(0.03), 150).is_some(), "the nearest one meanwhile");
-        let end = until(|| art.thumb(&m, secs(99.0), secs(1.0), 60).filter(|p| p.time == secs(19.0)));
+        let end =
+            until(|| art.thumb(&m, secs(99.0), secs(1.0), 60).filter(|p| !p.rough && p.time == secs(19.0)));
         assert_eq!(seen(&end), 19 * 32);
+        // the last key picture shows up first where tiles are apart, and is enough where they are far apart
+        let first = until(|| art.thumb(&m, secs(16.0), secs(2.0), 150).filter(|p| p.time == secs(16.0)));
+        assert_eq!(seen(&first), if first.rough { 500 } else { 512 });
+        assert_eq!(seen(&exact(&art, &m, 16.0, 2.0, 150)), 512);
+        let far = until(|| art.thumb(&m, secs(16.1), secs(4.0), 60).filter(|p| p.time == secs(16.0)));
+        assert_eq!((seen(&far), far.rough), (500, true));
         let poster = until(|| art.poster(&m));
         assert_eq!((poster.width, poster.height, seen(&poster)), (480, 270, 64));
         assert!(news.load(Ordering::Relaxed) >= 23);
@@ -804,7 +916,7 @@ mod tests {
         let art = Art::at(cache, || {});
         assert_eq!(seen(&exact(&art, &m, 13.0, 1.0, 150)), 13 * 32);
         assert_eq!(seen(&until(|| art.poster(&m))), 64);
-        assert!(!art.0.state.lock().files[&m.path].shots[1][&416].failed);
+        assert!(!art.0.state.lock().files[&m.path].shots[1][&416].kinds[1].failed);
         // covers of songs, and transparency
         let (png, song) = (dir.path().join("p.png"), dir.path().join("s.mp3"));
         ff(&format!("-f lavfi -i color=red@0.5:s=100x100,format=rgba -frames:v 1 {}", q(&png)));

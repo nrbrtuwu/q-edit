@@ -114,6 +114,8 @@ pub struct FrameSpec {
     pub hw: bool,
     /// Leaves the computer to playing and editing: lower priority, fewer threads.
     pub background: bool,
+    /// Only key pictures are decoded: ten times quicker, and near enough for an overview.
+    pub keys: bool,
 }
 
 impl FrameSpec {
@@ -137,6 +139,7 @@ impl FrameSpec {
             height,
             hw: false,
             background: false,
+            keys: false,
         }
     }
 }

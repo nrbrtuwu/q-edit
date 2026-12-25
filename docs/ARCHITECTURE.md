@@ -51,16 +51,25 @@ with names, ranges and defaults; keyframes), `effects.rs` (table of effects), `h
 
 ## crates/media
 
+FFmpeg runs as a program of its own, through pipes. Dropping a `Program`, using its `Cancel` or the end of q-edit kills
+it with everything it started; none of that waits.
+
 - `Tools::get()`: ffmpeg / ffprobe / whisper-cli: next to q-edit.exe (`ffmpeg\`, `whisper\`), in `QEDIT_FFMPEG`, or on PATH.
-- `probe(path) -> Result<(MediaKind, MediaInfo)>`.
-- `FrameStream::open(FrameSpec)`, `.next() -> Option<Frame>`: decodes in order through a pipe; dropping it ends FFmpeg.
-  `still(FrameSpec) -> Result<Frame>`: one picture. Colours are converted to BT.709 here (HDR is tone mapped), so
-  nobody above has to care.
-- `PcmStore::get(PcmKey) -> Arc<dyn Sound>`: whole audio streams, decoded once into the cache, readable while they grow.
-- `Art`: thumbnails (`thumb(media, time, height)`) and waveforms (`peaks(media, stream)`) from a background pool, cached on
-  disk; returns `None` until ready and calls the notify function then.
+- `probe(path) -> Result<(MediaKind, MediaInfo)>`, `media_files(folder)`. `info.start` is the time stamp that counts as
+  0. Picture and sound are decoded separately, but both count from there, so they stay in step.
+- `FrameStream::open(&FrameSpec)`, `.next() -> Option<Arc<Frame>>`, `.skip(n)`: frame n is exactly what the file shows at
+  `start + n / fps * speed`, also for varying frame rates and backwards. `still(&FrameSpec) -> Result<Frame>`: one
+  picture. Colours are converted to BT.709 here (HDR is tone mapped), so nobody above has to care. Memory of dropped
+  frames is used again. The graphics card only decodes from 1440p on: below that the processor is quicker.
+- `PcmStore::get(&PcmKey) -> Arc<dyn Sound>`: whole audio streams, decoded once into the cache, readable while they grow.
+  What a reader misses is decoded next, wherever it is in the file. Backwards is a view of the same samples.
+- `Art`: thumbnails (`thumb(media, time, step, height)`, `poster(media)`) and waveforms (`peaks(media, stream)`, then
+  `.columns(...)`) from background threads, cached on disk; gives the nearest there is until the right one is ready and
+  calls the notify function then. `step` is the time one tile covers, so that zoom levels share pictures.
 - `encoders()`: which video encoders work on this PC, tested by encoding a few frames (AMF, NVENC, QSV, CPU).
-- `proxy`, `whisper` (captions), `loudness` and `silence` analysis.
+  `Encoder::args`, `audio_args`, `Container` know what FFmpeg wants to hear.
+- `make_proxy(media, progress, cancel)`: small copies of key pictures only. `cache_size`, `limit_cache`, `clear_cache`.
+- `whisper` (captions), `loudness` and `silence` analysis.
 
 ## crates/render
 

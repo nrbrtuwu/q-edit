@@ -1,10 +1,14 @@
 //! How fast files are decoded here: `cargo run --release -p qedit-media --example speed -- video.mp4 ...`
 use qedit_core::Time;
-use qedit_media::{FrameSpec, FrameStream, PcmKey, PcmStore, probe, still};
+use qedit_core::{Media, MediaId};
+use qedit_media::{Art, FrameSpec, FrameStream, PcmKey, PcmStore, Picture, probe, still};
+use std::sync::Arc;
 use std::time::Instant;
 
 fn main() {
-    for file in std::env::args_os().skip(1) {
+    // --art: only thumbnails and waveforms
+    let (art, files): (Vec<_>, Vec<_>) = std::env::args_os().skip(1).partition(|a| a == "--art");
+    for file in files {
         let (kind, info) = probe(file.as_ref()).unwrap();
         println!(
             "{}: {}x{} {} {}",
@@ -16,7 +20,7 @@ fn main() {
         );
         let fps = info.fps.unwrap_or_default();
         let (w, h) = (info.width, info.height);
-        for (width, height) in [(w, h), (960, 960 * h / w / 2 * 2)] {
+        for (width, height) in [(w, h), (960, 960 * h / w / 2 * 2)].into_iter().filter(|_| art.is_empty()) {
             for hw in [false, true] {
                 let mut s = FrameSpec {
                     path: file.clone().into(),
@@ -30,6 +34,7 @@ fn main() {
                     height,
                     hw,
                     background: false,
+                    keys: false,
                 };
                 let count = fps.frame(info.dur).clamp(1, 600);
                 let mut speed = [0.0; 2];
@@ -56,7 +61,7 @@ fn main() {
                 );
             }
         }
-        if !info.audio.is_empty() {
+        if art.is_empty() && !info.audio.is_empty() {
             let speed = 1f64.to_bits();
             let path = file.clone().into();
             let key =
@@ -69,5 +74,52 @@ fn main() {
             drop((sound, store));
             let _ = std::fs::remove_dir_all(dir);
         }
+        let dir = std::env::temp_dir().join(format!("qedit-art-{}", std::process::id()));
+        let pictures = Art::at(dir.clone(), || {});
+        let sound = !info.audio.is_empty();
+        let media = Media {
+            id: MediaId(1),
+            path: file.clone().into(),
+            rel: None,
+            name: String::new(),
+            kind,
+            info,
+            bin: None,
+            label: Default::default(),
+            mark_in: None,
+            mark_out: None,
+            proxy: None,
+            offline: false,
+        };
+        let wait = |what: &str, ready: &dyn Fn() -> bool| {
+            let t = Instant::now();
+            while !ready() {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            println!("  {what} {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
+        };
+        for (what, step) in
+            [("24 thumbnails of all of it", media.info.dur.secs() / 24.0), ("24, 0.25 s apart", 0.25)]
+        {
+            let count = (media.info.dur.secs() / step).clamp(1.0, 24.0) as i32;
+            let there = |i: i32, rough: bool| {
+                let (t, step) = (Time::from_secs(i as f64 * step), Time::from_secs(step));
+                let near = |p: Arc<Picture>| (p.time - t).0.abs() <= step.0 / 2 + 1 && (rough || !p.rough);
+                pictures.thumb(&media, t, step, 60).is_some_and(near)
+            };
+            wait(what, &|| (0..count).all(|i| there(i, true)));
+            wait("  the exact ones", &|| (0..count).all(|i| there(i, false)));
+        }
+        let mut spec =
+            FrameSpec::of(&media, false, Time::from_secs(media.info.dur.secs() / 2.0), fps, (640, 360));
+        let (a, _) = (still(&spec).unwrap(), spec.hw = true);
+        let b = still(&spec).unwrap();
+        let off = a.data.iter().zip(&b.data).map(|(a, b)| a.abs_diff(*b) as u64).sum::<u64>();
+        println!("  hardware decoding differs by {:.3} on average", off as f64 / a.data.len() as f64);
+        if sound {
+            wait("waveform", &|| pictures.peaks(&media, 0).is_some_and(|p| p.complete()));
+        }
+        drop(pictures);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

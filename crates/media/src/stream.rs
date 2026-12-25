@@ -125,12 +125,13 @@ pub fn still(spec: &FrameSpec) -> Result<Frame> {
     Ok(Arc::try_unwrap(f).unwrap_or_else(|f| (*f).clone()))
 }
 
-/// The key picture at or before the start: near enough for an overview.
-pub(crate) fn key_still(spec: &FrameSpec, cancel: &Cancel) -> Option<Arc<Frame>> {
-    Forward::open(spec.clone(), Pick::Key, cancel).ok()?.next(None)
-}
-
 pub(crate) fn one(spec: FrameSpec, cancel: &Cancel) -> Result<Arc<Frame>> {
+    if spec.keys
+        && let Some(p) = Forward::open(spec.clone(), Pick::Key, cancel)?.next(None)
+    {
+        return Ok(p);
+    }
+    let spec = FrameSpec { keys: false, ..spec };
     let mut f = Forward::open(spec.clone(), Pick::First, cancel)?;
     if let Some(p) = f.next(None) {
         return Ok(p);
@@ -156,7 +157,7 @@ pub(crate) fn one(spec: FrameSpec, cancel: &Cancel) -> Result<Arc<Frame>> {
 /// ready by then. Starts with a short stretch, so that the first picture comes soon.
 fn backward(spec: FrameSpec, cancel: Cancel) -> Receiver<Arc<Frame>> {
     let bytes = Frame::bytes(spec.width, spec.height, layout(&spec.info));
-    let most = ((96 << 20) / bytes.max(1)).clamp(8, 300) as i64;
+    let most = ((256 << 20) / bytes.max(1)).clamp(8, 300) as i64;
     let step = spec.speed / spec.fps.as_f64();
     let total = (spec.start.secs() / step).max(0.0) as i64 + 1;
     let (tx, rx) = bounded(most as usize);
@@ -197,7 +198,7 @@ enum Pick {
     First,
     /// Every picture from the last key picture before the start on.
     All,
-    /// Just that key picture: many times quicker.
+    /// Just that key picture.
     Key,
 }
 
@@ -306,7 +307,7 @@ fn decode(spec: &FrameSpec, pick: Pick, lead: Time) -> Result<(Command, bool)> {
         // more threads need longer to give out the first picture and don't make small ones quicker
         let cores = thread::available_parallelism().map_or(4, |n| n.get());
         let most = if s.background {
-            4
+            (cores / 2).clamp(2, 8)
         } else if big {
             16
         } else {
@@ -321,7 +322,7 @@ fn decode(spec: &FrameSpec, pick: Pick, lead: Time) -> Result<(Command, bool)> {
     let sought = s.kind != MediaKind::Image && s.start > lead;
     if s.kind != MediaKind::Image {
         c.arg("-copyts");
-        if pick == Pick::Key {
+        if s.keys {
             c.args(["-skip_frame", "nokey"]);
         }
     }
@@ -440,6 +441,7 @@ mod tests {
             height,
             hw: false,
             background: false,
+            keys: false,
         }
     }
     fn numbers(s: &FrameSpec, count: usize) -> Vec<i64> {
