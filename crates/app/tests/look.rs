@@ -35,7 +35,7 @@ fn poster(video: &str, to: &std::path::Path) {
 /// Frames until pictures, thumbnails and waveforms are there.
 fn settle(s: &mut Stage) {
     let end = Instant::now() + Duration::from_secs(20);
-    let least = Instant::now() + Duration::from_millis(1200);
+    let least = Instant::now() + Duration::from_millis(3000);
     s.run();
     while Instant::now() < least
         || (Instant::now() < end && (s.app().ui.viewer.busy() || !s.app().jobs.list().is_empty()))
@@ -156,7 +156,37 @@ const ATLAS: &[Shot] = &[
     ("dialog-tour", FULL, 1.0, |s| run(s, "tour")),
     ("dialog-whats-new", FULL, 1.0, |s| run(s, "whats-new")),
     ("dialog-record", FULL, 1.0, |s| run(s, "record-voice")),
-    ("dialog-captions", FULL, 1.0, |s| run(s, "captions-create")),
+    ("dialog-captions", FULL, 1.0, |s| {
+        pick(s, TrackKind::Audio, 1, 0);
+        run(s, "captions-create");
+    }),
+    ("dialog-templates", FULL, 1.0, |s| run(s, "templates")),
+    ("dialog-clean-up", FULL, 1.0, |s| run(s, "clean-up")),
+    ("inspector-sound", FULL, 1.0, |s| pick(s, TrackKind::Audio, 1, 0)),
+    ("inspector-text", FULL, 1.0, |s| {
+        pick(s, TrackKind::Video, 2, 5);
+        s.app().seek(Time::from_secs(27.0));
+    }),
+    ("inspector-none", FULL, 1.0, |s| s.app().sel.clear()),
+    ("empty-edit", FULL, 1.0, |s| {
+        let p = qedit_core::Project::new(1920, 1080, qedit_core::Fps::new(30, 1), 3, 3);
+        s.app().set_project(p, None);
+    }),
+    ("empty-color", FULL, 1.0, |s| {
+        let p = qedit_core::Project::new(1920, 1080, qedit_core::Fps::new(30, 1), 3, 3);
+        s.app().set_project(p, None);
+        at(s, "Colour");
+    }),
+    ("empty-captions", FULL, 1.0, |s| {
+        let p = qedit_core::Project::new(1920, 1080, qedit_core::Fps::new(30, 1), 3, 3);
+        s.app().set_project(p, None);
+        at(s, "Captions");
+    }),
+    ("empty-audio", FULL, 1.0, |s| {
+        let p = qedit_core::Project::new(1920, 1080, qedit_core::Fps::new(30, 1), 3, 3);
+        s.app().set_project(p, None);
+        at(s, "Audio");
+    }),
     ("dialog-speed", FULL, 1.0, |s| run(s, "speed")),
     ("dialog-pauses", FULL, 1.0, |s| {
         pick(s, TrackKind::Audio, 1, 0);

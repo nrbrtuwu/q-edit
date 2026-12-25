@@ -27,10 +27,20 @@ impl Dialog for Properties {
         let p = app.ed.project().clone();
         let Some(m) = p.media(self.0) else { return false };
         let i = &m.info;
-        let sound: Vec<String> =
-            i.audio.iter().map(|a| format!("{} {} ch {} Hz", a.codec, a.channels, a.rate)).collect();
+        let joined =
+            |parts: &[String]| parts.iter().filter(|p| !p.is_empty()).cloned().collect::<Vec<_>>().join(", ");
+        let channels = |n: u32| match n {
+            1 => "mono".to_owned(),
+            2 => "stereo".to_owned(),
+            n => format!("{n} channels"),
+        };
+        let sound = i.audio.iter().map(|a| {
+            joined(&[a.codec.clone(), channels(a.channels), format!("{} kHz", a.rate as f64 / 1000.0)])
+        });
+        let sound: Vec<String> = sound.collect();
         let size = format!("{:.1} MB", i.bytes as f64 / 1e6);
-        let picture = (i.width > 0).then(|| format!("{}×{} {} {}", i.width, i.height, i.codec, i.pix_fmt));
+        let picture = (i.width > 0)
+            .then(|| joined(&[format!("{} × {}", i.width, i.height), i.codec.clone(), i.pix_fmt.clone()]));
         let fps = i.fps.map(|f| format!("{} fps{}", f.label(), if i.vfr { ", varies" } else { "" }));
         for (label, value) in [
             ("Name", Some(m.name.clone())),

@@ -142,10 +142,13 @@ fn height(t: &Track, kind: TrackKind, s: &settings::Timeline, squeeze: Squeeze) 
     let text = !t.clips.is_empty() && t.clips.iter().all(|c| matches!(c.source, Source::Text(_)));
     let usual = if kind == TrackKind::Audio { s.audio_height } else { s.video_height };
     let usual = if text { usual.min(TEXT_TRACK) } else { usual }.clamp(MIN_TRACK, MAX_TRACK);
-    (usual * squeeze.0).max(usual.min(squeeze.1)).round()
+    // first down to what is comfortable, sound more than pictures, then all alike
+    let good = if text { 22.0 } else if kind == TrackKind::Audio { 28.0 } else { 42.0f32 }.min(usual);
+    let h = if squeeze.0 >= 1.0 { egui::lerp(good..=usual, squeeze.0 - 1.0) } else { good * squeeze.0 };
+    h.max(usual.min(squeeze.1)).round()
 }
 
-/// How much lower than usual tracks are, and how low they may get.
+/// How low tracks are: 2 = as usual, 1 = what is comfortable, 0 = nothing. Then how low they may get.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Squeeze(f32, f32);
 
@@ -158,7 +161,11 @@ pub(super) struct Hold {
 
 /// Empty room beyond the outermost tracks; a low panel has none to give away.
 fn spare(room: f32) -> f32 {
-    if room < 150.0 { 3.0 } else { SPARE }
+    match room {
+        r if r < 150.0 => 3.0,
+        r if r < 300.0 => SPARE / 2.0,
+        _ => SPARE,
+    }
 }
 
 /// The squeeze that lets all tracks fit into the room, as far as they stay readable.
@@ -169,10 +176,10 @@ fn squeeze(p: &Project, s: &settings::Timeline, room: f32) -> Squeeze {
         all.map(|(r, t)| height(t, r.kind, s, Squeeze(k, least))).sum::<f32>()
     };
     let room = room - 2.0 * spare(room);
-    if !s.fit_tracks || total(1.0) <= room {
-        return Squeeze(1.0, least);
+    if !s.fit_tracks || total(2.0) <= room {
+        return Squeeze(2.0, least);
     }
-    let (mut low, mut high) = (0.0, 1.0);
+    let (mut low, mut high) = (0.0, 2.0);
     for _ in 0..12 {
         let k = (low + high) / 2.0;
         if total(k) <= room { low = k } else { high = k }

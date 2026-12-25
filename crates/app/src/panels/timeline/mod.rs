@@ -439,6 +439,9 @@ fn corner(app: &mut App, ui: &mut Ui, m: &Map) {
     if w::tip(r, "Playhead", &keys, "Click to type a time to go to.").clicked() {
         app.run("go-time");
     }
+    if foot.height() < 1.0 {
+        return;
+    }
     p.rect_filled(foot, 0.0, t.panel);
     let r = ui.interact(foot, ui.scope_id().with("add track"), Sense::click());
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Add track"));

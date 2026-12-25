@@ -701,7 +701,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     }
     w::toolbar(ui, |ui| {
         commands::cmd_button(ui, app, "import");
-        let narrow = ui.available_width() < 330.0;
+        let narrow = ui.available_width() < 430.0;
         let add = if ui.available_width() < 300.0 {
             w::IconBtn::new(Icon::Plus, "New").help("A title, a colour, a sequence and more.").show(ui)
         } else {
@@ -1050,7 +1050,7 @@ pub const CMDS: &[Cmd] = &[
         run: |app| {
             app.ed.edit("New timeline", |p| {
                 let (w, h, fps) = (p.seq().width, p.seq().height, p.seq().fps);
-                let name = format!("Timeline {}", p.sequences.len() + 1);
+                let name = format!("Sequence {}", p.sequences.len() + 1);
                 p.active = p.add_sequence(&name, w, h, fps, 2, 2);
             });
             app.seek(Time::ZERO);

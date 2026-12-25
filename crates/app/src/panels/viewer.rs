@@ -555,7 +555,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let all = ui.max_rect();
     if app.ed.project().seq().clips().next().is_none() {
         let text = "The picture at the playhead appears here.";
-        commands::empty(ui, app, Icon::Monitor, "Nothing to show", text, "import");
+        commands::empty(ui, app, Icon::Monitor, "Nothing to show", text, "");
         return;
     }
     let t = theme(ui);

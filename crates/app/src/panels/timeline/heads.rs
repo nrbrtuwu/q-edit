@@ -105,10 +105,12 @@ fn one(app: &mut App, ui: &mut Ui, m: &Map, p: &Shown, row: &Row) {
         name.max.x = tools.left() - 4.0;
     }
     name.min.x += 8.0;
-    if name.width() > 24.0 {
-        let given = track.name.clone();
-        let text = given.clone().unwrap_or_else(|| usual_name(row.track));
-        let start = app.ui.timeline.rename == Some(Rename::Track(row.track));
+    let given = track.name.clone();
+    let text = given.clone().unwrap_or_else(|| usual_name(row.track));
+    let start = app.ui.timeline.rename == Some(Rename::Track(row.track));
+    // "A1" says it all where "Audio 1" doesn't fit
+    let whole = given.is_some() || start || w::text_width(&paint, &text, theme::body()) <= name.width();
+    if name.width() > 24.0 && whole {
         if start {
             app.ui.timeline.rename = None;
         }

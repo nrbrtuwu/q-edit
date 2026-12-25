@@ -123,7 +123,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let area = ui.available_rect_before_wrap().shrink(4.0);
     let count = app.ui.scopes.count;
     // side by side in a wide panel, else one above the other
-    let wide = area.width() > area.height() * 1.4;
+    let wide = area.width() > area.height() * 1.05;
     let (columns, rows) = match count {
         1 => (1, 1),
         4 => (2, 2),

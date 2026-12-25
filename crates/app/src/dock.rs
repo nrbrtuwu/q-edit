@@ -35,28 +35,28 @@ const WORKSPACES: &[(&str, Plan)] = &[
         "Edit",
         Plan::Column(&[
             (
-                0.61,
+                0.6,
                 Plan::Row(&[
                     (0.22, Plan::Tabs(&[Media, Effects, Titles])),
                     (0.55, Plan::Tabs(&[Viewer, Source])),
                     (0.23, Plan::Tabs(&[Inspector, History])),
                 ]),
             ),
-            (0.39, TIMELINE),
+            (0.4, TIMELINE),
         ]),
     ),
     (
         COLOUR,
         Plan::Column(&[
             (
-                0.45,
+                0.43,
                 Plan::Row(&[
                     (0.27, Plan::Tabs(&[Scopes])),
                     (0.47, Plan::Tabs(&[Viewer, Source])),
                     (0.26, Plan::Tabs(&[Inspector, Effects, Media, History])),
                 ]),
             ),
-            (0.35, Plan::Tabs(&[Color])),
+            (0.37, Plan::Tabs(&[Color])),
             (0.2, Plan::Tabs(&[Timeline])),
         ]),
     ),
@@ -338,7 +338,7 @@ pub(crate) fn show(app: &mut App, ui: &mut Ui) {
         let mut tree = std::mem::replace(&mut app.dock.tree, Tree::empty(Id::unique("none")));
         let width = ui.available_width();
         keep_meters(&mut tree, width, std::mem::replace(&mut app.dock.width, width));
-        let mut view = View { app, changed: false };
+        let mut view = View { app, changed: false, names: Names::All };
         tree.ui(&mut view, ui);
         changed |= view.changed;
         app.dock.tree = tree;
@@ -403,12 +403,16 @@ fn alone(app: &mut App, ui: &mut Ui, p: Panel) {
     }
 }
 
+/// Of a tab with its name.
+fn tab_width(ui: &Ui, p: Panel) -> f32 {
+    (w::text_width(ui.painter(), p.title(), theme::bold(12.5)) + 28.0).round()
+}
+
 /// A tab in the header of a panel.
 fn tab(ui: &mut Ui, id: Id, p: Panel, active: bool, focused: bool, wide: bool) -> Response {
     let t = theme(ui);
-    let text = w::text_width(ui.painter(), p.title(), theme::bold(12.5));
-    let width = if wide { text + 28.0 } else { 32.0 };
-    let (_, rect) = ui.allocate_space(vec2(width.round(), t.head));
+    let width = if wide { tab_width(ui, p) } else { 32.0 };
+    let (_, rect) = ui.allocate_space(vec2(width, t.head));
     let r = ui.interact(rect, id, Sense::click_and_drag());
     let r = if wide { r } else { r.on_hover_text(p.title()) };
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, active, p.title()));
@@ -432,9 +436,19 @@ fn tab(ui: &mut Ui, id: Id, p: Panel, active: bool, focused: bool, wide: bool) -
     r
 }
 
+/// Which tabs of a header show their name; the others have an icon.
+#[derive(Clone, Copy, PartialEq)]
+enum Names {
+    All,
+    Front,
+    None,
+}
+
 struct View<'a> {
     app: &'a mut App,
     changed: bool,
+    /// For the header that is being drawn.
+    names: Names,
 }
 
 impl View<'_> {
@@ -481,15 +495,9 @@ impl Behavior<Panel> for View<'_> {
         let Some(p) = tiles.get_pane(&tile).copied() else {
             return ui.allocate_response(vec2(24.0, 24.0), Sense::click_and_drag());
         };
-        let room = tiles.parent_of(tile).and_then(|p| tiles.rect(p)).map_or(400.0, |r| r.width());
-        // where the names don't all fit beside the panel's buttons, only the tab in front has one
-        let names: f32 = tiles.parent_of(tile).and_then(|p| tiles.get_container(p)).map_or(0.0, |c| {
-            let names = c.children().filter_map(|c| tiles.get_pane(c));
-            names.map(|p| w::text_width(ui.painter(), p.title(), theme::bold(12.5)) + 28.0).sum()
-        });
-        let buttons = tiles.parent_of(tile).and_then(|p| ui.data(|d| d.get_temp::<f32>(buttons_id(p))));
-        let fits = names + buttons.unwrap_or(32.0) <= room;
-        let r = tab(ui, id, p, state.active, self.app.focus == p, room > 96.0 && (fits || state.active));
+        // where the names don't all fit, only the tab in front has one
+        let named = self.names == Names::All || (self.names == Names::Front && state.active);
+        let r = tab(ui, id, p, state.active, self.app.focus == p, named);
         if state.is_being_dragged {
             ui.painter().rect_filled(r.rect, 0.0, theme(ui).header.gamma_multiply(0.6));
         }
@@ -527,6 +535,9 @@ impl Behavior<Panel> for View<'_> {
     ) {
         let active = tabs.active.and_then(|t| tiles.get_pane(&t)).copied();
         let (Some(p), Some(room)) = (active, tiles.rect(tile)) else { return };
+        let names = tabs.children.iter().filter_map(|c| tiles.get_pane(c));
+        let names: f32 = names.map(|p| tab_width(ui, *p)).sum();
+        self.names = if room.width() < 60.0 { Names::None } else { Names::All };
         if room.width() < 140.0 {
             return;
         }
@@ -535,8 +546,7 @@ impl Behavior<Panel> for View<'_> {
         let more = IconBtn::new(Icon::DotsVertical, "Panel menu").small().show(ui);
         w::menu_below(&more, |ui| self.panel_menu(ui, p));
         p.header(self.app, ui);
-        let width = ui.min_rect().width() + 4.0;
-        ui.data_mut(|d| d.insert_temp(buttons_id(tile), width));
+        self.names = if names <= ui.available_width() { Names::All } else { Names::Front };
     }
     fn tab_bar_height(&self, style: &egui::Style) -> f32 {
         // the theme isn't at hand here; a header is always as much higher than a row
@@ -588,11 +598,6 @@ impl Behavior<Panel> for View<'_> {
     fn on_edit(&mut self, _: EditAction) {
         self.changed = true;
     }
-}
-
-/// Where the width of the buttons in a header is remembered.
-fn buttons_id(tile: TileId) -> Id {
-    Id::unique("header buttons").with(tile)
 }
 
 /// Names of all workspaces: the built-in ones, then own ones.

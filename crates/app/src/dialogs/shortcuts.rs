@@ -213,7 +213,7 @@ impl Dialog for Shortcuts {
         "Shortcuts".into()
     }
     fn width(&self) -> f32 {
-        860.0
+        if self.keyboard { 1080.0 } else { 860.0 }
     }
     fn show(&mut self, app: &mut App, ui: &mut Ui) -> bool {
         let t = theme(ui);

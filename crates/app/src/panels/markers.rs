@@ -3,6 +3,7 @@ use crate::App;
 use crate::commands::{self, Cmd};
 use crate::icons::Icon;
 use crate::panels::Action;
+use crate::panels::timeline::time_text;
 use crate::theme::{self, theme};
 use crate::widgets::{self as w, Btn, Edit, Picked};
 use egui::{Align, Response, Sense, Ui, vec2};
@@ -92,8 +93,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             let row = item.rect.shrink2(vec2(10.0, 0.0));
             let (dot, rest) = w::cut_left(row, 18.0);
             ui.painter().circle_filled(dot.left_center() + vec2(5.0, 0.0), 5.0, t.label(m.label).unwrap_or(t.faint));
-            let (time, rest) = w::cut_left(rest, 68.0);
-            w::text_in(ui.painter(), time, clock(m.t), theme::small(), t.dim, Align::Min);
+            let (time, rest) = w::cut_left(rest, 78.0);
+            w::text_in(ui.painter(), time, time_text(app.settings.look.timecode, p.seq().fps, m.t), theme::small(), t.dim, Align::Min);
             let length = if m.dur.0 > 0 { clock(m.dur) } else { String::new() };
             w::text_in(ui.painter(), rest, length.as_str(), theme::small(), t.faint, Align::Max);
             let name = rest.with_max_x(rest.right() - 56.0);
