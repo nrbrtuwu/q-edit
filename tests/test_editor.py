@@ -1495,6 +1495,32 @@ class Inspector(Case):
             self.assertLess(self.root.winfo_x(), self.root.winfo_screenwidth())
         self.root.geometry("1200x900")
 
+    def test_fullscreen_preview(self):
+        self.add("wide30.mp4")
+        a = self.app
+        self.pump(0.2)
+        before = a.cv.winfo_width(), a.cv.winfo_height(), a.paned.sash_coord(0), a.hpane.sash_coord(0)
+        self.key("F11")
+        self.pump(0.4)
+        self.assertEqual((a.cv.winfo_width(), a.cv.winfo_height()),
+                         (self.root.winfo_width() - 12, self.root.winfo_height()))
+        self.assertEqual(self.root.winfo_width(), self.root.winfo_screenwidth())
+        a.select({a.clips[0]["id"]})
+        self.assertEqual(a.hit(a.cv.winfo_width() // 2, a.cv.winfo_height() // 2), (None, None))
+        self.key("Escape")
+        self.pump(0.5)
+        after = a.cv.winfo_width(), a.cv.winfo_height(), a.paned.sash_coord(0), a.hpane.sash_coord(0)
+        self.assertEqual(after, before)
+        self.assertTrue(a.sel)   # Esc only left the fullscreen
+
+    def test_guides(self):
+        self.add("wide30.mp4")
+        a = self.app
+        for name, n in (("Safe area", 8), ("Thirds", 8), ("None", 0)):
+            a.guides.set(name)
+            a.pick_guides()
+            self.assertEqual(len(a.cv.find_withtag("guide")), n)
+
 
 class Transitions(Case):
     def two(self, kind="Dissolve", secs=1.0):

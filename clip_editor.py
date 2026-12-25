@@ -60,6 +60,7 @@ BGWIN = NOWIN | (subprocess.BELOW_NORMAL_PRIORITY_CLASS if os.name == "nt" else 
 RESOLUTIONS = ["1920x1080   16:9 Full HD", "1080x1920   9:16 vertical (TikTok, Reels, Shorts)",
                "3840x2160   16:9 4K", "2560x1440   16:9 1440p", "1280x720   16:9 HD",
                "1080x1080   1:1 square", "1080x1350   4:5 portrait", "1440x1080   4:3"]
+GUIDES = ["None", "Safe area", "Thirds"]
 WEBSITE = "https://github.com/nrbrtuwu/q-edit"
 RATIOS = {"Free": None, "16:9": 16 / 9, "9:16": 9 / 16, "1:1": 1.0, "4:5": 4 / 5, "4:3": 4 / 3}
 HANDLE = 6
@@ -3233,8 +3234,14 @@ class App:
                                        ("Zoom out", "−", lambda: self.zoom(1 / 1.5)),
                                        ("Zoom to fit", "Shift+Z", self.zoom_fit),
                                        ("Zoom to the selection", "Z", self.zoom_sel), None,
+                                       ("Fullscreen preview", "F11", self.toggle_full), None,
                                        ("check", "Loop playback", "", self.loop),
                                        ("check", "Mute preview", "", self.mute, self.restart_if_playing)])
+        guides = tk.Menu(self.view_menu, tearoff=0, bg=FIELD, fg=FG, activebackground=ACCENT,
+                         activeforeground="white", bd=0, relief="flat", font=UI_FONT, selectcolor=FG)
+        for name in GUIDES:
+            guides.add_radiobutton(label=name, value=name, variable=self.guides, command=self.pick_guides)
+        self.view_menu.insert_cascade(6, label="Guides on the preview", menu=guides)
         menu("Help", [("Keyboard shortcuts", "F1", self.show_shortcuts), None,
                       ("About q-edit", "", lambda: AboutDialog(self))])
 
@@ -3319,8 +3326,68 @@ class App:
         if (text, style) != (self.crop_btn.cget("text"), str(self.crop_btn.cget("style"))):
             self.crop_btn.config(text=text, style=style)
 
+    def pick_guides(self):
+        self.settings["guides"] = self.guides.get()
+        save_settings(self.settings)
+        self.redraw()
+
+    def draw_guides(self):
+        """Lines over the part that is exported; only in the preview."""
+        if self.guides.get() == GUIDES[0] or self.full and self.player:
+            return
+        x, y, w, h = self.crop
+        if self.guides.get() == "Thirds":
+            lines = [(x + w * k, y, x + w * k, y + h) for k in (1 / 3, 2 / 3)] + \
+                    [(x, y + h * k, x + w, y + h * k) for k in (1 / 3, 2 / 3)]
+        else:
+            # tall: TikTok, Shorts and Reels put their name, text and buttons around this
+            l, t, r, b = (0.06, 0.08, 0.13, 0.20) if h > w * 1.4 else (0.05, 0.05, 0.05, 0.05)
+            x0, y0, x1, y1 = x + w * l, y + h * t, x + w * (1 - r), y + h * (1 - b)
+            lines = [(x0, y0, x1, y0), (x1, y0, x1, y1), (x1, y1, x0, y1), (x0, y1, x0, y0)]
+        for a, b, c, d in lines:
+            ends = *self.to_cv(a, b), *self.to_cv(c, d)
+            self.cv.create_line(*ends, fill="#000000", tags="guide")
+            self.cv.create_line(*ends, fill="#ffd24a", dash=(5, 4), tags="guide")
+
+    def toggle_full(self):
+        """F11: only the preview, on the whole screen. Esc or F11 again brings the rest back."""
+        root = self.root
+        if self.full:
+            state, self.full = self.full, None
+            root.attributes("-fullscreen", False)
+            self.menu_bar.pack(fill="x", before=self.paned)
+            if self.crop_on:
+                self.crop_box.pack(fill="x", padx=6, pady=(0, 4), after=self.menu_bar)
+            self.status_bar.pack(side="bottom", fill="x", padx=6, pady=(4, 6), before=self.paned)
+            self.paned.paneconfigure(self.tl_panel, hide=False)
+            self.hpane.paneconfigure(self.insp_panel, hide=False)
+
+            def back():
+                if not self.full:
+                    self.paned.sash_place(0, 0, state["split"])
+                    self.hpane.sash_place(0, state["side"], 0)
+            root.update_idletasks()
+            root.after(60, back)
+        elif self.vw:
+            SlideField.finish()
+            self.full = {"split": self.paned.sash_coord(0)[1], "side": self.hpane.sash_coord(0)[0]}
+            root.focus_set()
+            for w in (self.menu_bar, self.crop_box, self.status_bar):
+                w.pack_forget()
+            self.paned.paneconfigure(self.tl_panel, hide=True)
+            self.hpane.paneconfigure(self.insp_panel, hide=True)
+            root.attributes("-fullscreen", True)
+            note = tk.Label(self.cv, text="Space or a click plays   ·   Esc goes back", bg="#0b0b0e", fg=FG,
+                            font=UI_FONT, padx=14, pady=7)
+            note.place(relx=0.5, y=24, anchor="n")
+            root.after(2600, note.destroy)
+        self.redraw()
+        self.schedule_frame(200)
+
     def escape(self):
-        if self.crop_on:
+        if self.full:
+            self.toggle_full()
+        elif self.crop_on:
             self.toggle_crop()
         else:
             self.select(set())
@@ -3333,6 +3400,10 @@ class App:
         ShortcutsDialog(self)
 
     def build_ui(self):
+        self.guides = tk.StringVar(value=self.settings.get("guides", ""))
+        if self.guides.get() not in GUIDES:
+            self.guides.set(GUIDES[0])
+        self.full = None       # while the preview fills the screen: how the panels stood
         self.crop_on = False   # cropping: the box in the preview can be dragged
         self.snap = tk.BooleanVar(value=True)
         self.loop = tk.BooleanVar(value=True)
@@ -3343,6 +3414,7 @@ class App:
         # status bar at the very bottom: export progress
         st = ttk.Frame(self.root, style="Panel.TFrame", padding=(10, 4))
         st.pack(side="bottom", fill="x", padx=6, pady=(4, 6))
+        self.status_bar = st
         self.prog = ttk.Progressbar(st, length=160, maximum=100)
         self.prog_shown = False
         self.cap_btn = self.btn(st, "Cancel captions", self.cancel_captions,
@@ -3596,6 +3668,7 @@ class App:
                 ("Shift+Z", "Zoom to fit", self.zoom_fit),
                 ("Z", "Zoom to the selected clips", self.zoom_sel),
                 ("M", "Set a marker; on a marker: name it", self.add_marker),
+                ("F11", "Preview on the whole screen", self.toggle_full),
                 ("N", "Snapping on / off", lambda: self.snap.set(not self.snap.get()))]),
             ("Project", [
                 ("Ctrl+N", "New project", self.new_project),
@@ -3696,7 +3769,8 @@ class App:
         x1, y1 = self.to_cv(x, y)
         x2, y2 = self.to_cv(x + w, y + h)
 
-        tgt = None if self.crop_on else self.preview_target()
+        self.draw_guides()
+        tgt = None if self.crop_on or self.full else self.preview_target()
         if tgt:   # on-screen transform box of the selected clip (drag inside / corners)
             pts = self.clip_corners(tgt)
             cv.create_polygon(*[v for p in pts for v in p], outline="#ffffff", fill="", width=1,
@@ -3707,7 +3781,7 @@ class App:
             cx, cy = self.to_cv(*self.clip_geom(tgt)[:2])
             cv.create_line(cx - 7, cy, cx + 8, cy, fill="#ffffff")
             cv.create_line(cx, cy - 7, cx, cy + 8, fill="#ffffff")
-        if not self.crop_on:
+        if not self.crop_on or self.full:
             return
         cv.create_rectangle(x1, y1, x2, y2, outline=ACCENT, width=2)
         for hx, hy in ((x1, y1), (x2, y1), (x1, y2), (x2, y2)):
@@ -4470,6 +4544,7 @@ class App:
 
     def build_inspector(self):
         box = ttk.Frame(self.hpane, style="Panel.TFrame", padding=(12, 8, 4, 8))
+        self.insp_panel = box
         self.hpane.add(box, minsize=330, width=390, stretch="never")
         self.insp_kind = "v"          # tab shown: "v" (video / image), "a" or "c" (caption)
         self.insp_focus = None        # id of the clip last clicked
@@ -7132,9 +7207,11 @@ class App:
         return abs(x) <= w / 2 and abs(y) <= h / 2
 
     def hit(self, ex, ey):
-        """What a click on the preview grabs. While cropping: the crop box's corners (resize) or the
+        """What a click on the preview grabs (nothing in fullscreen). While cropping: the crop box's corners (resize) or the
         box itself (move). Else the selected clip's corners (scale) or the topmost clip's picture
         under the mouse (move)."""
+        if self.full:
+            return None, None
         if self.crop_on:
             x, y, w, h = self.crop
             for sx, sy, ax, ay in ((x, y, x + w, y + h), (x + w, y, x, y + h),
@@ -7178,6 +7255,9 @@ class App:
             self.add_media()
             return
         if not self.vw:
+            return
+        if self.full:
+            self.toggle_play()
             return
         kind, obj = self.hit(e.x, e.y)
         sx, sy = self.to_src(e.x, e.y)
@@ -8553,6 +8633,9 @@ class App:
                 os.remove(self.export_part)   # half a video is no use to anyone
             except (OSError, subprocess.TimeoutExpired):
                 pass
+        if self.full:
+            self.toggle_full()
+            self.root.update()
         self.keep_window()
         self.cancel_captions()   # whisper would go on without a window
         self.clear_recovery()
