@@ -73,10 +73,17 @@ fn start(app: &mut App) {
         Err(e) => log::error!("autosave is off: {e}"),
     }
     let days = app.settings.files.cache_days as u64;
-    if days > 0 {
-        app.jobs
-            .quietly(move |_| Ok(prune(&paths::cache_dir(), Duration::from_secs(days * 86400))), |_, _| {});
-    }
+    let most = (app.settings.files.cache_gb.max(0.1) as f64 * 1e9) as u64;
+    app.jobs.quietly(
+        move |_| {
+            if days > 0 {
+                prune(&paths::cache_dir(), Duration::from_secs(days * 86400));
+            }
+            limit(&paths::cache_dir(), most);
+            Ok(())
+        },
+        |_, _| {},
+    );
     if app.settings.general.forget_missing {
         let all: Vec<_> = app.memory.recent.iter().map(|r| r.path.clone()).collect();
         app.jobs.quietly(
@@ -104,6 +111,31 @@ pub(crate) fn prune(dir: &Path, age: Duration) -> u64 {
         }
     }
     freed
+}
+
+/// Deletes the oldest files below `dir` until the rest takes no more than `most` bytes.
+pub(crate) fn limit(dir: &Path, most: u64) {
+    fn collect(dir: &Path, out: &mut Vec<(SystemTime, u64, std::path::PathBuf)>) {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            match e.metadata() {
+                Ok(m) if m.is_dir() => collect(&e.path(), out),
+                Ok(m) => out.push((m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len(), e.path())),
+                Err(_) => {}
+            }
+        }
+    }
+    let mut files = vec![];
+    collect(dir, &mut files);
+    files.sort();
+    let mut all: u64 = files.iter().map(|f| f.1).sum();
+    for (_, size, path) in files {
+        if all <= most {
+            break;
+        }
+        if std::fs::remove_file(path).is_ok() {
+            all -= size;
+        }
+    }
 }
 
 /// At the end of every frame.
@@ -227,6 +259,11 @@ mod tests {
         std::fs::create_dir(dir.path().join("a")).unwrap();
         std::fs::write(dir.path().join("a/f"), [0; 7]).unwrap();
         assert_eq!(prune(dir.path(), Duration::from_secs(3600)), 0);
+        limit(dir.path(), 7);
+        assert!(dir.path().join("a/f").exists());
+        limit(dir.path(), 6);
+        assert!(!dir.path().join("a/f").exists());
+        std::fs::write(dir.path().join("a/f"), [0; 7]).unwrap();
         assert_eq!(prune(dir.path(), Duration::ZERO), 7);
     }
 
