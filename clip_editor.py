@@ -99,6 +99,7 @@ FONTS_DIR = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
 # default caption font: comes with q-edit (fonts/, SIL OFL), the free stand-in for Proxima Nova
 # Semibold, TikTok's "Classic" text style
 CAPTION_FONT = "Montserrat SemiBold"
+CAPTION_POS = -0.27   # where captions go, in frame heights above the middle
 FALLBACK_FONTS = ["Montserrat SemiBold", "Segoe UI Bold", "Arial Bold"]   # for missing fonts / letters
 # a few of the most common words, to tell English and Hungarian sentences apart
 EN_WORDS = set("""the a an and or but of to in on at for with is are was were be been it this that
@@ -1845,6 +1846,14 @@ class SlideField:
     """DaVinci-style number control on one grid row: label, optional slider, value box, reset.
     Drag the value box sideways to change it (Shift = fine, Ctrl = coarse), click it to type,
     use the wheel to nudge, double-click the slider or click the arrow to reset."""
+    typing = None   # closes the field that is being typed in, if any
+
+    @staticmethod
+    def finish():
+        """Applies a value that is still being typed: before another clip is selected, or it
+        would end up on that one."""
+        if SlideField.typing:
+            SlideField.typing(True)
 
     def __init__(self, parent, row, label, lo, hi, step, fmt, default, on_change, on_end,
                  slider=True):
@@ -1941,7 +1950,8 @@ class SlideField:
 
     def wheel(self, e):
         mul = 0.1 if e.state & 0x1 else (10 if e.state & 0x4 else 1)
-        self.set(self.value + (1 if e.delta > 0 else -1) * self.step * 4 * mul, end=True)
+        # no end: a run of notches is one undo step, closed after half a second of quiet
+        self.set(self.value + (1 if e.delta > 0 else -1) * self.step * 4 * mul)
         return "break"
 
     def edit(self):
@@ -1960,7 +1970,7 @@ class SlideField:
         def done(apply):
             if self.editor is None:
                 return
-            text, self.editor = en.get(), None
+            text, self.editor, SlideField.typing = en.get(), None, None
             en.destroy()
             if apply:
                 try:
@@ -1971,6 +1981,7 @@ class SlideField:
         en.bind("<KP_Enter>", lambda e: done(True))
         en.bind("<Escape>", lambda e: done(False))
         en.bind("<FocusOut>", lambda e: done(True))
+        SlideField.typing = done
 
 
 # ---------------------------------------------------------------- main window
@@ -2030,7 +2041,7 @@ class App:
         self.vtracks = [{"hidden": False}]
         self.atracks = [{"muted": False}]
         self.clips = []
-        self.sel = set()
+        self.sel, self.sel_drawn = set(), set()
         self.next_id = 1
         self.undo_stack, self.redo_stack = [], []
         self.vw = self.vh = 0
@@ -2192,13 +2203,19 @@ class App:
         out_entry = ttk.Entry(bar, textvariable=self.outsize, width=10, style="Small.TEntry")
         out_entry.pack(side="right", padx=(4, 14))
         out_entry.bind("<Return>", lambda e: self.root.focus_set())
+        out_entry.bind("<FocusIn>", lambda e: setattr(self, "size_before", self.snapshot()))
+        out_entry.bind("<FocusOut>", lambda e: self.size_before and self.add_undo(self.size_before))
+        self.size_before = None
         Tip(out_entry, "Output size, e.g. 1080x1920. Blank = crop size")
         ttk.Label(bar, text="Size", style="Muted.TLabel").pack(side="right")
         self.ratio = tk.StringVar(value="Free")
+        self.ratio_was = "Free"
+        self.ratio.trace_add("write", lambda *a: self.root.after_idle(
+            lambda: setattr(self, "ratio_was", self.ratio.get())))
         cb = ttk.Combobox(bar, textvariable=self.ratio, values=list(RATIOS), width=5,
                           state="readonly", takefocus=False, style="Small.TCombobox")
         cb.pack(side="right", padx=(4, 12))
-        cb.bind("<<ComboboxSelected>>", lambda e: (self.apply_ratio(), self.root.focus_set()))
+        cb.bind("<<ComboboxSelected>>", lambda e: self.pick_ratio())
         ttk.Label(bar, text="Crop", style="Muted.TLabel").pack(side="right")
 
     def save_ripple(self):
@@ -2326,7 +2343,14 @@ class App:
 
         self.keys = {k: fn for _, rows in self.shortcuts() for names, _, fn in rows if fn
                      for k in names.split(" / ")}
+        self.keys_typing = {self.keys[k] for k in ("Ctrl+N", "Ctrl+O", "Ctrl+S", "Ctrl+Shift+S",
+                                                   "Ctrl+I", "Ctrl+E", "F1")}
         self.root.bind("<KeyPress>", self.on_key)
+        for k in "oein":   # Tk's own Emacs-like keys would run too (Ctrl+O adds a line, ...)
+            self.root.unbind_class("Text", f"<Control-{k}>")
+        # the wheel scrolls the panel; it must not change a list it happens to pass over
+        self.root.unbind_class("TCombobox", "<MouseWheel>")
+        self.root.bind_class("TCombobox", "<<ComboboxSelected>>", self.on_picked)
         self.update_range()
         self.setup_dnd()
 
@@ -2390,6 +2414,12 @@ class App:
                 ("F1", "This list", self.show_shortcuts)]),
         ]
 
+    def on_picked(self, e):
+        """After a pick from a list the keyboard goes back to the timeline."""
+        e.widget.selection_clear()
+        if e.widget.winfo_toplevel() is self.root:
+            self.root.focus_set()
+
     KEY_NAMES = {"space": "Space", "comma": ",", "period": ".", "plus": "+", "equal": "+",
                  "KP_Add": "+", "minus": "-", "KP_Subtract": "-", "Delete": "Del",
                  "BackSpace": "Backspace", "Escape": "Esc"}
@@ -2397,9 +2427,9 @@ class App:
     def on_key(self, e):
         """Window shortcuts, except while typing: in any text box (the Caption box is a tk.Text)
         keys like Backspace, the arrows and Space edit the text instead."""
-        if isinstance(e.widget, (tk.Entry, ttk.Entry, tk.Text, tk.Spinbox, ttk.Spinbox)) \
-                or self.export_proc:
-            return None
+        w = e.widget
+        typing = isinstance(w, (tk.Entry, ttk.Entry, tk.Text, tk.Spinbox, ttk.Spinbox)) and not (
+            isinstance(w, ttk.Combobox) and str(w.cget("state")) == "readonly")
         # the letter is compared without case and Shift is read from the key itself, so Caps Lock
         # doesn't turn Ctrl+Z into Ctrl+Shift+Z
         key = self.KEY_NAMES.get(e.keysym, e.keysym.upper() if len(e.keysym) == 1 else e.keysym)
@@ -2407,8 +2437,14 @@ class App:
         fn = self.keys.get(mods + ("Shift+" if e.state & 0x1 else "") + key)
         if not fn and key in "+-,.":   # Shift is only how some keyboards type these
             fn = self.keys.get(mods + key)
-        if not fn:
+        if not fn or typing and fn not in self.keys_typing:
             return None
+        edit = self.drag or (self.tdrag if self.tdrag and self.tdrag["mode"] != "scrub" else None)
+        if edit:   # in the middle of a mouse edit: Esc takes it back, other keys wait
+            if key == "Esc" and "before" in edit:
+                self.drag = self.tdrag = self.trim_t = None
+                self.restore(edit["before"])
+            return "break"
         fn()
         return "break"
 
@@ -2446,8 +2482,8 @@ class App:
                            text=f"{self.vw} x {self.vh}\nDrop or import media", fill=MUTED,
                            font=UI_FONT, justify="center")
         elif self.frame is not None:
-            key = (id(self.frame), self.dw, self.dh)
-            if key != self.photo_key:
+            key = (self.frame, self.dw, self.dh)   # the picture itself: an id can be used again
+            if self.photo_key is None or key[0] is not self.photo_key[0] or key[1:] != self.photo_key[1:]:
                 img = self.frame
                 if img.size != (self.dw, self.dh):
                     img = img.resize((self.dw, self.dh), Image.BILINEAR)
@@ -2532,6 +2568,13 @@ class App:
         return any(c["kind"] == "a" and not self.atracks[c["track"]]["muted"]
                    and c["start"] < re and c["start"] + c["dur"] > rs for c in self.clips)
 
+    def is_video(self, c):
+        """A clip with moving pictures (not an image, a caption or sound)."""
+        return c["kind"] == "v" and "caption" not in c and not self.media[c["path"]]["image"]
+
+    def has_video(self):
+        return any(self.is_video(c) for c in self.clips)
+
     def linked(self, c):
         if not c["link"]:
             return {c["id"]}
@@ -2541,30 +2584,47 @@ class App:
         return next(c for c in self.clips if c["id"] == i)
 
     def snapshot(self):
+        """Everything an edit can change, for undo."""
+        self.insp_commit()    # typing or a slider still open: that was its own step, before this
         self.cut_links = {}   # one edit: old link -> link of the pieces cut off it (clear_range)
-        return copy.deepcopy((self.clips, self.vtracks, self.atracks, (self.vw, self.vh, self.crop)))
+        return copy.deepcopy((self.clips, self.vtracks, self.atracks,
+                              (self.vw, self.vh, self.crop, self.pfps, self.ratio.get(),
+                               self.outsize.get())))
 
     def restore(self, snap):
         self.clips, self.vtracks, self.atracks, frame = copy.deepcopy(snap)
         if frame[:2] != (self.vw, self.vh):
-            self.vw, self.vh, self.crop = frame
             self.frame = None
-            self.redraw()
+        self.vw, self.vh, crop, self.pfps, ratio, outsize = frame
+        for var, value in ((self.ratio, ratio), (self.outsize, outsize)):
+            if var.get() != value:
+                var.set(value)   # re-shapes the crop, which is why that comes after
+        self.crop = crop
+        self.redraw()
         self.after_edit()
 
+    def add_undo(self, before):
+        """One undo step, unless nothing changed."""
+        if before != self.snapshot():
+            self.undo_stack.append(before)
+            del self.undo_stack[:-100]
+            self.redo_stack.clear()
+
     def commit(self, before):
-        self.undo_stack.append(before)
-        del self.undo_stack[:-100]
-        self.redo_stack.clear()
+        self.add_undo(before)
         self.after_edit()
 
     def undo(self):
+        SlideField.finish()
+        self.insp_commit()
         if self.undo_stack:
             self.pause()
             self.redo_stack.append(self.snapshot())
             self.restore(self.undo_stack.pop())
 
     def redo(self):
+        SlideField.finish()
+        self.insp_commit()
         if self.redo_stack:
             self.pause()
             self.undo_stack.append(self.snapshot())
@@ -2850,6 +2910,9 @@ class App:
             self.vw, self.vh = (m and m.get("size")) or (1920, 1080)
             self.crop = [0.0, 0.0, float(self.vw), float(self.vh)]
             self.apply_ratio()
+        if not self.has_video():
+            self.pfps = next((self.media[n["path"]]["fps"] for n in sorted(
+                new, key=lambda n: n["start"]) if self.is_video(n)), self.pfps)
         for n in new:
             tracks = self.tracks(n["kind"])
             while len(tracks) <= n["track"]:
@@ -2878,6 +2941,7 @@ class App:
         self.commit(before)
 
     def select(self, ids):
+        SlideField.finish()
         self.sel = set(ids)
         self.draw_timeline()
 
@@ -2953,7 +3017,10 @@ class App:
                                             fg=FG, insertbackground=FG, relief="flat",
                                             font=UI_FONT, padx=6, pady=4, undo=False)
                     self.cap_text.grid(row=r, column=0, columnspan=4, sticky="ew", pady=(2, 2))
+                    self.cap_shown = None   # id of the caption in the box
                     self.cap_text.bind("<KeyRelease>", lambda e: self.cap_typed())
+                    self.cap_text.bind("<FocusOut>", lambda e: self.root.after_idle(
+                        lambda: self.refresh_inspector(force=True)))
                     self.cap_text.bind("<Control-z>", lambda e: (self.undo(), "break")[1])
                     r += 1
                     ttk.Label(body, text="Enter makes a new line; Ctrl+Z undoes.",
@@ -3048,6 +3115,7 @@ class App:
         return chosen
 
     def set_insp_tab(self, kind):
+        SlideField.finish()
         self.insp_kind = kind
         self.refresh_inspector(force=True)
 
@@ -3111,10 +3179,14 @@ class App:
             self.font_box.config(values=names)
             want = cp(c, "font")
             self.font_var.set(want if want in installed_fonts() else f"{want} (not installed)")
-        if self.insp_kind == "c" and self.root.focus_get() is not self.cap_text:
-            if self.cap_text.get("1.0", "end-1c") != c["caption"]:
+            # while typing the box is only refilled when it is about another caption or the text
+            # changed behind its back (undo), so spaces at the end and an emptied box stay
+            box = self.cap_text.get("1.0", "end-1c")
+            typing = self.root.focus_get() is self.cap_text and self.cap_shown == c["id"]
+            if box != c["caption"] and not (typing and box.strip() in ("", c["caption"])):
                 self.cap_text.delete("1.0", "end")
                 self.cap_text.insert("1.0", c["caption"])
+            self.cap_shown = c["id"]
 
     def set_prop(self, c, key, value):
         if value == CLIP_DEFAULTS[key]:
@@ -3166,7 +3238,7 @@ class App:
         run of typing, like a slider)."""
         clips = self.insp_clips("c")
         text = self.cap_text.get("1.0", "end-1c").strip()
-        if not clips or not text or clips[0]["caption"] == text:
+        if not clips or not text or clips[0]["caption"] == text or self.cap_shown != clips[0]["id"]:
             return
         if self.insp_before is None:
             self.insp_before = self.snapshot()
@@ -3202,8 +3274,6 @@ class App:
 
     def insp_end(self):
         """A slider / value drag ended: close the undo step and fetch the exact frame."""
-        if self.insp_job:
-            self.root.after_cancel(self.insp_job)
         self.insp_commit()
         if not self.player:
             self.schedule_frame(150)
@@ -3223,12 +3293,13 @@ class App:
         self.schedule_frame(450)
 
     def insp_commit(self):
-        self.insp_job = None
+        """Closes the open run of inspector changes: they become one undo step."""
+        if self.insp_job:
+            self.root.after_cancel(self.insp_job)
+            self.insp_job = None
         if self.insp_before is not None:
             before, self.insp_before = self.insp_before, None
-            self.undo_stack.append(before)
-            del self.undo_stack[:-100]
-            self.redo_stack.clear()
+            self.add_undo(before)
 
     def insp_reset(self, kind):
         clips = self.insp_clips(kind)
@@ -3238,11 +3309,14 @@ class App:
         keys = {k for _, rows in self.INSPECTOR[kind] for k, *_ in rows} | {"keep_pitch"}
         keys |= {"highlight", "hl_color", "font"} if kind == "c" else set()
         keys |= {"flip_h", "flip_v"} if kind == "v" else set()
+        keys -= {"pos_y"} if kind == "c" else set()   # captions belong near the bottom
         ids = {i for c in clips for i in self.linked(c)}
         self.set_speed([c for c in self.clips if c["id"] in ids], 100.0)   # back to full length
         for c in clips:
             for k in keys:
                 c.pop(k, None)
+            if "words" in c:
+                c["pos_y"] = float(round(self.vh * CAPTION_POS))
         self.commit(before)
         self.refresh_inspector(force=True)
 
@@ -3321,6 +3395,9 @@ class App:
         if self.tl_job:
             self.root.after_cancel(self.tl_job)
             self.tl_job = None
+        if self.sel != self.sel_drawn:   # the preview shows a box around the selected clip
+            self.sel_drawn = set(self.sel)
+            self.redraw()
         c = self.tl
         c.delete("all")
         w, h = max(c.winfo_width(), 1), max(c.winfo_height(), 1)
@@ -3629,12 +3706,13 @@ class App:
             self.draw_timeline_soon()
 
     def on_tl_press(self, e):
+        SlideField.finish()
         self.root.focus_set()
         self.tdrag = None
         r = self.height_edge(e.x, e.y)
         if r:
             self.tdrag = {"mode": "height", "kind": r[0], "i": r[1], "y": e.y,
-                          "h0": r[3] - r[2]}
+                          "h0": r[3] - r[2], "before": self.snapshot()}
             return
         if not self.clips:
             return
@@ -3650,11 +3728,11 @@ class App:
             if r:
                 px0, py0, px1, py1 = self.pill_box(r[2], r[3])
                 if px0 <= e.x <= px1 and py0 <= e.y <= py1:
-                    tr = self.tracks(r[0])[r[1]]
+                    before, tr = self.snapshot(), self.tracks(r[0])[r[1]]
                     key = "hidden" if r[0] == "v" else "muted"
                     tr[key] = not tr[key]
+                    self.commit(before)
                     self.restart_if_playing()
-                    self.after_edit()
             return
         cl, part = self.clip_at(e.x, e.y)
         additive = e.state & 0x0005
@@ -3791,7 +3869,9 @@ class App:
                 self.schedule_frame()
             return
         self.trim_t = None
-        if d.get("moved"):
+        if d["mode"] == "height":
+            self.add_undo(d["before"])
+        elif d.get("moved"):
             if d["mode"] in ("left", "right"):   # trimmed by hand: stop stretching it
                 for i in d["orig"]:
                     self.by_id(i).pop("fill", None)
@@ -4663,9 +4743,7 @@ class App:
                 self.apply_ratio()
             # the first real video sets the project's frame rate (export "Source"), whether or
             # not the frame size was picked already in the Projects window
-            if m["video"] and not m["image"] and not any(
-                    c["kind"] == "v" and "caption" not in c and not self.media[c["path"]]["image"]
-                    for c in self.clips):
+            if m["video"] and not m["image"] and not self.has_video():
                 self.pfps = m["fps"]
 
             def end_of(kind, i):
@@ -4826,6 +4904,13 @@ class App:
             return size[0] / size[1]
         return RATIOS[self.ratio.get()]
 
+    def pick_ratio(self):
+        new, before = self.ratio.get(), self.snapshot()
+        before = before[:3] + (before[3][:4] + (self.ratio_was, before[3][5]),)
+        self.ratio_was = new
+        self.apply_ratio()
+        self.add_undo(before)
+
     def on_outsize(self):
         try:
             if parse_size(self.outsize.get()):
@@ -4940,6 +5025,7 @@ class App:
                                "scale": "sizing"}.get(kind, ""))
 
     def on_press(self, e):
+        SlideField.finish()
         self.root.focus_set()
         if not self.vw:
             return
@@ -4961,7 +5047,8 @@ class App:
             self.prefetch_sources()
             self.redraw()
         elif kind:
-            self.drag = {"mode": kind, "anchor": obj, "sx": sx, "sy": sy, "crop": list(self.crop)}
+            self.drag = {"mode": kind, "anchor": obj, "sx": sx, "sy": sy, "crop": list(self.crop),
+                         "before": self.snapshot()}
 
     def on_drag(self, e):
         d = self.drag
@@ -5006,13 +5093,17 @@ class App:
             self.commit(d["before"])
             self.refresh_inspector(force=True)
         elif d:
+            if d["mode"] in ("move", "resize"):
+                self.add_undo(d["before"])
             self.redraw()
 
     def resize_crop(self, anchor, sx, sy):
         ax, ay = anchor
         sx = min(max(sx, 0), self.vw)
         sy = min(max(sy, 0), self.vh)
-        right, down = sx >= ax, sy >= ay
+        # to the side of the fixed corner where the mouse is, if there is any room
+        right = self.vw - ax >= MIN_CROP if sx >= ax else ax < MIN_CROP
+        down = self.vh - ay >= MIN_CROP if sy >= ay else ay < MIN_CROP
         maxw = self.vw - ax if right else ax
         maxh = self.vh - ay if down else ay
         w, h = abs(sx - ax), abs(sy - ay)
@@ -5289,7 +5380,7 @@ class App:
         for a, b, text, ws in caps:
             c = {"id": self.new_id(), "kind": "v", "track": track, "path": path, "start": a,
                  "inp": 0.0, "dur": max(b - a, MIN_CLIP), "link": None, "caption": text,
-                 "pos_y": float(-round(self.vh * 0.27)),
+                 "pos_y": float(round(self.vh * CAPTION_POS)),
                  "words": [[round(wa - a, 3), round(wb - a, 3), w] for wa, wb, w in ws]}
             new.append(c)
         self.clips += new
@@ -5665,6 +5756,7 @@ class App:
         self.crop = [0.0, 0.0, 0.0, 0.0]
         self.ratio.set("Free")
         self.outsize.set("")
+        self.size_before = None
         self.frame = None
         self.undo_stack.clear()
         self.redo_stack.clear()
