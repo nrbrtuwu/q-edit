@@ -218,6 +218,14 @@ pub(super) fn draw(cx: &Cx, paint: &Painter, textures: &mut Textures, row: &Row,
                 picture(cx, paint, textures, c, if low { r } else { p.body }, fill, on);
             }
             let plate = low.then(|| paint.add(egui::Shape::Noop));
+            // on low clips the name starts after the transition, which has the whole height there
+            let mut seen = seen;
+            if p.body.height() < 10.0
+                && let Some(over) = transition_rect(m, row, c, true, cx.s.clip_names)
+                && over.right() + 30.0 < r.right()
+            {
+                seen.min.x = seen.min.x.max(over.right());
+            }
             let end = strip(cx, paint, c, p, seen, ink, row.track);
             if let Some(plate) = plate.filter(|_| end > seen.left()) {
                 let place = Rect::from_x_y_ranges(seen.left()..=end, r.y_range());
@@ -265,6 +273,8 @@ fn words(cx: &Cx, paint: &Painter, r: Rect, seen: Rect, x: &Text, ink: Color32) 
     let text = if text.is_empty() { "Empty text".to_owned() } else { text };
     let mut job = LayoutJob::simple(text, theme::small(), ink, area.width());
     job.wrap.max_rows = ((area.height() + 2.0) / 14.0).floor().max(1.0) as usize;
+    // a single line is filled to its end, several break between words
+    job.wrap.break_anywhere = job.wrap.max_rows == 1;
     let g = paint.layout_job(job);
     let y = if g.rows.len() < 2 && r.height() < 36.0 {
         w::middle(paint, r, g.size().y)

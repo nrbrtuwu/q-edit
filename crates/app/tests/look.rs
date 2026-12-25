@@ -5,6 +5,7 @@ use q_edit::icons::Icon;
 use q_edit::theme::{self, theme};
 use q_edit::widgets::{self as w, *};
 use q_edit::{App, Dialog, Panel, Tone, testing, testing::Stage};
+use qedit_core::captions;
 use qedit_core::{Color, Meta, Prop, Source, Time, TrackKind, Unit};
 use std::borrow::Cow;
 use std::time::{Duration, Instant};
@@ -46,20 +47,28 @@ fn settle(s: &mut Stage) {
     s.run();
 }
 
-/// The sample with a grade, a style for the captions and a moving title, as in the pictures of the README.
+/// The sample as in the pictures of the README: a grade, styled captions, the logo in a corner, a bigger title.
 fn showcase(app: &mut App) {
     let mut p = testing::sample();
-    {
-        let seq = p.seq_mut();
-        for c in &mut seq.video[2].clips {
-            if let Source::Text(t) = &mut c.source {
-                t.size *= if t.caption { 1.0 } else { 1.5 };
-            }
-        }
-        let c = &mut seq.video[0].clips[0];
-        for (prop, v) in [(Prop::Contrast, 12.0), (Prop::Saturation, 18.0), (Prop::Temperature, 14.0)] {
-            c.props.set(prop, Time::ZERO, v);
-        }
+    let texts = |p: &qedit_core::Project, caption: bool| -> Vec<qedit_core::ClipId> {
+        let all = p.seq().video[2].clips.iter();
+        all.filter(|c| c.is_caption() == caption).map(|c| c.id).collect()
+    };
+    let style = |name: &str| captions::styles().into_iter().find(|s| s.name == name).expect("a style");
+    let (small, big) = (texts(&p, true), texts(&p, false));
+    captions::apply_style(&mut p, &small, &style("Classic"), true);
+    captions::apply_style(&mut p, &big, &style("Title"), false);
+    let seq = p.seq_mut();
+    if let Source::Text(t) = &mut seq.video[2].clips[5].source {
+        t.size *= 2.0;
+    }
+    for (prop, v) in [(Prop::Contrast, 12.0), (Prop::Saturation, 18.0), (Prop::Temperature, 14.0)] {
+        seq.video[0].clips[0].props.set(prop, Time::ZERO, v);
+    }
+    let logo = &mut seq.video[1].clips[1];
+    (logo.start, logo.dur) = (Time::from_secs(13.0), Time::from_secs(17.0));
+    for (prop, v) in [(Prop::Zoom, 22.0), (Prop::PosX, 800.0), (Prop::PosY, 380.0)] {
+        logo.props.set(prop, Time::ZERO, v);
     }
     app.set_project(p, Some("C:/Videos/Wander.qedit".into()));
     app.status.card = "AMD Radeon RX 9060 XT".into();
@@ -213,15 +222,99 @@ const ATLAS: &[Shot] = &[
     ("menu-timeline", FULL, 1.0, |s| s.click("Timeline")),
 ];
 
+fn seek(s: &mut Stage, secs: f64) {
+    s.app().seek(Time::from_secs(secs));
+    s.run();
+}
+
+/// The pictures of docs/images, twice as large as they are shown.
+const README: &[Shot] = &[
+    ("readme-main", FULL, 2.0, |_| {}),
+    ("readme-captions", FULL, 2.0, |s| {
+        at(s, "Captions");
+        pick(s, TrackKind::Video, 2, 2);
+        seek(s, 7.4);
+    }),
+    ("readme-colour", FULL, 2.0, |s| {
+        at(s, "Colour");
+        pick(s, TrackKind::Video, 0, 1);
+        seek(s, 11.0);
+        let id = s.app().ed.project().seq().video[0].clips[1].id;
+        s.app().ed.edit("Grade", |p| {
+            let c = p.seq_mut().clip_mut(id).expect("the sea");
+            for (prop, v) in [
+                (Prop::LiftB, 0.06),
+                (Prop::LiftR, -0.04),
+                (Prop::GainR, 0.09),
+                (Prop::GainB, -0.06),
+                (Prop::Contrast, 14.0),
+                (Prop::Saturation, 10.0),
+            ] {
+                c.props.set(prop, Time::ZERO, v);
+            }
+        });
+    }),
+    ("readme-sound", FULL, 2.0, |s| {
+        at(s, "Audio");
+        pick(s, TrackKind::Audio, 1, 0);
+        seek(s, 17.0);
+        run(s, "zoom-fit");
+    }),
+    ("readme-export", FULL, 2.0, |s| {
+        seek(s, 22.5);
+        at(s, "Export");
+        run(s, "zoom-fit");
+    }),
+    ("readme-timeline", FULL, 2.0, |s| {
+        let t = &mut s.app().settings.timeline;
+        (t.video_height, t.audio_height) = (150.0, 120.0);
+        s.app().dock.maximize(Some(Panel::Timeline));
+        s.run();
+        pick(s, TrackKind::Video, 0, 4);
+        seek(s, 22.5);
+        run(s, "zoom-fit");
+    }),
+];
+
+#[test]
+#[ignore = "makes the pictures of the README"]
+fn readme() {
+    render(README);
+    let mut s = Stage::sized(vec2(FULL.0, FULL.1), 2.0, recent);
+    s.picture("readme-start");
+}
+
+/// A start screen with projects.
+fn recent(app: &mut App) {
+    let videos = [
+        ("Wander", "dawn_mountains", 400),
+        ("Harbour at night", "city_night", 9_000),
+        ("Northern lights", "northern_lights", 90_000),
+        ("Shorts, forest", "forest_fog", 700_000),
+        ("Two weeks by the sea", "sunset_ocean", 1_900_000),
+        ("Above the clouds", "above_clouds", 5_000_000),
+    ];
+    for (name, video, age) in videos {
+        let path: std::path::PathBuf = format!("C:/Videos/Travel/{name}.qedit").into();
+        poster(video, &q_edit::files::poster(&path));
+        let opened = q_edit::files::now() - age;
+        app.memory.recent.push(q_edit::settings::Recent { path, opened });
+    }
+}
+
 #[test]
 #[ignore = "makes pictures to look at"]
 fn atlas() {
+    render(ATLAS);
+}
+
+fn render(shots: &[Shot]) {
     let only = std::env::var("QEDIT_LOOK").unwrap_or_default();
     let wanted = |n: &str| {
         only.is_empty()
             || only.split(',').any(|o| o.strip_suffix('=').map_or(n.starts_with(o), |exact| n == exact))
     };
-    for (name, size, scale, how) in ATLAS.iter().filter(|a| wanted(a.0)) {
+    for (name, size, scale, how) in shots.iter().filter(|a| wanted(a.0)) {
         let made = std::panic::catch_unwind(|| {
             let mut s = Stage::with_gpu(vec2(size.0, size.1), *scale, showcase);
             how(&mut s);
