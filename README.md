@@ -23,7 +23,7 @@
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
-![The q-edit window: preview with a caption, inspector, and a timeline with four video and three audio tracks](docs/images/main.png)
+![The q-edit window: media, viewer with a caption, inspector, and a timeline with three video and three audio tracks](docs/images/main.png)
 
 ## Why q-edit
 
@@ -39,7 +39,7 @@ same description of your timeline. Speech recognition runs on your own machine w
 
 ![Captions on a video, with the spoken word highlighted](docs/images/captions.gif)
 
-![The caption inspector: text, highlight, font, style, colours and position](docs/images/captions.png)
+![The captions workspace: the list of captions, the viewer and the styles in the inspector](docs/images/captions.png)
 
 | | |
 | --- | --- |
@@ -52,6 +52,8 @@ same description of your timeline. Speech recognition runs on your own machine w
 
 ### Timeline and editing
 
+![The timeline filling the window, with filmstrips and waveforms](docs/images/timeline.png)
+
 | | |
 | --- | --- |
 | **Tracks** | Any number of video and audio tracks, with filmstrips and waveforms; name, lock, mute, hide or solo them. |
@@ -63,7 +65,7 @@ same description of your timeline. Speech recognition runs on your own machine w
 
 ### Picture and colour
 
-![A clip selected with its colour settings open in the inspector](docs/images/colour.png)
+![The colour workspace: scopes, viewer, colour wheels and sliders](docs/images/colour.png)
 
 | | |
 | --- | --- |
@@ -74,7 +76,7 @@ same description of your timeline. Speech recognition runs on your own machine w
 
 ### Sound
 
-![The audio inspector with volume, voice clean-up and fades, and three audio tracks on the timeline](docs/images/sound.png)
+![The audio workspace: timeline and mixer, with the sound settings of a clip in the inspector](docs/images/sound.png)
 
 | | |
 | --- | --- |
@@ -86,8 +88,8 @@ same description of your timeline. Speech recognition runs on your own machine w
 
 <table>
   <tr>
-    <td width="44%" valign="top"><img src="docs/images/export.png" alt="The export window with presets by purpose and the detailed options"></td>
-    <td width="56%" valign="top"><img src="docs/images/start.png" alt="The start window with recent projects and project shapes"></td>
+    <td width="50%" valign="top"><img src="docs/images/export.png" alt="The export workspace with presets by purpose and the detailed options"></td>
+    <td width="50%" valign="top"><img src="docs/images/start.png" alt="The start window with recent projects and project shapes"></td>
   </tr>
 </table>
 

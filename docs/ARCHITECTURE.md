@@ -123,7 +123,7 @@ it with everything it started; none of that waits.
 - `commands.rs`: every action is a `Cmd { id, name, menu, icon, keys, run, on, checked }`. Menus, toolbars, context menus, the
   command search (Ctrl+K) and the shortcut editor are all made from this table. Each module brings its own `CMDS`.
 - `panels/`: one file or folder per panel, `pub fn show(app: &mut App, ui: &mut Ui)`. Panels can be docked anywhere
-  (egui_tiles); workspaces (Edit, Color, Audio, Captions, Export) are saved arrangements.
+  (egui_tiles); workspaces (Edit, Colour, Audio, Captions, Export) are saved arrangements.
 - `widgets/`: q-edit's own controls. Panels use these, never plain egui buttons or sliders, so everything looks alike.
 - `theme.rs`: all colours, sizes and fonts. No colour is written anywhere else.
 
