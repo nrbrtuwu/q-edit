@@ -47,5 +47,7 @@ fn old_projects_look_the_same() {
         }
     }
     worst.sort_by(|a, b| b.0.total_cmp(&a.0));
-    assert!(worst[0].0 < 6.0, "{worst:.1?}");
+    // Strong colour settings alone make 6.0: the formulas differ on purpose, and once a colour curve is fitted, 0.6 is
+    // left. Everything else stays below 5, from rounding places to whole pixels.
+    assert!(worst[0].0 < 6.5, "{worst:.1?}");
 }

@@ -12,9 +12,9 @@ first click to the file), `parity.rs`, `old.rs` (projects of version 2), `robust
 | Start from a video, which sets size and frame rate | done, tested: "Start from your files", or drop them on the start screen |
 | Drop files, folders and subtitles from Explorer | done; import tested, the drag itself read |
 | Open, save, save as, recent projects | done, tested |
-| Opening projects of version 1 and 2 | done, tested against pictures rendered by version 2: size, place, rotation, crop, flips, speed, captions, blur boxes, transitions. Colours differ slightly, see below |
+| Opening projects of version 1 and 2 | done, tested against 18 pictures rendered by version 2 (zoom, place, crop, flip, speed, captions, a blur box, a slide): places agree within a pixel, colours differ slightly, see below |
 | Recovery after a crash | done, tested: belongs to its project again, and is no longer offered once it is saved |
-| Missing files stay and can be found again | done; keeping them is tested, the window read |
+| Missing files stay and can be found again | done; keeping them and finding them in another folder is tested, the window read |
 | Templates with clips that grow with the video | done, tested, with a picture |
 | Project size and frame rate can be changed later | done, read |
 | .qedit files open with a double click | in the installer, not tried |
@@ -70,9 +70,11 @@ first click to the file), `parity.rs`, `old.rs` (projects of version 2), `robust
 |---|---|
 | Auto captions, 24 languages or automatic | done, tested in English |
 | Short or long, model, language, style | done; the same choices are in the preferences |
-| Word highlight, styles, outline, box, upper case | done, tested against version 2 |
+| Word highlight | done, read; the comparison with version 2 has it switched off |
+| Outline, box, upper case, fonts | done, tested against version 2 |
+| Ready-made styles | done, read |
 | Pop, slide up, word by word | word by word tested against version 2, the others read |
-| List with find and replace, merge | done, tested next to the code |
+| List with find and replace, merge | done, read |
 | .srt and .vtt in and out | done, tested |
 | Text (T), ready for typing | done, tested |
 
@@ -84,7 +86,7 @@ first click to the file), `parity.rs`, `old.rs` (projects of version 2), `robust
 | MP4, MKV, WebM, MOV, GIF, sound only, target size | done, tested |
 | Subtitle file beside the video | done, tested |
 | Save the picture at the playhead | done, read |
-| Nothing left behind after cancelling | done, tested |
+| Nothing left behind after cancelling or closing q-edit | done, tested |
 | Command line | done, tested: `q-edit render project.qedit film.mp4` |
 
 ## Keys that changed
