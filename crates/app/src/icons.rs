@@ -1,4 +1,7 @@
-//! q-edit's own icons, assets/icons/*.svg: white lines on a 20 x 20 grid, tinted when drawn.
+//! q-edit's own icons, assets/icons/*.svg: white lines on a 20 x 20 grid, tinted when drawn. docs/ICONS.md has the rules.
+
+use resvg::tiny_skia::{Pixmap, Transform};
+use resvg::usvg::{Options, Tree};
 
 macro_rules! icons {
     ($($id:ident $file:literal)*) => {
@@ -213,4 +216,39 @@ icons! {
     Inspector "inspector"
     Minimize "minimize"
     Maximize "maximize"
+}
+
+impl Icon {
+    /// The icon at `px` x `px` pixels as opacity, 0 to 255: make a white picture of it and tint that when drawing.
+    /// Takes less than a millisecond, so keep the result.
+    pub fn mask(self, px: u32) -> Vec<u8> {
+        fitted(self.svg(), px)
+    }
+}
+
+/// Draws an svg, moved by up to half a pixel to where its lines are sharpest. Nobody sees the shift, but at 16 and 20
+/// pixels it decides whether a line is one bright pixel wide or two grey ones.
+pub fn fitted(svg: &[u8], px: u32) -> Vec<u8> {
+    let tree = Tree::from_data(svg, &Options::default()).expect("a test reads every icon");
+    let scale = px as f32 / tree.size().width();
+    let draw = |x: f32, y: f32| -> Vec<u8> {
+        let mut map = Pixmap::new(px, px).expect("a size above 0");
+        resvg::render(&tree, Transform::from_row(scale, 0.0, 0.0, scale, x, y), &mut map.as_mut());
+        map.pixels().iter().map(|p| p.alpha()).collect()
+    };
+    // the same ink gives the highest sum of squares when it fills whole pixels
+    let sharpness = |mask: &[u8]| mask.iter().map(|&a| (a as f32).powi(2)).sum::<f32>();
+    let sharpest = |draw: &dyn Fn(f32) -> Vec<u8>| {
+        let mut best = (0.0, sharpness(&draw(0.0)));
+        for shift in [0.1, -0.1, 0.2, -0.2, 0.3, -0.3, 0.4, -0.4, 0.5] {
+            let found = sharpness(&draw(shift));
+            if found > best.1 * 1.01 {
+                best = (shift, found);
+            }
+        }
+        best.0
+    };
+    let x = sharpest(&|x| draw(x, 0.0));
+    let y = sharpest(&|y| draw(x, y));
+    draw(x, y)
 }

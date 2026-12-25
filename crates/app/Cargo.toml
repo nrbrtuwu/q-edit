@@ -21,6 +21,7 @@ image.workspace = true
 log.workspace = true
 parking_lot.workspace = true
 pollster.workspace = true
+resvg.workspace = true
 rfd.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -29,4 +30,5 @@ windows-sys.workspace = true
 
 [dev-dependencies]
 egui_kittest.workspace = true
+rustybuzz.workspace = true
 tempfile.workspace = true
