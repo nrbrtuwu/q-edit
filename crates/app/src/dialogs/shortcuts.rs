@@ -10,6 +10,8 @@ use std::borrow::Cow;
 #[derive(Default)]
 pub struct Shortcuts {
     filter: String,
+    /// Of the whole list, so that the window doesn't jump while someone types.
+    height: f32,
 }
 
 /// A title, then names with their keys.
@@ -47,8 +49,9 @@ impl Dialog for Shortcuts {
             }
         }
         ui.add_space(6.0);
-        let height = (ui.ctx().content_rect().height() - 220.0).clamp(200.0, 560.0);
-        ScrollArea::vertical().max_height(height).auto_shrink([false, false]).show(ui, |ui| {
+        let height = (ui.ctx().content_rect().height() - 170.0).clamp(200.0, 640.0);
+        let area = ScrollArea::vertical().max_height(height).auto_shrink([false, true]);
+        let list = area.show(ui, |ui| {
             const COLS: usize = 3;
             let width = (ui.available_width() - 2.0 * 28.0) / COLS as f32;
             let lines = |g: &Group| g.1.len() as f32 + 1.8;
@@ -95,6 +98,8 @@ impl Dialog for Shortcuts {
                 }
             });
         });
+        self.height = self.height.max(list.inner_rect.height());
+        ui.add_space(self.height - list.inner_rect.height());
         true
     }
 }

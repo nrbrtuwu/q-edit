@@ -64,8 +64,6 @@ fn start_and_overlays() {
             app.memory.recent.push(q_edit::settings::Recent { path, opened });
         }
     });
-    std::thread::sleep(std::time::Duration::from_millis(400));
-    s.run();
     s.picture("start");
     let mut s = Stage::new(|_| {});
     s.picture("start-first");

@@ -11,8 +11,8 @@ use egui::{
     pos2, vec2,
 };
 use egui_tiles::{
-    Behavior, Container, EditAction, SimplificationOptions, TabState, Tabs, Tile, TileId, Tiles, Tree,
-    UiResponse,
+    Behavior, Container, EditAction, LinearDir, SimplificationOptions, TabState, Tabs, Tile, TileId, Tiles,
+    Tree, UiResponse,
 };
 use std::borrow::Cow;
 
@@ -143,6 +143,8 @@ enum Request {
 
 /// The panels as they are arranged. Requests are carried out when the panels are drawn next.
 pub struct Dock {
+    /// Of the arrangement in the last frame; 0 = not shown yet.
+    width: f32,
     tree: Tree<Panel>,
     workspace: String,
     maximized: Option<Panel>,
@@ -156,6 +158,7 @@ impl Dock {
         let known = |n: &String| WORKSPACES.iter().any(|w| w.0 == *n) || memory.layouts.contains_key(n);
         let name = Some(memory.workspace.clone()).filter(known).unwrap_or_else(|| "Edit".into());
         let mut dock = Dock {
+            width: 0.0,
             tree: tree_of(&name, memory),
             workspace: name,
             maximized: None,
@@ -210,6 +213,31 @@ impl Dock {
 fn tree_of(name: &str, memory: &crate::settings::Memory) -> Tree<Panel> {
     let kept = memory.layouts.get(name).and_then(|v| serde_json::from_value::<Tree<Panel>>(v.clone()).ok());
     kept.filter(|t| t.root().is_some()).unwrap_or_else(|| default_tree(name))
+}
+
+/// A column that has only the meters keeps its width when the window gets another one, and it never becomes too narrow
+/// for them. `now`, `before`: the width of the whole arrangement in this frame and the last one.
+fn keep_meters(tree: &mut Tree<Panel>, now: f32, before: f32) {
+    const LEAST: f32 = 72.0;
+    let tiles = &mut tree.tiles;
+    let Some(mut column) = tiles.find_pane(&Meters) else { return };
+    while let Some(parent) = tiles.parent_of(column) {
+        let last = (tiles.rect(column).map(|r| r.width()), tiles.rect(parent).map(|r| r.width()));
+        match tiles.get_mut(parent) {
+            Some(Tile::Container(Container::Tabs(t))) if t.children.len() == 1 => column = parent,
+            Some(Tile::Container(Container::Linear(l))) if l.dir == LinearDir::Horizontal => {
+                let others: f32 = l.children.iter().filter(|c| **c != column).map(|c| l.shares[*c]).sum();
+                let row = last.1.filter(|_| before > 0.0).map_or(now, |w| w * now / before);
+                let share = l.shares[column] / (others + l.shares[column]);
+                let want = last.0.unwrap_or((share * row).min(110.0)).max(LEAST);
+                if others > 0.0 && row > 2.0 * want && (now != before || want > share * row + 3.0) {
+                    l.shares.set_share(column, others * want / (row - want));
+                }
+                return;
+            }
+            _ => return,
+        }
+    }
 }
 
 /// Where a panel goes when it is opened: next to the first of these that is there.
@@ -305,6 +333,8 @@ pub(crate) fn show(app: &mut App, ui: &mut Ui) {
         alone(app, ui, p);
     } else {
         let mut tree = std::mem::replace(&mut app.dock.tree, Tree::empty(Id::unique("none")));
+        let width = ui.available_width();
+        keep_meters(&mut tree, width, std::mem::replace(&mut app.dock.width, width));
         let mut view = View { app, changed: false };
         tree.ui(&mut view, ui);
         changed |= view.changed;
@@ -640,7 +670,7 @@ pub const CMDS: &[Cmd] = &[
         menu: "View",
         at: 220,
         icon: Some(Icon::Maximize),
-        keys: &["`"],
+        keys: &["Backtick"],
         on: |app| app.start.is_none(),
         checked: Some(|app| app.dock.maximized.is_some()),
         run: |app| {
@@ -655,6 +685,22 @@ pub const CMDS: &[Cmd] = &[
 mod tests {
     use super::*;
     use crate::settings::Memory;
+
+    #[test]
+    fn the_meters_keep_their_width() {
+        let share = |tree: &Tree<Panel>| {
+            let column = tree.tiles.parent_of(tree.tiles.find_pane(&Meters).unwrap()).unwrap();
+            let row = tree.tiles.get_container(tree.tiles.parent_of(column).unwrap()).unwrap();
+            let Container::Linear(row) = row else { panic!("a row") };
+            row.shares[column] / row.children.iter().map(|c| row.shares[*c]).sum::<f32>()
+        };
+        for width in [700.0, 1024.0, 1600.0, 3840.0] {
+            let mut tree = default_tree("Edit");
+            keep_meters(&mut tree, width, 0.0);
+            let points = share(&tree) * width;
+            assert!((71.9..=110.1).contains(&points), "{points} of {width}");
+        }
+    }
 
     #[test]
     fn arrangements_survive_saving() {

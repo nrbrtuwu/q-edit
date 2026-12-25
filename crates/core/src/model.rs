@@ -146,6 +146,12 @@ pub struct MediaInfo {
     pub width: u32,
     pub height: u32,
     pub fps: Option<Fps>,
+    /// The frame rate varies, as in many phone videos and screen recordings; fps is the usual one.
+    pub vfr: bool,
+    /// Every picture is made of two half pictures, as in old camcorder videos.
+    pub interlaced: bool,
+    /// The time stamp in the file that counts as zero: its first picture (or sound).
+    pub start: Time,
     pub alpha: bool,
     pub codec: String,
     pub pix_fmt: String,

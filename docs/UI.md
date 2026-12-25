@@ -120,7 +120,7 @@ Those that change a value return `Edit` (for `app.change`) or a `Response` with 
 | `body`, `toolbar`, `right(ui, \|ui\| ..)`, `gap(ui)`, `separator`, `split(ui, id, side_by_side, first, min)` | parts of a panel; `split` gives two rectangles |
 | `list(ui, id, &ids, height, &mut picked, \|ui, i, item\| ..)`, `tiles(ui, id, &ids, size, &mut picked, ..)` | selection and keys work by themselves; `.open`, `.rename`, `.changed`; `tile_ground(ui, item, text_height)` |
 | `MenuItem::new(text)` `.icon .dot .keys .checked .danger .enabled` `.show(ui)`, `submenu`, `menu_line`, `menu_below(&button, ..)`, `popup(&button, ..)` | menus that aren't commands |
-| `progress(ui, Option<f32>, width)`, `spinner(ui, size)`, `spinner_at`, `meter(painter, rect, Level, range, &theme)` | `None` = can't be told |
+| `progress(ui, Option<f32>, width)`, `spinner(ui, size)`, `spinner_at`, `meter(painter, rect, Level, range, &theme)`, `meter_scale(painter, rect, range, &theme)` for the numbers beside it | `None` = can't be told |
 | `badge`, `badge_colored`, `key_caps(ui, "Ctrl+S")`, `note(ui, text)`, `tip(response, name, keys, help)`, `empty(..)` | small parts |
 | `icon(ui, Icon::X, 16.0, color)`, `icon_at(painter, icon, rect, color)`, `text_in(painter, rect, text, font, color, align)`, `text_width` | drawing by hand; `react`, `fade`, `focus_ring` for own controls |
 
@@ -130,7 +130,18 @@ Colours only from `let t = theme(ui)` (`t.text`, `t.dim`, `t.accent`, `t.clip(..
 
 ## Tests and pictures
 
-`testing::app(testing::sample())` is the program without a window, for `app.run("split")` and the like.
-`testing::Stage::new(|app| ..)` is the whole window drawn into memory: `s.click("Export")`, `s.key(..)`, `s.type_text(..)`,
-`s.has("..")`, `s.picture("name")` writes `target/pictures/name.png` (folder: `QEDIT_PICTURES`). Look at yours before you
-are done. `cargo test -p q-edit --test look -- --ignored` renders all workspaces, the overlays and every widget.
+- `testing::app(testing::sample())` is the program without a window, for `app.run("split")` and the like. The sample
+  project is made of the footage of `tools/make_demo.py`; set `QEDIT_DEMO` to its folder if a test needs the files.
+- `testing::Stage::new(|app| ..)` is the whole window drawn into memory, `Stage::sized(size, scale, ..)` another size.
+  `click("Export")`, `drag(from, to)`, `find("Titles")` (its middle), `has(..)`, `hover(x, y)`, `key(modifiers, key)`,
+  `type_text(..)`, `app()`, `run()`. Everything has to have a name for this, as it does for screen readers: give fields
+  without a `row` label a `.name(..)`.
+- `s.picture("name")` writes `target/pictures/name.png` (folder: `QEDIT_PICTURES`). Look at yours before you are done.
+  `Stage::with_gpu(size, scale, ..)` also sets `app.gpu`, so that the viewer and the scopes show their content.
+- `cargo test -p q-edit --test look -- --ignored` renders all workspaces, the overlays and every widget.
+
+Pictures from files (posters, thumbnails that are files) come from `pictures::file(ctx, path)`, which reads them in the
+background; draw them with `pictures::fit` or `pictures::cover`. Icons are tinted masks: `w::icon_at(painter, icon, rect,
+color)`, best at 16 or 20 points. `QEDIT_ICONS=folder` shows changed drawings without building anew.
+
+In the real program `QEDIT_BACKEND=vulkan|dx12|gl` picks the graphics interface, `QEDIT_HOME` moves settings, cache and logs.

@@ -114,6 +114,7 @@ pub struct Chord {
     pub key: Key,
 }
 
+/// Names that differ from egui's. Small signs like the comma go by their word, or nobody could read them in a menu.
 const KEY_NAMES: &[(&str, Key)] = &[
     ("Left", Key::ArrowLeft),
     ("Right", Key::ArrowRight),
@@ -124,17 +125,11 @@ const KEY_NAMES: &[(&str, Key)] = &[
     ("Ins", Key::Insert),
     ("PgUp", Key::PageUp),
     ("PgDn", Key::PageDown),
-    ("+", Key::Plus),
-    ("-", Key::Minus),
-    (",", Key::Comma),
-    (".", Key::Period),
     ("/", Key::Slash),
     ("\\", Key::Backslash),
     (";", Key::Semicolon),
-    ("'", Key::Quote),
     ("[", Key::OpenBracket),
     ("]", Key::CloseBracket),
-    ("`", Key::Backtick),
     ("Play key", Key::MediaPlayPause),
     ("Stop key", Key::MediaStop),
     ("Next key", Key::MediaTrackNext),
