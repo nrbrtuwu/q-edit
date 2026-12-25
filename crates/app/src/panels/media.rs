@@ -303,7 +303,7 @@ const LABELS: [(Label, &str); 10] = [
     (Label::Blue, "Blue"),
     (Label::Purple, "Purple"),
     (Label::Pink, "Pink"),
-    (Label::Gray, "Gray"),
+    (Label::Gray, "Grey"),
 ];
 
 fn entry_menu(app: &mut App, item: &Item) {
@@ -701,9 +701,13 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     }
     w::toolbar(ui, |ui| {
         commands::cmd_button(ui, app, "import");
-        let add = Btn::new("New").icon(Icon::Plus).quiet().arrow().show(ui);
-        w::menu_below(&add, |ui| commands::menu(ui, app, &EMPTY_MENU[2..]));
         let narrow = ui.available_width() < 330.0;
+        let add = if ui.available_width() < 300.0 {
+            w::IconBtn::new(Icon::Plus, "New").help("A title, a colour, a sequence and more.").show(ui)
+        } else {
+            Btn::new("New").icon(Icon::Plus).quiet().arrow().show(ui)
+        };
+        w::menu_below(&add, |ui| commands::menu(ui, app, &EMPTY_MENU[2..]));
         w::right(ui, |ui| {
             let mut list = app.ui.media.list;
             let views = [(false, Icon::GridView, "Tiles"), (true, Icon::ListView, "List")];
@@ -961,7 +965,7 @@ pub const CMDS: &[Cmd] = &[
     Cmd {
         id: "media-folder",
         name: "Show in Explorer",
-        menu: "File",
+        menu: "File/Media files",
         at: 310,
         icon: Some(Icon::Folder),
         on: |app| selected(app).is_some_and(|m| !m.offline),
@@ -976,7 +980,7 @@ pub const CMDS: &[Cmd] = &[
         id: "media-properties",
         name: "Properties…",
         help: "What is known about the selected file.",
-        menu: "File",
+        menu: "File/Media files",
         at: 311,
         icon: Some(Icon::Info),
         on: |app| selected(app).is_some(),
@@ -991,8 +995,8 @@ pub const CMDS: &[Cmd] = &[
         id: "media-proxy",
         name: "Make proxies",
         help: "Small copies of videos that play smoothly. Export always uses the originals.",
-        menu: "File",
-        at: 320,
+        menu: "File/Media files",
+        at: 312,
         icon: Some(Icon::Proxy),
         on: any,
         run: |app| {
@@ -1005,8 +1009,8 @@ pub const CMDS: &[Cmd] = &[
     Cmd {
         id: "media-proxy-delete",
         name: "Delete proxies",
-        menu: "File",
-        at: 321,
+        menu: "File/Media files",
+        at: 313,
         on: |app| app.sel.media.iter().any(|i| app.ed.project().media(i).is_some_and(|m| m.proxy.is_some())),
         run: |app| {
             let ids: Vec<MediaId> = app.sel.media.iter().collect();
@@ -1025,8 +1029,8 @@ pub const CMDS: &[Cmd] = &[
     Cmd {
         id: "media-bin",
         name: "New bin",
-        menu: "File",
-        at: 330,
+        menu: "File/Media files",
+        at: 314,
         icon: Some(Icon::Folder),
         on: open,
         run: |app| {
@@ -1037,10 +1041,10 @@ pub const CMDS: &[Cmd] = &[
     },
     Cmd {
         id: "media-sequence",
-        name: "New timeline",
+        name: "New sequence",
         help: "Another timeline in this project, with the same size and frame rate.",
-        menu: "File",
-        at: 331,
+        menu: "File/Media files",
+        at: 315,
         icon: Some(Icon::Timeline),
         on: open,
         run: |app| {

@@ -191,6 +191,23 @@ fn pressed(ui: &Ui) -> Option<Chord> {
     })
 }
 
+/// The words of a text in lines of this width; the last of `most` lines has all that is left.
+fn lines(ui: &Ui, text: &str, width: f32, most: usize) -> Vec<String> {
+    let mut lines: Vec<String> = vec![];
+    for word in text.split(' ') {
+        let last = lines.len() >= most;
+        if let Some(line) = lines.last_mut() {
+            let longer = format!("{line} {word}");
+            if last || w::text_width(ui.painter(), &longer, theme::small()) <= width {
+                *line = longer;
+                continue;
+            }
+        }
+        lines.push(word.to_owned());
+    }
+    lines
+}
+
 impl Dialog for Shortcuts {
     fn title(&self) -> Cow<'static, str> {
         "Shortcuts".into()
@@ -443,7 +460,7 @@ impl Shortcuts {
                     "Backspace" => "Bksp",
                     other => other,
                 };
-                let inner = rect.shrink2(vec2(4.0, 2.0));
+                let inner = rect.shrink2(vec2(4.0, 3.0));
                 let (top, rest) = w::cut_top(inner, 14.0);
                 w::text_in(
                     ui.painter(),
@@ -455,19 +472,15 @@ impl Shortcuts {
                 );
                 if let Some(c) = cmd {
                     let title = c.name.trim_end_matches('…');
-                    // as many lines as the key has room for
-                    let mut job = egui::text::LayoutJob::simple(
-                        title.to_owned(),
-                        theme::small(),
-                        t.on_accent,
-                        rest.width(),
-                    );
-                    job.wrap.max_rows = ((rest.height() / 14.0) as usize).max(1);
-                    ui.painter().with_clip_rect(rect).galley(
-                        rest.min,
-                        ui.painter().layout_job(job),
-                        t.on_accent,
-                    );
+                    // as many lines as the key has room for, broken between words only
+                    let most = ((rest.height() / 13.0) as usize).max(1);
+                    for (i, line) in lines(ui, title, rest.width(), most).into_iter().enumerate() {
+                        let place = Rect::from_min_size(
+                            rest.min + vec2(0.0, i as f32 * 13.0),
+                            vec2(rest.width() + 2.0, 13.0),
+                        );
+                        w::text_in(ui.painter(), place, line, theme::small(), t.on_accent, Align::Min);
+                    }
                     r.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{short}: {title}"))
                     });

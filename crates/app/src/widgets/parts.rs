@@ -374,7 +374,11 @@ impl<'a> Row<'a> {
     /// The label's response (double-click = reset, context menu) and what `control` returned.
     pub fn show<R>(self, ui: &mut Ui, control: impl FnOnce(&mut Ui) -> R) -> (Response, R) {
         let t = theme(ui);
-        let full = ui.available_rect_before_wrap();
+        let mut full = ui.available_rect_before_wrap();
+        if ui.layout().is_horizontal() && ui.layout().vertical_align() == Align::Center {
+            // in a bar: in its middle, like everything else there
+            full.min.y += ((full.height() - t.row) / 2.0).max(0.0).round();
+        }
         let w = label_width(ui);
         let label = Rect::from_min_size(full.min, vec2(w, t.row));
         let mut r = ui.interact(label, ui.next_auto_id().with(self.label), Sense::click());

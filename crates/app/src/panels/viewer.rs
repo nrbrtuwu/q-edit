@@ -868,7 +868,7 @@ pub const CMDS: &[Cmd] = &[
         icon: Some(Icon::Camera),
         keys: &["Ctrl+Shift+E"],
         run: save_frame,
-        ..cmd("frame-save", "Save the picture…", "File", 610, "Saves the frame at the playhead as a PNG or JPEG.")
+        ..cmd("frame-save", "Save the picture…", "File/Other exports", 324, "Saves the frame at the playhead as a PNG or JPEG.")
     },
     Cmd {
         run: |app| {

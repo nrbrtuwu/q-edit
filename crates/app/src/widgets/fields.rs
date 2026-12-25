@@ -143,11 +143,24 @@ pub struct NumberField<'a> {
     width: f32,
     mixed: bool,
     name: &'a str,
+    unit: &'a str,
 }
 
 impl<'a> NumberField<'a> {
     pub fn new(value: &'a mut f64, meta: &Meta) -> NumberField<'a> {
-        NumberField { value, meta: *meta, width: 68.0, mixed: false, name: meta.name }
+        NumberField {
+            value,
+            meta: *meta,
+            width: 68.0,
+            mixed: false,
+            name: meta.name,
+            unit: unit_text(meta.unit),
+        }
+    }
+    /// A unit that isn't in the tables.
+    pub fn unit(mut self, unit: &'a str) -> Self {
+        self.unit = unit;
+        self
     }
     pub fn width(mut self, width: f32) -> Self {
         self.width = width;
@@ -259,11 +272,10 @@ impl<'a> NumberField<'a> {
             if self.mixed && !r.dragged() {
                 text_in(p, inner, "–", theme::body(), t.dim, Align::Max);
             } else {
-                let unit = unit_text(m.unit);
+                let unit = self.unit;
                 let shown = number_text(*self.value, &m);
                 let changed = shown != number_text(m.default, &m);
-                let gap =
-                    if matches!(m.unit, Unit::None | Unit::Percent | Unit::Degrees) { 1.0 } else { 3.0 };
+                let gap = if matches!(m.unit, Unit::Percent | Unit::Degrees) { 1.0 } else { 3.0 };
                 let w = if unit.is_empty() { 0.0 } else { text_width(p, unit, theme::small()) + gap };
                 text_in(p, inner, unit, theme::small(), t.faint, Align::Max);
                 let left = Rect::from_min_max(inner.min, pos2(inner.right() - w, inner.bottom()));

@@ -101,7 +101,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 
     let room = ui.available_rect_before_wrap().shrink2(vec2(8.0, 6.0));
     let click = ui.interact(room, ui.scope_id().with("meters"), Sense::click());
-    let click = w::tip(click, "Meters", "", "Click to reset the peak and the integrated loudness.");
+    let click = w::tip(click, "Meters", "", "Peak in dB, loudness in LUFS: of the last seconds, since the reset, and what to aim for. Click to reset.");
     // the numbers go below the meter, or nowhere if the panel is very low
     let lines = if room.height() > 190.0 { 4.0 } else { 0.0 };
     let (numbers, top) = w::cut_bottom(room, lines * 17.0);
@@ -136,12 +136,18 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             ("Integrated", format!("{} LUFS", lufs_text(whole))),
             ("Target", format!("{target:.0} LUFS")),
         ];
+        // in a narrow column the numbers go without their units, which the tooltip explains
+        let narrow = [
+            ("Peak", if peak > 0.0 { format!("{:.1}", db(peak)) } else { "–".into() }),
+            ("Short", lufs_text(short)),
+            ("Long", lufs_text(whole)),
+            ("Aim", format!("{target:.0}")),
+        ];
+        let rows = if numbers.width() > 130.0 { rows } else { narrow };
         for (i, (name, value)) in rows.iter().enumerate() {
             let r = Rect::from_min_size(numbers.min + vec2(0.0, i as f32 * 17.0), vec2(numbers.width(), 17.0));
             let color = if i == 0 && peak > 1.0 { t.error } else { t.text };
-            if r.width() > 130.0 {
-                w::text_in(&p, r, *name, theme::small(), t.dim, Align::Min);
-            }
+            w::text_in(&p, r, *name, theme::small(), t.dim, Align::Min);
             w::text_in(&p, r, value, theme::small(), color, Align::Max);
         }
     }

@@ -237,7 +237,8 @@ impl Dialog for Search {
         self.at = (self.at + down).saturating_sub(up).min(found.len().saturating_sub(1));
         ui.add_space(4.0);
         let mut run = None;
-        ScrollArea::vertical().max_height(t.row * 13.0).auto_shrink([false, false]).show(ui, |ui| {
+        // as high as what was found, up to a point
+        ScrollArea::vertical().max_height((t.row + 2.0) * 12.0).auto_shrink([false, true]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             if found.is_empty() {
                 let text = "Nothing is called that. Try another word.";
@@ -268,7 +269,7 @@ impl Dialog for Search {
                 let at = Rect::from_center_size(icon.left_center() + vec2(8.0, 0.0), vec2(16.0, 16.0));
                 w::icon_at(ui.painter(), e.icon, at, if e.on { t.dim } else { t.faint });
                 let keys = if let What::Cmd(c) = e.what { app.keys.label(c.id) } else { "" };
-                w::text_in(ui.painter(), rest, keys, theme::small(), t.faint, Align::Max);
+                w::text_in(ui.painter(), rest, keys, theme::small(), t.dim, Align::Max);
                 let rest =
                     rest.with_max_x(rest.right() - w::text_width(ui.painter(), keys, theme::small()) - 12.0);
                 let end = w::text_width(ui.painter(), &e.name, theme::body()) + 10.0;

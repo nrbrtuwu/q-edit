@@ -181,7 +181,7 @@ pub(super) fn grab(app: &mut App, m: &Map, mut g: Grab) {
     let playhead = !matches!(g.what, What::Playhead);
     g.points = (points(app, &p, &HashSet::new(), playhead), points(app, &p, &g.own, playhead));
     let st = &mut app.ui.timeline;
-    st.hold = Some(m.video.height());
+    st.hold = Some(m.hold());
     st.grab = Some(g);
 }
 

@@ -27,35 +27,37 @@ enum Plan {
 
 const TIMELINE: Plan = Plan::Row(&[(0.955, Plan::Tabs(&[Timeline])), (0.045, Plan::Tabs(&[Meters]))]);
 
+const COLOUR: &str = "Colour";
+
 /// The built-in workspaces.
 const WORKSPACES: &[(&str, Plan)] = &[
     (
         "Edit",
         Plan::Column(&[
             (
-                0.57,
+                0.61,
                 Plan::Row(&[
                     (0.22, Plan::Tabs(&[Media, Effects, Titles])),
-                    (0.56, Plan::Tabs(&[Viewer, Source])),
-                    (0.22, Plan::Tabs(&[Inspector, History])),
+                    (0.55, Plan::Tabs(&[Viewer, Source])),
+                    (0.23, Plan::Tabs(&[Inspector, History])),
                 ]),
             ),
-            (0.43, TIMELINE),
+            (0.39, TIMELINE),
         ]),
     ),
     (
-        "Color",
+        COLOUR,
         Plan::Column(&[
             (
-                0.42,
+                0.45,
                 Plan::Row(&[
                     (0.27, Plan::Tabs(&[Scopes])),
                     (0.47, Plan::Tabs(&[Viewer, Source])),
                     (0.26, Plan::Tabs(&[Inspector, Effects, Media, History])),
                 ]),
             ),
-            (0.42, Plan::Tabs(&[Color])),
-            (0.16, Plan::Tabs(&[Timeline])),
+            (0.35, Plan::Tabs(&[Color])),
+            (0.2, Plan::Tabs(&[Timeline])),
         ]),
     ),
     (
@@ -69,7 +71,7 @@ const WORKSPACES: &[(&str, Plan)] = &[
                     (0.26, Plan::Tabs(&[Inspector])),
                 ]),
             ),
-            (0.58, Plan::Row(&[(0.66, Plan::Tabs(&[Timeline])), (0.34, Plan::Tabs(&[Mixer, Meters]))])),
+            (0.58, Plan::Row(&[(0.68, Plan::Tabs(&[Timeline])), (0.32, Plan::Tabs(&[Mixer, Meters]))])),
         ]),
     ),
     (
@@ -89,8 +91,8 @@ const WORKSPACES: &[(&str, Plan)] = &[
     (
         "Export",
         Plan::Column(&[
-            (0.7, Plan::Tabs(&[Panel::Export])),
-            (0.3, Plan::Row(&[(0.6, TIMELINE), (0.4, Plan::Tabs(&[Queue]))])),
+            (0.74, Plan::Tabs(&[Panel::Export])),
+            (0.26, Plan::Row(&[(0.62, Plan::Tabs(&[Timeline])), (0.38, Plan::Tabs(&[Queue]))])),
         ]),
     ),
 ];
@@ -185,6 +187,8 @@ impl Dock {
     }
     /// Shows a workspace.
     pub fn show_workspace(&mut self, name: &str) {
+        // the name it had at first
+        let name = if name == "Color" { COLOUR } else { name };
         self.requests.push(Request::Workspace(name.into()));
     }
     /// Brings a panel to the front, opening it if necessary.
@@ -406,6 +410,7 @@ fn tab(ui: &mut Ui, id: Id, p: Panel, active: bool, focused: bool, wide: bool) -
     let width = if wide { text + 28.0 } else { 32.0 };
     let (_, rect) = ui.allocate_space(vec2(width.round(), t.head));
     let r = ui.interact(rect, id, Sense::click_and_drag());
+    let r = if wide { r } else { r.on_hover_text(p.title()) };
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, active, p.title()));
     let h = w::fade(ui, id.with("hover"), r.contains_pointer());
     let painter = ui.painter();
@@ -477,12 +482,19 @@ impl Behavior<Panel> for View<'_> {
             return ui.allocate_response(vec2(24.0, 24.0), Sense::click_and_drag());
         };
         let room = tiles.parent_of(tile).and_then(|p| tiles.rect(p)).map_or(400.0, |r| r.width());
-        let r = tab(ui, id, p, state.active, self.app.focus == p, room > 96.0);
+        // where the names don't all fit beside the panel's buttons, only the tab in front has one
+        let names: f32 = tiles.parent_of(tile).and_then(|p| tiles.get_container(p)).map_or(0.0, |c| {
+            let names = c.children().filter_map(|c| tiles.get_pane(c));
+            names.map(|p| w::text_width(ui.painter(), p.title(), theme::bold(12.5)) + 28.0).sum()
+        });
+        let buttons = tiles.parent_of(tile).and_then(|p| ui.data(|d| d.get_temp::<f32>(buttons_id(p))));
+        let fits = names + buttons.unwrap_or(32.0) <= room;
+        let r = tab(ui, id, p, state.active, self.app.focus == p, room > 96.0 && (fits || state.active));
         if state.is_being_dragged {
             ui.painter().rect_filled(r.rect, 0.0, theme(ui).header.gamma_multiply(0.6));
         }
         let mut close = r.middle_clicked();
-        if room > 96.0 && r.contains_pointer() && !state.is_being_dragged {
+        if r.rect.width() > 40.0 && r.contains_pointer() && !state.is_being_dragged {
             let at = Rect::from_center_size(pos2(r.rect.right() - 9.0, r.rect.center().y), vec2(14.0, 14.0));
             let x = ui.interact(at, id.with("close"), Sense::click());
             let t = theme(ui);
@@ -523,6 +535,8 @@ impl Behavior<Panel> for View<'_> {
         let more = IconBtn::new(Icon::DotsVertical, "Panel menu").small().show(ui);
         w::menu_below(&more, |ui| self.panel_menu(ui, p));
         p.header(self.app, ui);
+        let width = ui.min_rect().width() + 4.0;
+        ui.data_mut(|d| d.insert_temp(buttons_id(tile), width));
     }
     fn tab_bar_height(&self, style: &egui::Style) -> f32 {
         // the theme isn't at hand here; a header is always as much higher than a row
@@ -574,6 +588,11 @@ impl Behavior<Panel> for View<'_> {
     fn on_edit(&mut self, _: EditAction) {
         self.changed = true;
     }
+}
+
+/// Where the width of the buttons in a header is remembered.
+fn buttons_id(tile: TileId) -> Id {
+    Id::unique("header buttons").with(tile)
 }
 
 /// Names of all workspaces: the built-in ones, then own ones.
@@ -632,7 +651,7 @@ const fn workspace(
 
 pub const CMDS: &[Cmd] = &[
     workspace("workspace-edit", "Workspace Edit", &["Alt+1"], |app| app.dock.show_workspace("Edit")),
-    workspace("workspace-color", "Workspace Color", &["Alt+2"], |app| app.dock.show_workspace("Color")),
+    workspace("workspace-color", "Workspace Colour", &["Alt+2"], |app| app.dock.show_workspace(COLOUR)),
     workspace("workspace-audio", "Workspace Audio", &["Alt+3"], |app| app.dock.show_workspace("Audio")),
     workspace("workspace-captions", "Workspace Captions", &["Alt+4"], |app| {
         app.dock.show_workspace("Captions")

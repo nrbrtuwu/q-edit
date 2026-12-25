@@ -428,8 +428,8 @@ pub const CMDS: &[Cmd] = &[
     Cmd {
         id: "find-missing",
         name: "Find missing files…",
-        menu: "File",
-        at: 410,
+        menu: "File/Media files",
+        at: 340,
         icon: Some(Icon::Search),
         on: |app| app.start.is_none() && app.ed.project().media.iter().any(|m| m.offline),
         run: |app| app.open(crate::dialogs::Missing),
@@ -439,8 +439,8 @@ pub const CMDS: &[Cmd] = &[
         id: "collect-files",
         name: "Collect files…",
         help: "Copies the project and every file it uses into one folder.",
-        menu: "File",
-        at: 411,
+        menu: "File/Media files",
+        at: 341,
         on: |app| app.start.is_none() && !app.ed.project().media.is_empty(),
         run: crate::dialogs::collect_files,
         ..Cmd::NEW
@@ -448,8 +448,8 @@ pub const CMDS: &[Cmd] = &[
     Cmd {
         id: "clean-up",
         name: "Remove unused media…",
-        menu: "File",
-        at: 412,
+        menu: "File/Media files",
+        at: 342,
         icon: Some(Icon::Trash),
         on: |app| app.start.is_none() && !app.ed.project().media.is_empty(),
         run: crate::dialogs::clean_up,

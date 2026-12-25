@@ -100,7 +100,7 @@ pub struct State {
     snapped: Option<Time>,
     /// Height of the video half while something is dragged, so that nothing jumps.
     #[serde(skip)]
-    hold: Option<f32>,
+    hold: Option<view::Hold>,
     #[serde(skip)]
     preview: Option<drops::Preview>,
     #[serde(skip)]
@@ -208,15 +208,20 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         rest = below;
         w::at(ui, strip, |ui| tabs::show(app, ui));
     }
-    let (tools, rest) = w::cut_top(rest, t.toolbar);
-    w::at(ui, tools, |ui| toolbar(app, ui));
+    // a low panel, as in the colour workspace, is all tracks: no tools, and if need be no overview
+    let low = |least: f32| ui.max_rect().height() < least;
+    let (tools, rest) = w::cut_top(rest, if low(210.0) { 0.0 } else { t.toolbar });
+    let bar = if low(180.0) { 0.0 } else { view::BAR };
+    if tools.height() > 0.0 {
+        w::at(ui, tools, |ui| toolbar(app, ui));
+    }
 
     let ppp = ui.pixels_per_point();
     let head = match app.ui.timeline.head {
         0.0 => 172.0,
         w => w.clamp(92.0, 340.0),
     };
-    let area = Area::new(rest, head, ppp);
+    let area = Area::new(rest, head, bar, ppp);
     if app.ui.timeline.map.as_ref().is_none_or(|m| m.lanes.width() != area.lanes.width()) {
         // the first view fits the panel, whatever size that has
         let first = app.ui.timeline.map.is_none();
@@ -248,7 +253,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let st = &app.ui.timeline;
     if let Some(x) = &st.preview {
         p = x.project.clone();
-        m = Map::new(&p, &app.settings.timeline, m.view, area, st.split, Some(m.video.height()), ppp);
+        m = Map::new(&p, &app.settings.timeline, m.view, area, st.split, Some(m.hold()), ppp);
     }
     draw::tracks(app, ui, &m, &p);
     if p.seq().clips().next().is_none() {
@@ -264,7 +269,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     ruler::draw(app, ui, &m, &p);
     draw::over(app, ui, &m, &p);
     divider(app, ui, &m);
-    bar::show(app, ui, &m, &p);
+    if area.bar.height() > 0.0 {
+        bar::show(app, ui, &m, &p);
+    }
     corner(app, ui, &m);
     if let Some(n) = note {
         draw::note(ui, &n);

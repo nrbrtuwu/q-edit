@@ -220,8 +220,9 @@ pub const CMDS: &[Cmd] = &[
         "Fits the whole timeline into the panel.", open, |app| {
             let p = app.ed.project().clone();
             let st = &mut app.ui.timeline;
-            let (now, fit) = (st.view(&p), View::fit(p.seq().end(), st.width()));
-            st.set_view(&p, View { up: now.up, down: now.down, ..fit });
+            let fit = View::fit(p.seq().end(), st.width());
+            st.set_view(&p, fit);
+            app.settings.timeline.fit_tracks = true;
         }),
     cmd("zoom-selection", "Zoom to selection", ("View", 303), Icon::Fit, &["Alt+Z"],
         "Fits the selected clips, or the marked part, into the panel.", |app| span(app).is_some(), |app| {
@@ -684,6 +685,8 @@ pub(super) fn set_height(app: &mut App, r: TrackRef, h: f32) {
 fn taller(app: &mut App, by: f32) {
     let fit = |h: f32| (h + by).clamp(view::MIN_TRACK, view::MAX_TRACK);
     let s = &mut app.settings.timeline;
+    // whoever wants other heights doesn't want them to be chosen for him
+    s.fit_tracks = false;
     (s.video_height, s.audio_height) = (fit(s.video_height), fit(s.audio_height));
     let own = |t: &&mut Track| t.height != Track::default().height;
     if app.ed.project().seq().all_tracks().any(|(_, t)| t.height != Track::default().height) {

@@ -73,12 +73,17 @@ pub fn segmented_icons<T: PartialEq + Clone>(
 fn segments<T: PartialEq + Clone>(ui: &mut Ui, value: &mut T, items: &[(T, Option<Icon>, &str)]) -> Response {
     let t = theme(ui);
     let font = theme::body();
-    let widths: Vec<f32> = (items.iter())
-        .map(|(_, icon, name)| match icon {
-            Some(_) => 28.0,
-            None => (text_width(ui.painter(), name, font.clone()) + 22.0).ceil(),
-        })
-        .collect();
+    let widths = |around: f32| -> Vec<f32> {
+        let text = |name: &str| (text_width(ui.painter(), name, font.clone()) + around).ceil();
+        items.iter().map(|(_, icon, name)| if icon.is_some() { 28.0 } else { text(name) }).collect()
+    };
+    let mut widths_now = widths(22.0);
+    // closer together where there is little room
+    let over = widths_now.iter().sum::<f32>() + 4.0 - ui.available_width();
+    if over > 0.0 && ui.available_width() > 0.0 {
+        widths_now = widths((22.0 - (over / items.len().max(1) as f32).ceil()).max(8.0));
+    }
+    let widths = widths_now;
     let (rect, mut out) =
         ui.allocate_exact_size(vec2(widths.iter().sum::<f32>() + 4.0, t.row), Sense::hover());
     ui.painter().rect(rect, theme::RADIUS, t.input, Stroke::new(1.0, t.line), StrokeKind::Inside);

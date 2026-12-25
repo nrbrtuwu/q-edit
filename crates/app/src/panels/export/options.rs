@@ -49,6 +49,11 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, now: &Plan, alone: bool) {
         w::note(ui, &about);
         ui.add_space(4.0);
 
+        // without marks the marked part is everything
+        let seq = app.ed.project().seq();
+        if range == Range::Marked && seq.mark_in.is_none() && seq.mark_out.is_none() {
+            range = Range::All;
+        }
         w::row(ui, "Part", |ui| {
             w::segmented(ui, &mut range, &[(Range::All, "All"), (Range::Marked, "Marked"), (Range::Clips, "Selected")])
         });

@@ -1,7 +1,7 @@
 //! Where things are: times to points and back, the rows of the tracks, zooming, scrolling. No drawing, no input.
 use crate::settings::{self, Ruler, TimeStyle};
 use egui::{Rangef, Rect, pos2};
-use qedit_core::{Clip, Fps, Project, Time, Track, TrackKind, TrackRef, clock, timecode};
+use qedit_core::{Clip, Fps, Project, Source, Time, Track, TrackKind, TrackRef, clock, timecode};
 
 /// Height of the ruler with the lane for marks below the times.
 pub(super) const RULER: f32 = 37.0;
@@ -12,6 +12,10 @@ pub(super) const DIVIDER: f32 = 5.0;
 /// Empty room beyond the outermost tracks: what is dropped there gets a track of its own.
 pub(super) const SPARE: f32 = 24.0;
 pub(super) const MIN_TRACK: f32 = 24.0;
+/// How low tracks get in a panel that is only a strip, as in the colour workspace.
+const LEAST_TRACK: f32 = 16.0;
+/// Height of tracks that only have text.
+const TEXT_TRACK: f32 = 34.0;
 pub(super) const MAX_TRACK: f32 = 240.0;
 
 /// The part of a sequence that is seen. Every sequence keeps its own.
@@ -63,10 +67,10 @@ pub(super) struct Area {
 }
 
 impl Area {
-    pub fn new(all: Rect, head: f32, ppp: f32) -> Area {
+    pub fn new(all: Rect, head: f32, bar: f32, ppp: f32) -> Area {
         let x = ((all.left() + head.min(all.width() * 0.45)) * ppp).round() / ppp;
         let top = (all.top() + RULER).min(all.bottom());
-        let bottom = (all.bottom() - BAR).max(top);
+        let bottom = (all.bottom() - bar).max(top);
         let r = |x0, y0, x1, y1| Rect::from_min_max(pos2(x0, y0), pos2(x1, y1));
         let (l, t, e, b) = (all.left(), all.top(), all.right(), all.bottom());
         Area {
@@ -124,21 +128,62 @@ pub(super) struct Map {
     pub fps: Fps,
     pub end: Time,
     pub ppp: f32,
+    squeeze: Squeeze,
     /// The left edge in whole pixels, so that nothing trembles while it scrolls.
     origin: f64,
 }
 
-/// Height of a track: its own if somebody changed it, else the one from the settings.
-pub(super) fn height(t: &Track, kind: TrackKind, s: &settings::Timeline) -> f32 {
-    let usual = if kind == TrackKind::Video { s.video_height } else { s.audio_height };
-    let h = if t.height == Track::default().height { usual } else { t.height };
-    h.clamp(MIN_TRACK, MAX_TRACK).round()
+/// Height of a track: its own if somebody changed it, else the one from the settings, `squeeze`d so that all tracks can
+/// be seen at once. Tracks that only have text need less than those with pictures.
+fn height(t: &Track, kind: TrackKind, s: &settings::Timeline, squeeze: Squeeze) -> f32 {
+    if t.height != Track::default().height {
+        return t.height.clamp(MIN_TRACK, MAX_TRACK).round();
+    }
+    let text = !t.clips.is_empty() && t.clips.iter().all(|c| matches!(c.source, Source::Text(_)));
+    let usual = if kind == TrackKind::Audio { s.audio_height } else { s.video_height };
+    let usual = if text { usual.min(TEXT_TRACK) } else { usual }.clamp(MIN_TRACK, MAX_TRACK);
+    (usual * squeeze.0).max(usual.min(squeeze.1)).round()
+}
+
+/// How much lower than usual tracks are, and how low they may get.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Squeeze(f32, f32);
+
+/// What stays as it is while something is being dragged: the height of the video half and that of the tracks.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Hold {
+    video: f32,
+    squeeze: Squeeze,
+}
+
+/// Empty room beyond the outermost tracks; a low panel has none to give away.
+fn spare(room: f32) -> f32 {
+    if room < 150.0 { 3.0 } else { SPARE }
+}
+
+/// The squeeze that lets all tracks fit into the room, as far as they stay readable.
+fn squeeze(p: &Project, s: &settings::Timeline, room: f32) -> Squeeze {
+    let least = if room < 150.0 { LEAST_TRACK } else { MIN_TRACK };
+    let total = |k: f32| -> f32 {
+        let all = p.seq().all_tracks();
+        all.map(|(r, t)| height(t, r.kind, s, Squeeze(k, least))).sum::<f32>()
+    };
+    let room = room - 2.0 * spare(room);
+    if !s.fit_tracks || total(1.0) <= room {
+        return Squeeze(1.0, least);
+    }
+    let (mut low, mut high) = (0.0, 1.0);
+    for _ in 0..12 {
+        let k = (low + high) / 2.0;
+        if total(k) <= room { low = k } else { high = k }
+    }
+    Squeeze(low, least)
 }
 
 /// The height of the video half: `split` of the room if people chose it, else what the tracks need, with what is left
 /// over (or missing) shared between the halves.
 fn divide(room: f32, video: f32, audio: f32, split: Option<f32>) -> f32 {
-    let (v, a) = (video + SPARE, audio + SPARE);
+    let (v, a) = (video + spare(room), audio + spare(room));
     let h = match split {
         Some(s) => room * s,
         None if v + a <= room => v + (room - v - a) / 2.0,
@@ -149,39 +194,39 @@ fn divide(room: f32, video: f32, audio: f32, split: Option<f32>) -> f32 {
 }
 
 impl Map {
-    /// `hold`: the video half keeps this height, while something is being dragged.
     pub fn new(
         p: &Project,
         s: &settings::Timeline,
         view: View,
         area: Area,
         split: Option<f32>,
-        hold: Option<f32>,
+        hold: Option<Hold>,
         ppp: f32,
     ) -> Map {
         let seq = p.seq();
-        let total = |k| seq.tracks(k).iter().map(|t| height(t, k, s)).sum::<f32>();
-        let (tv, ta) = (total(TrackKind::Video), total(TrackKind::Audio));
         let room = (area.lanes.height() - DIVIDER).max(0.0);
-        let v = hold.map_or_else(|| divide(room, tv, ta, split), |h| h.min(room));
+        let squeeze = hold.map_or_else(|| squeeze(p, s, room), |h| h.squeeze);
+        let total = |k| seq.tracks(k).iter().map(|t| height(t, k, s, squeeze)).sum::<f32>();
+        let (tv, ta) = (total(TrackKind::Video), total(TrackKind::Audio));
+        let v = hold.map_or_else(|| divide(room, tv, ta, split), |h| h.video.min(room));
         let video = area.lanes.with_max_y(area.lanes.top() + v);
         let audio = area.lanes.with_min_y(video.bottom() + DIVIDER);
         let end = seq.end();
         let mut view = view;
         (view.zoom, view.left) = (view.zoom.max(1e-4), view.left.clamp(0.0, end.secs().max(1.0)));
-        view.up = view.up.clamp(0.0, (tv + SPARE - video.height()).max(0.0)).round();
-        view.down = view.down.clamp(0.0, (ta + SPARE - audio.height()).max(0.0)).round();
+        view.up = view.up.clamp(0.0, (tv + spare(room) - video.height()).max(0.0)).round();
+        view.down = view.down.clamp(0.0, (ta + spare(room) - audio.height()).max(0.0)).round();
         let mut rows = Vec::with_capacity(seq.video.len() + seq.audio.len());
         let mut y = video.bottom() + view.up;
         for (i, t) in seq.video.iter().enumerate() {
-            let h = height(t, TrackKind::Video, s);
+            let h = height(t, TrackKind::Video, s, squeeze);
             y -= h;
             rows.push(Row { track: TrackRef::video(i), top: y, height: h });
         }
         rows.reverse();
         let mut y = audio.top() - view.down;
         for (i, t) in seq.audio.iter().enumerate() {
-            let h = height(t, TrackKind::Audio, s);
+            let h = height(t, TrackKind::Audio, s, squeeze);
             rows.push(Row { track: TrackRef::audio(i), top: y, height: h });
             y += h;
         }
@@ -197,6 +242,7 @@ impl Map {
             fps: seq.fps,
             end,
             ppp,
+            squeeze,
             origin,
         }
     }
@@ -213,6 +259,10 @@ impl Map {
     /// How much time so many points are.
     pub fn span(&self, points: f32) -> Time {
         Time::from_secs(points as f64 / self.view.zoom)
+    }
+    /// For [`Map::new`]: nothing changes its height until it is over.
+    pub fn hold(&self) -> Hold {
+        Hold { video: self.video.height(), squeeze: self.squeeze }
     }
     pub fn row(&self, r: TrackRef) -> Option<&Row> {
         self.rows.iter().find(|x| x.track == r)
@@ -320,7 +370,7 @@ mod tests {
 
     fn map(p: &Project, view: View, ppp: f32) -> Map {
         let all = Rect::from_min_size(pos2(10.0, 20.0), vec2(1000.0, 400.0));
-        Map::new(p, &settings::Timeline::default(), view, Area::new(all, 160.0, ppp), None, None, ppp)
+        Map::new(p, &settings::Timeline::default(), view, Area::new(all, 160.0, BAR, ppp), None, None, ppp)
     }
 
     #[test]
@@ -367,6 +417,27 @@ mod tests {
         // 29.97 counts in 30s too, and 24 has no 5
         assert_eq!(ruler_steps(Fps::new(30000, 1001), 50.0, 90.0).0, 60);
         assert_eq!(ruler_steps(Fps::new(24, 1), 300.0, 90.0).0 % 24, 0);
+    }
+
+    #[test]
+    fn all_tracks_fit_until_they_get_too_low() {
+        let area = |high| Area::new(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, high)), 160.0, BAR, 1.0);
+        let view = View { zoom: 50.0, left: 0.0, up: 0.0, down: 0.0 };
+        let s = settings::Timeline::default();
+        let map = |p: &Project, high| Map::new(p, &s, view, area(high), None, None, 1.0);
+        let all = |m: &Map| m.rows.iter().all(|r| r.top >= m.lanes.top() && r.bottom() <= m.lanes.bottom());
+        let p = crate::testing::sample();
+        let (big, small, strip) = (map(&p, 700.0), map(&p, 300.0), map(&p, 170.0));
+        assert_eq!(big.rows[2].height, s.video_height);
+        assert_eq!(big.rows[0].height, TEXT_TRACK, "captions don't need more");
+        assert!(all(&big) && all(&small) && all(&strip), "{:?}", strip.rows);
+        assert!(small.rows[2].height < s.video_height);
+        let many = Project::new(1920, 1080, Fps::new(30, 1), 9, 9);
+        assert!(map(&many, 300.0).rows.iter().all(|r| r.height == MIN_TRACK), "then they scroll");
+        // while something is dragged they stay as they are, whatever comes in
+        let held = Map::new(&many, &s, view, area(700.0), None, Some(small.hold()), 1.0);
+        assert_eq!(held.video.height(), small.video.height());
+        assert_eq!(held.squeeze, small.squeeze);
     }
 
     #[test]

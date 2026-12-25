@@ -216,7 +216,7 @@ fn height(app: &mut App, ui: &mut Ui, m: &Map, row: &Row, id: Id) {
     if let Some(at) = r.interact_pointer_pos().filter(|_| r.dragged()) {
         let h = if audio { at.y - row.top } else { row.bottom() - at.y };
         commands::set_height(app, row.track, h.clamp(view::MIN_TRACK, view::MAX_TRACK).round());
-        app.ui.timeline.hold = Some(m.video.height());
+        app.ui.timeline.hold = Some(m.hold());
     }
     if r.drag_stopped() {
         app.ui.timeline.hold = None;
