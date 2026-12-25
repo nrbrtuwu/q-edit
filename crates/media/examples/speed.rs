@@ -1,6 +1,6 @@
 //! How fast files are decoded here: `cargo run --release -p qedit-media --example speed -- video.mp4 ...`
 use qedit_core::Time;
-use qedit_media::{FrameSpec, FrameStream, probe, still};
+use qedit_media::{FrameSpec, FrameStream, PcmKey, PcmStore, probe, still};
 use std::time::Instant;
 
 fn main() {
@@ -29,6 +29,7 @@ fn main() {
                     width,
                     height,
                     hw,
+                    background: false,
                 };
                 let count = fps.frame(info.dur).clamp(1, 600);
                 let mut speed = [0.0; 2];
@@ -54,6 +55,19 @@ fn main() {
                     speed[0], speed[1], ms[2]
                 );
             }
+        }
+        if !info.audio.is_empty() {
+            let speed = 1f64.to_bits();
+            let path = file.clone().into();
+            let key =
+                PcmKey { path, stream: 0, speed, keep_pitch: true, reversed: false, clean_voice: false };
+            let dir = std::env::temp_dir().join(format!("qedit-speed-{}", std::process::id()));
+            let (store, t) = (PcmStore::at(dir.clone()), Instant::now());
+            let sound = store.get(&key);
+            sound.wait(i64::MAX);
+            println!("  sound {:.0} times as fast as it plays", info.dur.secs() / t.elapsed().as_secs_f64());
+            drop((sound, store));
+            let _ = std::fs::remove_dir_all(dir);
         }
     }
 }

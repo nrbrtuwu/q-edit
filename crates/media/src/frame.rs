@@ -38,6 +38,28 @@ impl Frame {
             Layout::Rgba => w * h * 4,
         }
     }
+    /// The picture as RGBA, 4 bytes a pixel, for saving it or showing it without a renderer.
+    pub fn rgba(&self) -> Vec<u8> {
+        if self.layout == Layout::Rgba {
+            return self.data.clone();
+        }
+        let (w, h) = (self.width as usize, self.height as usize);
+        let cw = w.div_ceil(2);
+        let (luma, chroma) = self.data.split_at(w * h);
+        let (cb, cr) = chroma.split_at(cw * h.div_ceil(2));
+        let mut out = Vec::with_capacity(w * h * 4);
+        for y in 0..h {
+            for x in 0..w {
+                let c = y / 2 * cw + x / 2;
+                let l = (luma[y * w + x] as f32 - 16.0) * 1.164_384;
+                let (u, v) = (cb[c] as f32 - 128.0, cr[c] as f32 - 128.0);
+                let rgb = [l + 1.792_741 * v, l - 0.213_249 * u - 0.532_909 * v, l + 2.112_402 * u];
+                out.extend(rgb.map(|v| (v + 0.5) as u8)); // stays within 0..=255
+                out.push(255);
+            }
+        }
+        out
+    }
 }
 
 /// Pictures are big: their memory is used again instead of asking Windows for new pages each time.
@@ -90,6 +112,8 @@ pub struct FrameSpec {
     pub height: u32,
     /// The graphics card may decode; it only does where that is quicker (4K and the like).
     pub hw: bool,
+    /// Leaves the computer to playing and editing: lower priority, fewer threads.
+    pub background: bool,
 }
 
 impl FrameSpec {
@@ -101,7 +125,19 @@ impl FrameSpec {
             _ => (media.path.clone(), media.info.clone()),
         };
         let kind = media.kind;
-        FrameSpec { path, kind, info, start, speed: 1.0, reversed: false, fps, width, height, hw: false }
+        FrameSpec {
+            path,
+            kind,
+            info,
+            start,
+            speed: 1.0,
+            reversed: false,
+            fps,
+            width,
+            height,
+            hw: false,
+            background: false,
+        }
     }
 }
 

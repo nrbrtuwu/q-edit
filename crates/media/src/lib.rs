@@ -1,4 +1,5 @@
 //! Everything that talks to FFmpeg and whisper.cpp. See docs/ARCHITECTURE.md.
+pub mod art;
 pub mod cache;
 pub mod encoders;
 pub mod frame;
@@ -12,6 +13,7 @@ pub mod stream;
 mod testing;
 pub mod tools;
 
+pub use art::*;
 pub use cache::*;
 pub use encoders::*;
 pub use frame::*;

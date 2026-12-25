@@ -125,7 +125,12 @@ pub fn still(spec: &FrameSpec) -> Result<Frame> {
     Ok(Arc::try_unwrap(f).unwrap_or_else(|f| (*f).clone()))
 }
 
-fn one(spec: FrameSpec, cancel: &Cancel) -> Result<Arc<Frame>> {
+/// The key picture at or before the start: near enough for an overview.
+pub(crate) fn key_still(spec: &FrameSpec, cancel: &Cancel) -> Option<Arc<Frame>> {
+    Forward::open(spec.clone(), Pick::Key, cancel).ok()?.next(None)
+}
+
+pub(crate) fn one(spec: FrameSpec, cancel: &Cancel) -> Result<Arc<Frame>> {
     let mut f = Forward::open(spec.clone(), Pick::First, cancel)?;
     if let Some(p) = f.next(None) {
         return Ok(p);
@@ -192,6 +197,8 @@ enum Pick {
     First,
     /// Every picture from the last key picture before the start on.
     All,
+    /// Just that key picture: many times quicker.
+    Key,
 }
 
 /// One run of FFmpeg.
@@ -250,7 +257,10 @@ impl Forward {
                 recycle(data);
                 return None;
             }
-            let late = || self.pick != Pick::All && self.program.printed().is_some_and(|t| t > 0.0);
+            let late = || {
+                matches!(self.pick, Pick::Rate | Pick::First)
+                    && self.program.printed().is_some_and(|t| t > 0.0)
+            };
             if missed || (self.first && self.sought && late()) {
                 // landed behind the wanted picture: begin earlier
                 self.lead = Time((self.lead.0 * 4).max(TICKS * 4));
@@ -288,14 +298,21 @@ pub fn is_hdr(i: &MediaInfo) -> bool {
 /// The command, and whether it jumps into the file.
 fn decode(spec: &FrameSpec, pick: Pick, lead: Time) -> Result<(Command, bool)> {
     let (s, i) = (spec, &spec.info);
-    let mut c = ffmpeg(false)?;
+    let mut c = ffmpeg(s.background)?;
     let big = i.width as u64 * i.height as u64 >= 2560 * 1440;
     if s.hw && big && ["h264", "hevc", "av1", "vp9"].contains(&i.codec.as_str()) && !i.alpha {
         c.args(["-hwaccel", "d3d11va", "-threads", "6"]);
     } else {
         // more threads need longer to give out the first picture and don't make small ones quicker
         let cores = thread::available_parallelism().map_or(4, |n| n.get());
-        c.args(["-threads", &cores.min(if big { 16 } else { 8 }).to_string()]);
+        let most = if s.background {
+            4
+        } else if big {
+            16
+        } else {
+            8
+        };
+        c.args(["-threads", &cores.min(most).to_string()]);
     }
     if let Some(d) = alpha_decoder(&i.codec).filter(|_| i.alpha) {
         c.args(["-c:v", d]);
@@ -304,6 +321,9 @@ fn decode(spec: &FrameSpec, pick: Pick, lead: Time) -> Result<(Command, bool)> {
     let sought = s.kind != MediaKind::Image && s.start > lead;
     if s.kind != MediaKind::Image {
         c.arg("-copyts");
+        if pick == Pick::Key {
+            c.args(["-skip_frame", "nokey"]);
+        }
     }
     if sought {
         let at = (zero - lead).secs() - early(i).secs() / 2.0;
@@ -314,7 +334,7 @@ fn decode(spec: &FrameSpec, pick: Pick, lead: Time) -> Result<(Command, bool)> {
     if i.interlaced {
         f.push("bwdif=mode=send_frame:deint=interlaced".to_string());
     }
-    if s.kind != MediaKind::Image && pick != Pick::All {
+    if s.kind != MediaKind::Image && matches!(pick, Pick::Rate | Pick::First) {
         // Stamps next to a whole frame are only rounded (MKV has milliseconds, phones 1/600 s): without
         // this, 29.97 on a timeline of 30 stutters for a second every half minute.
         let own = i.fps.unwrap_or_default();
@@ -344,7 +364,7 @@ fn decode(spec: &FrameSpec, pick: Pick, lead: Time) -> Result<(Command, bool)> {
     }
     f.push(look(i, s.kind, s.width, s.height));
     c.args(["-vf", &f.join(",")]);
-    if pick == Pick::First || s.kind == MediaKind::Image {
+    if pick != Pick::Rate && pick != Pick::All || s.kind == MediaKind::Image {
         c.args(["-frames:v", "1"]);
     }
     c.args(["-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1"]);
@@ -419,6 +439,7 @@ mod tests {
             width,
             height,
             hw: false,
+            background: false,
         }
     }
     fn numbers(s: &FrameSpec, count: usize) -> Vec<i64> {

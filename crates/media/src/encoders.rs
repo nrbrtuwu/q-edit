@@ -164,8 +164,8 @@ impl Encoder {
             Family::X265 => (16.0, 36.0),
             Family::SvtAv1 => (18.0, 52.0),
             Family::Vpx => (15.0, 50.0),
-            // AV1's own scale goes to 255
-            Family::Amf if self.codec == VideoCodec::Av1 => (40.0, 190.0),
+            // its scale for AV1 goes to 255; measured to give files as big as those of HEVC
+            Family::Amf if self.codec == VideoCodec::Av1 => (25.0, 195.0),
             Family::Amf => (14.0, 38.0),
             Family::MediaFoundation => (95.0, 30.0),
             _ => (16.0, 40.0),
