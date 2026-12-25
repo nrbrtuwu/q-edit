@@ -1,0 +1,37 @@
+name: Bug report
+description: Something does not work as it should
+labels: [bug]
+body:
+  - type: textarea
+    attributes:
+      label: What happened
+      description: And what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Import a video
+        2. ...
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: q-edit version
+      description: Help menu, About.
+    validations:
+      required: true
+  - type: dropdown
+    attributes:
+      label: Installed how
+      options: [Installer x64, Installer ARM64, From source]
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: Windows version and graphics card
+  - type: textarea
+    attributes:
+      label: Screenshots or files
+      description: Check that they hold nothing private.
