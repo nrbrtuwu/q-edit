@@ -1,5 +1,4 @@
 //! Everything that talks to FFmpeg and whisper.cpp. See docs/ARCHITECTURE.md.
-mod testing;
 pub mod art;
 pub mod cache;
 pub mod encoders;
@@ -15,6 +14,9 @@ pub mod stream;
 pub mod tools;
 pub mod whisper;
 
+#[cfg(test)]
+mod testing;
+
 pub use art::*;
 pub use cache::*;
 pub use encoders::*;
@@ -26,5 +28,3 @@ pub use proxy::*;
 pub use store::*;
 pub use stream::*;
 pub use tools::*;
-
-#[cfg(test)]
