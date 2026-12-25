@@ -75,9 +75,10 @@ impl FrameForm {
             }
         });
         w::row(ui, "Size", |ui| {
-            NumberField::new(&mut self.w, &SIDE).width(54.0).name("Width").show(ui);
+            ui.spacing_mut().item_spacing.x = 5.0;
+            NumberField::new(&mut self.w, &SIDE).width(50.0).name("Width").show(ui);
             ui.label(egui::RichText::new("×").color(theme(ui).faint));
-            NumberField::new(&mut self.h, &SIDE).width(54.0).name("Height").show(ui);
+            NumberField::new(&mut self.h, &SIDE).width(50.0).name("Height").show(ui);
             let at = SIZES.iter().position(|s| s.1 == short);
             let name = at.map_or("Own", |i| SIZES[i].0);
             let room = ui.available_width();

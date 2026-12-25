@@ -253,12 +253,18 @@ fn offer(ui: &mut Ui, o: &Offer, size: egui::Vec2) -> Response {
     let radius = egui::CornerRadius { sw: 0, se: 0, ..theme::RADIUS_BIG };
     p.rect_filled(picture, radius, t.input);
     match pictures::file(ui.ctx(), &o.picture) {
-        Some(tex) => drop(pictures::fit(p, &tex, picture, 0)),
+        Some(tex) => {
+            let size = tex.resolution_vec2();
+            let full = size.x / size.y >= picture.width() / picture.height() - 0.01;
+            pictures::fit(p, &tex, picture, if full { radius } else { 0.into() });
+        }
         None => {
             let at = Rect::from_center_size(picture.center(), vec2(24.0, 24.0));
             w::icon_at(p, Icon::Film, at, theme::mix(t.input, t.faint, 0.7));
         }
     }
+    let line = Stroke::new(1.0, theme::mix(t.line_soft, t.line, h));
+    p.rect_stroke(rect, theme::RADIUS_BIG, line, StrokeKind::Inside);
     let (name, more) = w::cut_top(text.shrink2(vec2(10.0, 6.0)), 17.0);
     w::text_in(p, name, o.name.as_str(), theme::body(), t.text, Align::Min);
     let folder =

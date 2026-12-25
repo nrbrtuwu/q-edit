@@ -124,6 +124,7 @@ pub(crate) fn show_dialogs(app: &mut App, ctx: &Context) {
     let modal = Modal::new(id).area(area).frame(theme::dialog_frame(&t));
     let r = modal.backdrop_color(Color32::from_black_alpha(120)).show(ctx, |ui| {
         ui.set_width(d.width().min(ctx.content_rect().width() - 32.0));
+        ui.set_max_height(ctx.content_rect().height() - if d.at_top() { 120.0 } else { 48.0 });
         ui.spacing_mut().item_spacing.y = 0.0;
         let title = d.title();
         let mut keep = true;

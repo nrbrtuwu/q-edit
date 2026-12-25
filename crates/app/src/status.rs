@@ -62,12 +62,12 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 
 fn figure(ui: &mut Ui, icon: Icon, text: &str, color: egui::Color32) -> egui::Response {
     let width = w::text_width(ui.painter(), text, theme::small());
-    let (rect, r) = ui.allocate_exact_size(vec2(width + 18.0, 20.0), Sense::hover());
-    let (i, rest) = w::cut_left(rect, 18.0);
+    let (rect, r) = ui.allocate_exact_size(vec2(width + 21.0, 20.0), Sense::hover());
+    let (i, rest) = w::cut_left(rect, 21.0);
     w::icon_at(
         ui.painter(),
         icon,
-        Rect::from_center_size(pos2(i.left() + 6.0, i.center().y), vec2(12.0, 12.0)),
+        Rect::from_center_size(pos2(i.left() + 8.0, i.center().y), vec2(16.0, 16.0)),
         color,
     );
     w::text_in(ui.painter(), rest, text, theme::small(), color, Align::Min);

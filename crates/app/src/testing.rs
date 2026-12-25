@@ -8,22 +8,40 @@
 use crate::App;
 use crate::settings::{Memory, Settings};
 use egui::{Context, Id, Key, Modifiers, Response, Sense, Vec2, vec2};
-use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use parking_lot::{ReentrantMutex, ReentrantMutexGuard};
+use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::{Harness, HarnessBuilder, LazyRenderer};
+use egui_wgpu::{RenderState, RendererOptions, WgpuSetup};
 use qedit_core::*;
 use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
-/// The window of q-edit, drawn into memory.
-///
-/// Without picture() it needs no graphics card. With it, one thread at a time has its turn, as software renderers don't
-/// like company.
+/// The window of q-edit, drawn into memory. It needs no graphics card, only picture() uses one.
 pub struct Stage {
     harness: Harness<'static, Option<App>>,
-    alone: Option<ReentrantMutexGuard<'static, ()>>,
 }
 
-static ONE: ReentrantMutex<()> = ReentrantMutex::new(());
+/// One device for all stages: drivers take their time to load, and Windows starts no thread meanwhile. It is Windows'
+/// software renderer, so pictures look the same on every PC.
+fn device() -> &'static RenderState {
+    static ONE: OnceLock<RenderState> = OnceLock::new();
+    ONE.get_or_init(|| {
+        let mut setup = default_wgpu_setup();
+        if let WgpuSetup::CreateNew(s) = &mut setup {
+            s.instance_descriptor.backends = eframe::wgpu::Backends::DX12;
+            s.device_descriptor = Arc::new(crate::window::device);
+        }
+        create_render_state(setup, RendererOptions::PREDICTABLE)
+    })
+}
+
+/// The device with textures of its own, as they belong to one egui context.
+fn graphics() -> RenderState {
+    let one = device().clone();
+    let renderer = egui_wgpu::Renderer::new(&one.device, one.target_format, RendererOptions::PREDICTABLE);
+    RenderState { renderer: Arc::new(egui::mutex::RwLock::new(renderer)), ..one }
+}
 
 impl Stage {
     /// 1600x950 points; `setup` prepares the program before the first frame.
@@ -32,9 +50,26 @@ impl Stage {
     }
     /// With another size and scale (pixels per point).
     pub fn sized(size: Vec2, scale: f32, setup: impl FnOnce(&mut App) + 'static) -> Stage {
+        let lazy = LazyRenderer::new(|| WgpuTestRenderer::from_render_state(graphics()));
+        Stage::build(size, scale, Harness::builder().renderer(lazy), setup)
+    }
+    /// Like sized(), with `app.gpu` set, for panels that draw with the graphics card: viewer, source, scopes.
+    pub fn with_gpu(size: Vec2, scale: f32, setup: impl FnOnce(&mut App) + 'static) -> Stage {
+        let gpu = graphics();
+        let builder = Harness::builder().renderer(WgpuTestRenderer::from_render_state(gpu.clone()));
+        Stage::build(size, scale, builder, |app| {
+            app.gpu = Some(gpu);
+            setup(app);
+        })
+    }
+    fn build(
+        size: Vec2,
+        scale: f32,
+        builder: HarnessBuilder<Option<App>>,
+        setup: impl FnOnce(&mut App) + 'static,
+    ) -> Stage {
         let mut setup = Some(setup);
-        let builder = Harness::builder().with_size(size).with_pixels_per_point(scale).with_max_steps(12);
-        let harness = builder.build_ui_state(
+        let harness = builder.with_size(size).with_pixels_per_point(scale).with_max_steps(12).build_ui_state(
             move |ui, app: &mut Option<App>| {
                 let app = app.get_or_insert_with(|| {
                     let mut settings = Settings::default();
@@ -50,7 +85,7 @@ impl Stage {
             },
             None,
         );
-        let mut s = Stage { harness, alone: None };
+        let mut s = Stage { harness };
         s.run();
         s
     }
@@ -120,7 +155,12 @@ impl Stage {
         );
         std::fs::create_dir_all(&dir).expect("a folder for the pictures");
         let file = dir.join(format!("{name}.png"));
-        self.alone.get_or_insert_with(|| ONE.lock());
+        let ctx = self.app().ctx.clone();
+        let end = Instant::now() + Duration::from_secs(10);
+        while crate::pictures::reading(&ctx) && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        self.run();
         self.harness.render().expect("a picture").save(&file).expect("a file for the picture");
         file
     }

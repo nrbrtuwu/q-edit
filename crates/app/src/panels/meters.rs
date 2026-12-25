@@ -16,11 +16,17 @@ pub struct State {}
 pub fn show(_app: &mut App, ui: &mut Ui) {
     let t = theme(ui);
     // nothing plays, so there is no level; the engine will tell
-    let room = ui.available_rect_before_wrap().shrink2(vec2(14.0, 10.0));
-    let (left, right) = room.split_left_right_at_fraction(0.5);
-    for r in [left.with_max_x(left.right() - 1.5), right.with_min_x(right.left() + 1.5)] {
-        w::meter(ui.painter(), r, Level::SILENT, -60.0, &t);
+    const RANGE: f32 = -60.0;
+    const SCALE: f32 = 20.0;
+    let room = ui.available_rect_before_wrap().shrink2(vec2(8.0, 14.0));
+    let bar = ((room.width() - SCALE - 7.0) / 2.0).clamp(4.0, 22.0).round();
+    let left = (room.center().x - (2.0 * bar + 7.0 + SCALE) / 2.0).round();
+    for i in 0..2 {
+        let x = left + i as f32 * (bar + 2.0);
+        w::meter(ui.painter(), room.with_min_x(x).with_max_x(x + bar), Level::SILENT, RANGE, &t);
     }
+    let x = left + 2.0 * bar + 7.0;
+    w::meter_scale(ui.painter(), room.with_min_x(x).with_max_x(x + SCALE), RANGE, &t);
 }
 
 /// Buttons at the right end of the panel's header, from right to left.

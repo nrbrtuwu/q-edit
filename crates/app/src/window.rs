@@ -65,6 +65,28 @@ impl Hwnd {
             unsafe { Dwm::DwmSetWindowAttribute(self.raw(), what as u32, (&raw const value).cast(), 4) };
         }
     }
+    /// Gives the window the icons of the exe (build.rs) in the very sizes Windows shows, so that they are sharp.
+    fn set_icons(self, ppp: f32) {
+        // SAFETY: plain calls for the program's own window and exe. The two icons are never freed, since nothing tells
+        // when Windows stops using them; it takes a new screen to load others.
+        unsafe {
+            let exe = wm::GetWindowLongPtrW(self.raw(), wm::GWLP_HINSTANCE) as *mut c_void;
+            for (kind, points) in [(wm::ICON_SMALL, 16.0), (wm::ICON_BIG, 32.0)] {
+                let px = (points * ppp).round() as i32;
+                let icon = wm::LoadImageW(
+                    exe,
+                    std::ptr::without_provenance(1),
+                    wm::IMAGE_ICON,
+                    px,
+                    px,
+                    wm::LR_DEFAULTCOLOR,
+                );
+                if !icon.is_null() {
+                    wm::SendMessageW(self.raw(), wm::WM_SETICON, kind as usize, icon as isize);
+                }
+            }
+        }
+    }
     fn placement(self) -> Option<wm::WINDOWPLACEMENT> {
         // SAFETY: plain data, filled in by Windows
         unsafe {
@@ -109,6 +131,8 @@ struct Window {
     title: String,
     /// Files from Explorer are over the window.
     files: bool,
+    /// Pixels per point of the screen the icons were made for.
+    icons: f32,
 }
 
 /// The window showed something: from then on another backend is no help.
@@ -116,6 +140,11 @@ static SHOWN: AtomicBool = AtomicBool::new(false);
 
 impl eframe::App for Window {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        let ppp = ui.ctx().native_pixels_per_point().unwrap_or(1.0);
+        if let Some(h) = self.app.hwnd.filter(|_| self.icons != ppp) {
+            h.set_icons(ppp);
+            self.icons = ppp;
+        }
         let ctx = ui.ctx().clone();
         SHOWN.store(true, Relaxed);
         if ctx.input(|i| i.viewport().close_requested())
@@ -203,6 +232,7 @@ fn pick_card(
     surface: Option<&wgpu::Surface<'_>>,
     name: &str,
 ) -> Result<wgpu::Adapter, String> {
+    log::debug!("{} graphics cards found", cards.len());
     let speed = |a: &wgpu::Adapter| match a.get_info().device_type {
         wgpu::DeviceType::DiscreteGpu => 0,
         wgpu::DeviceType::IntegratedGpu => 1,
@@ -216,7 +246,8 @@ fn pick_card(
 }
 
 /// The window's device is also the one that renders the picture, so it gets everything useful the card can do.
-fn device(card: &wgpu::Adapter) -> wgpu::DeviceDescriptor<'static> {
+pub(crate) fn device(card: &wgpu::Adapter) -> wgpu::DeviceDescriptor<'static> {
+    log::debug!("opening {}", card.get_info().name);
     use wgpu::Features as F;
     let useful = F::TEXTURE_FORMAT_16BIT_NORM
         | F::TEXTURE_FORMAT_NV12
@@ -235,14 +266,13 @@ fn device(card: &wgpu::Adapter) -> wgpu::DeviceDescriptor<'static> {
 }
 
 fn open(backend: wgpu::Backends, settings: Settings, memory: Memory, files: Vec<PathBuf>) -> eframe::Result {
-    let logo = crate::pictures::logo_image(256);
-    let rgba = logo.pixels().iter().flat_map(|p| p.to_srgba_unmultiplied()).collect();
     let viewport = ViewportBuilder::default()
         .with_title("q-edit")
         .with_app_id("q-edit")
         .with_inner_size([1600.0, 950.0])
         .with_min_inner_size([1024.0, 640.0])
-        .with_icon(IconData { rgba, width: 256, height: 256 });
+        // Hwnd::set_icons does it better
+        .with_icon(IconData::default());
     let mut setup = WgpuSetupCreateNew::without_display_handle();
     setup.instance_descriptor.backends = backend;
     let card = settings.playback.card.clone();
@@ -260,6 +290,7 @@ fn open(backend: wgpu::Backends, settings: Settings, memory: Memory, files: Vec<
         ..Default::default()
     };
     let start = move |cc: &eframe::CreationContext<'_>| {
+        log::debug!("the window is there");
         theme::apply(&cc.egui_ctx, &settings.look);
         let mut app = App::new(&cc.egui_ctx, settings, memory, true);
         app.gpu = cc.wgpu_render_state.clone();
@@ -302,14 +333,29 @@ fn open(backend: wgpu::Backends, settings: Settings, memory: Memory, files: Vec<
                 }
             }
         }
-        Ok(Box::new(Window { app, title: String::new(), files: false }) as Box<dyn eframe::App>)
+        log::debug!("ready");
+        Ok(Box::new(Window { app, title: String::new(), files: false, icons: 0.0 }) as Box<dyn eframe::App>)
     };
     eframe::run_native("q-edit", options, Box::new(start))
+}
+
+/// Keeps the overlays and recorders of other programs out of q-edit. They sit between it and the driver, where they have
+/// caused crashes, and one was seen to delay every start by five seconds. What belongs to the drivers stays, and who sets
+/// these variables gets what they say.
+pub(crate) fn without_foreign_layers() {
+    let drivers = "VK_LAYER_AMD_*,VK_LAYER_NV_*,VK_LAYER_INTEL_*";
+    for (name, value) in [("VK_LOADER_LAYERS_DISABLE", "~implicit~"), ("VK_LOADER_LAYERS_ALLOW", drivers)] {
+        if std::env::var_os(name).is_none() {
+            // SAFETY: always safe on Windows
+            unsafe { std::env::set_var(name, value) };
+        }
+    }
 }
 
 /// Starts q-edit with the files given on the command line; returns when the window is closed.
 pub fn run() -> ExitCode {
     crate::logfile::start();
+    without_foreign_layers();
     // SAFETY: a constant text; it groups the window with its shortcut in the task bar
     unsafe { SetCurrentProcessExplicitAppUserModelID(w!("q-edit")) };
     let files: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).filter(|f| f.exists()).collect();
