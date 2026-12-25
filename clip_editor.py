@@ -30,6 +30,7 @@ import traceback
 import urllib.request
 import wave
 import tkinter.font as tkfont
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 from io import BytesIO
@@ -354,8 +355,11 @@ def cp(clip, key):
     return clip.get(key, CLIP_DEFAULTS[key])
 
 
+MIN_PPS = 0.05   # timeline zoom, pixels per second: 5 hours fit on a screen
+
+
 def fmt_time(t):
-    m, s = divmod(max(t, 0), 60)
+    m, s = divmod(round(max(t, 0), 2), 60)
     h, m = divmod(int(m), 60)
     return f"{h}:{m:02d}:{s:05.2f}" if h else f"{m}:{s:05.2f}"
 
@@ -2745,27 +2749,75 @@ class App:
         self.sel.clear()
         self.commit(before)
 
+    def shift_clips(self, want):
+        """Moves clips earlier by want[id] seconds (negative = later). What is linked moves by the
+        same amount, so picture and sound stay in sync; nothing ends up over something else:
+        clips stop at the one before them, and push the ones after them. Returns the ids moved."""
+        def group(c):
+            return ("link", c["link"]) if c["link"] else c["id"]
+        move, tracks = {}, {}
+        for c in self.clips:
+            tracks.setdefault((c["kind"], c["track"]), []).append(c)
+            if c["id"] in want:
+                g = group(c)
+                move[g] = min(move.get(g, 1e9), want[c["id"]], c["start"])
+        for clips in tracks.values():
+            clips.sort(key=lambda c: c["start"])
+        for _ in range(len(self.clips) + 1):
+            stable = True
+            for clips in tracks.values():
+                for a, b in zip(clips, clips[1:]):
+                    ga, gb = group(a), group(b)
+                    room = max(0.0, b["start"] - a["start"] - a["dur"]) + move.get(ga, 0.0)
+                    if ga != gb and move.get(gb, 0.0) > room + 1e-9:
+                        move[gb], stable = room, False
+            if stable:
+                break
+        moved = set()
+        for c in self.clips:
+            by = move.get(group(c), 0.0)
+            if abs(by) > 1e-9:
+                c["start"] = max(0.0, c["start"] - by)
+                moved.add(c["id"])
+        return moved
+
     def close_gaps(self, holes):
         """Ripple: holes = [(clip that was there, from, to)], already empty on that clip's track;
-        what comes after moves up. Tracks with only captions / text go along with the video (the
-        words belong to what is said), and with Timeline > Ripple all tracks every track does."""
-        own = {(g["kind"], g["track"]) for g, _, _ in holes}
-        for g, s, e in sorted(holes, key=lambda h: h[1], reverse=True):
-            for c in self.clips:
-                if (c["kind"], c["track"]) == (g["kind"], g["track"]) and c["start"] >= e - 1e-6:
-                    c["start"] -= e - s
+        what comes after moves up, together with what it is linked to. Tracks with only captions /
+        text go along with the video (the words belong to what is said), and with Timeline >
+        Ripple all tracks every track does."""
+        own = {}
+        for g, s, e in sorted(holes, key=lambda h: h[1]):
+            own.setdefault((g["kind"], g["track"]), []).append((s, e))
+        want = {c["id"]: sum(e - s for s, e in own[c["kind"], c["track"]] if e <= c["start"] + 1e-6)
+                for c in self.clips if (c["kind"], c["track"]) in own}
+        old = {c["id"]: c["start"] for c in self.clips}
+        moved = self.shift_clips(want)
+        if any(want[c["id"]] - (old[c["id"]] - c["start"]) > 0.02 for c in self.clips
+               if c["id"] in want):
+            self.status.config(text="Part of the gap stays: moving further would put picture and "
+                                    "sound out of sync, or over another clip")
         spans = []   # the time taken out, overlapping holes (a video and its sound) merged
         for _, s, e in sorted((h for h in holes if "caption" not in h[0]), key=lambda h: h[1]):
             if spans and s <= spans[-1][1] + 1e-6:
                 spans[-1][1] = max(spans[-1][1], e)
             else:
                 spans.append([s, e])
+        done = 0.0   # what really closed: the other tracks must not run ahead of the video
+        for k, (s, e) in enumerate(spans):
+            until = spans[k + 1][0] if k + 1 < len(spans) else 1e9
+            after = [old[i] - c["start"] for c in self.clips for i in [c["id"]]
+                     if i in want and e - 1e-6 <= old[i] < until]
+            now = min(after) if after else done + e - s
+            spans[k][1] = s + max(0.0, now - done)
+            done = max(done, now)
         others = {}
         for c in self.clips:
             others.setdefault((c["kind"], c["track"]), []).append(c)
         for track, clips in others.items():
             if track in own or not (self.ripple_all.get() or all("caption" in c for c in clips)):
                 continue
+            clips = [c for c in clips if c["id"] not in moved]
             for s, e in reversed(spans):
                 for c in clips:
                     cs, ce = c["start"], c["start"] + c["dur"]
@@ -2860,9 +2912,8 @@ class App:
         late = [c["start"] for c in self.clips
                 if (c["kind"], c["track"]) in tracks and c["start"] >= e - 1e-6]
         push = max(0.0, 2 * e - s - min(late)) if late else 0.0
-        for c in self.clips:
-            if (c["kind"], c["track"]) in tracks and c["start"] >= e - 1e-6:
-                c["start"] += push
+        self.shift_clips({c["id"]: -push for c in self.clips
+                          if (c["kind"], c["track"]) in tracks and c["start"] >= e - 1e-6})
         for c in chosen:
             n = dict(copy.deepcopy(c), id=self.new_id(), start=c["start"] + e - s)
             n["link"] = links.setdefault(c["link"], self.new_id()) if c["link"] else None
@@ -2889,11 +2940,11 @@ class App:
             return
         self.pause()
         before = self.snapshot()
-        moving = {i for c in self.clips if (c["kind"], c["track"]) == (kind, track)
-                  and c["start"] >= gap[1] - 1e-6 for i in self.linked(c)}
-        for c in self.clips:   # linked sound goes along, or it would no longer be in sync
-            if c["id"] in moving:
-                c["start"] = max(0.0, c["start"] - (gap[1] - gap[0]))
+        later = [c for c in self.clips if (c["kind"], c["track"]) == (kind, track)
+                 and c["start"] >= gap[1] - 1e-6]
+        if not self.shift_clips({c["id"]: gap[1] - gap[0] for c in later}):
+            self.status.config(text="Can't close it: sound or picture linked to the next clip is in "
+                                    "the way on another track")
         self.commit(before)
 
     def copy_sel(self, cut=False):
@@ -3278,23 +3329,25 @@ class App:
     def set_speed(self, clips, pct):
         """A new speed (%) keeps the same part of the file, so the clip gets shorter or longer;
         what comes after it on its track moves along, so nothing is cut or overlapped."""
-        for c in sorted(clips, key=lambda c: c["start"]):
+        ends = {}   # track -> [(old end, how much longer)]
+        for c in clips:
             if self.media[c["path"]]["image"]:
                 continue
             old, new = spd(c), pct / 100
             self.set_prop(c, "speed", float(pct))
             if abs(old - new) < 1e-9:
                 continue
-            end = c["start"] + c["dur"]
             dur = c["dur"] * old / new
-            for o in self.clips:
-                if o is not c and (o["kind"], o["track"]) == (c["kind"], c["track"]) \
-                        and o["start"] >= end - 1e-6:
-                    o["start"] += dur - c["dur"]
+            ends.setdefault((c["kind"], c["track"]), []).append((c["start"] + c["dur"],
+                                                                 dur - c["dur"]))
             c["dur"] = dur
             for k in ("fade_in", "fade_out"):
                 if cp(c, k) > dur:
                     c[k] = dur
+        if ends:
+            self.shift_clips({c["id"]: -sum(d for end, d in ends[c["kind"], c["track"]]
+                                            if end <= c["start"] + 1e-6)
+                              for c in self.clips if (c["kind"], c["track"]) in ends})
 
     def insp_end(self):
         """A slider / value drag ended: close the undo step and fetch the exact frame."""
@@ -3432,11 +3485,12 @@ class App:
         c.create_line(HEAD_W, rows[len(self.vtracks) - 1][3] - 1, w,
                       rows[len(self.vtracks) - 1][3] - 1, fill=MUTED)
 
+        where = {r[:2]: r[2:] for r in rows}
         for cl in self.clips:
             x0, x1 = self.t2x(cl["start"]), self.t2x(cl["start"] + cl["dur"])
             if x1 < HEAD_W or x0 > w:
                 continue
-            _, _, y0, y1 = self.row_of(cl["kind"], cl["track"])
+            y0, y1 = where[cl["kind"], cl["track"]]
             x0 = max(x0, HEAD_W)
             video = cl["kind"] == "v"
             caption = "caption" in cl
@@ -3495,6 +3549,7 @@ class App:
         self.refresh_inspector()
 
         c.create_rectangle(0, 0, HEAD_W, h, fill=HEAD_BG, outline="", tags="hdrbase")
+        count = Counter((cl["kind"], cl["track"]) for cl in self.clips)
         for kind, i, y0, y1 in rows:
             tr = self.tracks(kind)[i]
             mid = (y0 + y1) // 2
@@ -3503,7 +3558,7 @@ class App:
             c.create_text(10, mid - 7 if tall else mid, anchor="w", text=f"{kind.upper()}{i + 1}",
                           fill=FG, font=("Segoe UI Semibold", 10))
             if tall:
-                n = sum(1 for cl in self.clips if (cl["kind"], cl["track"]) == (kind, i))
+                n = count[kind, i]
                 c.create_text(10, mid + 8, anchor="w", text=f"{n} clip{'' if n == 1 else 's'}",
                               fill=MUTED, font=SMALL_FONT)
             px0, py0, px1, py1 = self.pill_box(y0, y1)
@@ -3565,10 +3620,13 @@ class App:
                 key = (cl["path"], idx, tw, th, left, right)
                 ph = self.tiles.get(key)
                 if ph is None:
-                    if len(self.tiles) > 800:
-                        self.tiles.clear()
                     im = imgs[idx].resize((tw, th), Image.BILINEAR).crop((left, 0, right, th))
-                    ph = self.tiles[key] = ImageTk.PhotoImage(im)
+                    ph = ImageTk.PhotoImage(im)
+                    while len(self.tiles) > 1500:   # the ones not drawn for longest go first
+                        self.tiles.pop(next(iter(self.tiles)))
+                else:
+                    del self.tiles[key]
+                self.tiles[key] = ph
                 self.tl.create_image(x + left, y0, image=ph, anchor="nw")
             x += tw
 
@@ -3682,12 +3740,12 @@ class App:
     def zoom(self, f, x=None):
         x = x if x is not None else (self.t2x(self.cur) if self.clips else HEAD_W)
         t = self.x2t(x)
-        self.pps = min(max(self.pps * f, 1.0), 600.0)
+        self.pps = min(max(self.pps * f, MIN_PPS), 600.0)
         self.view_t = max(0.0, t - (x - HEAD_W) / self.pps)
         self.draw_timeline()
 
     def zoom_fit(self):
-        self.pps = min(max((self.tl.winfo_width() - HEAD_W - 30) / max(self.tl_end(), 1.0), 1.0),
+        self.pps = min(max((self.tl.winfo_width() - HEAD_W - 30) / max(self.tl_end(), 1.0), MIN_PPS),
                        600.0)
         self.view_t = 0.0
         self.draw_timeline()
@@ -3783,14 +3841,19 @@ class App:
         elif cl["id"] not in self.sel:
             self.sel = set(group)
         self.draw_timeline()
+        ids = self.sel if part == "move" else group & self.sel   # an edge: only this clip's
         self.tdrag = {"mode": part, "id": cl["id"], "x": e.x, "y": e.y, "moved": False,
-                      "before": self.snapshot(),
-                      "orig": {i: dict(self.by_id(i)) for i in self.sel}}
+                      "before": self.snapshot(), "click": None if additive else group,
+                      "orig": {i: dict(self.by_id(i)) for i in ids}}
+
+    def on_frame(self, t):
+        """The nearest frame boundary: cuts made there repeat or drop no frame."""
+        return round(t * self.pfps) / self.pfps
 
     def scrub_t(self, e):
         """Playhead time under the mouse; with snapping on it jumps onto cuts (clip starts /
         ends) and the in / out marks within a few pixels. Shift = no snapping."""
-        t = max(self.x2t(e.x), 0.0)
+        t = self.on_frame(max(self.x2t(e.x), 0.0))
         if not self.snap.get() or e.state & 0x0001:
             return t
         pts = [0.0] + [m for m in (self.mark_in, self.mark_out) if m is not None]
@@ -3841,7 +3904,8 @@ class App:
         if d["mode"] == "move":
             lo = -min(o["start"] for o in orig.values())
             dt = max(dt, lo)
-            dt += self.snap_delta((me["start"] + dt, me["start"] + me["dur"] + dt), orig)
+            dt += (self.snap_delta((me["start"] + dt, me["start"] + me["dur"] + dt), orig)
+                   or self.on_frame(me["start"] + dt) - me["start"] - dt)
             dt = max(dt, lo)
             r = self.row_at(e.y)
             dtrack = r[1] - me["track"] if r and r[0] == me["kind"] else 0
@@ -3853,7 +3917,7 @@ class App:
                 c["start"] = o["start"] + dt
                 c["track"] = o["track"] + (dtrack if o["kind"] == me["kind"] else 0)
         else:
-            ids = [i for i in self.linked(self.by_id(d["id"])) if i in orig] or [d["id"]]
+            ids = list(orig)
             lo, hi = -1e9, 1e9
             for i in ids:
                 o = orig[i]
@@ -3866,7 +3930,7 @@ class App:
                     if not image:
                         hi = min(hi, (self.media[o["path"]]["dur"] - o["inp"]) / spd(o) - o["dur"])
             edge = me["start"] if d["mode"] == "left" else me["start"] + me["dur"]
-            dt += self.snap_delta((edge + dt,), orig)
+            dt += self.snap_delta((edge + dt,), orig) or self.on_frame(edge + dt) - edge - dt
             dt = min(max(dt, lo), hi)
             for i in ids:
                 o, c = orig[i], self.by_id(i)
@@ -3904,6 +3968,8 @@ class App:
                 c = self.by_id(i)
                 self.clear_range(c["kind"], c["track"], c["start"], c["start"] + c["dur"], keep)
             self.commit(d["before"])
+        elif d.get("click") and self.sel != d["click"]:   # a click, not a drag, on one of many
+            self.select(d["click"])
 
     def on_tl_right(self, e):
         if e.y < RULER_H or not (self.clips or self.clipboard) and e.x >= HEAD_W:
@@ -3944,8 +4010,10 @@ class App:
             menu.add_command(label="Delete   Del", command=self.delete_sel)
             menu.add_command(label="Ripple delete   Shift+Del", command=lambda: self.delete_sel(True))
             menu.add_separator()
-            menu.add_command(label="Unlink audio / video" if cl["link"] else "Link selected clips",
-                             command=self.toggle_link)
+            chosen = [c for c in self.clips if c["id"] in self.sel]
+            menu.add_command(label="Unlink" if any(c["link"] for c in chosen) else
+                             "Link selected clips", command=self.toggle_link,
+                             state="normal" if len(chosen) > 1 or cl["link"] else "disabled")
             menu.add_command(label="Auto captions…", command=self.auto_captions,
                              state="normal" if self.caption_sources() else "disabled")
             menu.add_separator()
@@ -4759,7 +4827,7 @@ class App:
         before = self.snapshot()
         was_empty = not self.clips
         chosen = [c for c in self.clips if c["id"] in self.sel]
-        vt = next((c["track"] for c in chosen if c["kind"] == "v"), 0)
+        vt = next((c["track"] for c in chosen if c["kind"] == "v" and "caption" not in c), 0)
         at = next((c["track"] for c in chosen if c["kind"] == "a"), 0)
         if drop:
             vt = at = drop[1]
@@ -4905,8 +4973,9 @@ class App:
             r = self.row_at(y) or (rows[0] if y < RULER_H else rows[-1])
             t = max(0.0, self.x2t(max(x, HEAD_W)))
             total = sum(self.drop_dur(p) for p in paths)
-            t = max(0.0, t + self.snap_delta((t, t + total), ()))
-            t = round(t * self.pps) / self.pps   # whole pixels: no redraw for sub-pixel moves
+            # onto a cut, else onto a frame; both so sub-pixel moves cause no redraw
+            snap = self.snap_delta((t, t + total), ())
+            t = max(0.0, t + snap if snap else self.on_frame(round(t * self.pps) / self.pps))
             self.drop.update(target=(t, r[1]), kind=r[0])
             text = f"Drop to place {n} at {fmt_time(t)} on V{r[1] + 1} / A{r[1] + 1}"
         if self.status.cget("text") != text:
@@ -5074,11 +5143,15 @@ class App:
             if c["id"] not in self.sel:
                 self.insp_commit()
                 self.sel = set(self.linked(c))
+                click = None
+            else:   # one of several: a click picks it, a drag moves them all
+                click = self.linked(c)
             self.insp_focus, self.insp_kind = c["id"], self.ikind(c)
             self.draw_timeline()
             movers = [x for x in self.clips if x["id"] in self.sel and x["kind"] == "v"]
             cx, cy = self.clip_geom(c)[:2]
             self.drag = {"mode": kind, "sx": sx, "sy": sy, "moved": False, "center": (cx, cy),
+                         "click": click if kind == "clip" else None,
                          "d0": max(math.hypot(sx - cx, sy - cy), 1.0), "before": self.snapshot(),
                          "orig": {x["id"]: (cp(x, "pos_x"), cp(x, "pos_y"), cp(x, "zoom"))
                                   for x in movers}}
@@ -5130,6 +5203,8 @@ class App:
         if d and d["mode"] in ("clip", "scale") and d["moved"]:
             self.commit(d["before"])
             self.refresh_inspector(force=True)
+        elif d and d.get("click") and self.sel != d["click"]:
+            self.select(d["click"])
         elif d:
             if d["mode"] in ("move", "resize"):
                 self.add_undo(d["before"])
@@ -6090,7 +6165,9 @@ class App:
             return
         for c in fills:
             m = self.media[c["path"]]
-            dur = end - c["start"]
+            later = [o["start"] for o in self.clips if o is not c and o["start"] > c["start"] - 1e-6
+                     and (o["kind"], o["track"]) == (c["kind"], c["track"])]
+            dur = min([end] + later) - c["start"]   # not over the next clip on its track
             if not m["image"]:
                 dur = min(dur, (m["dur"] - c["inp"]) / spd(c))
             if dur >= MIN_CLIP:
