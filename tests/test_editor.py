@@ -49,7 +49,24 @@ def make_media():
     ff("music.wav", "-f", "lavfi", "-i", "sine=f=220:d=10")
     # sound for 1 s, nothing for 1 s, and so on (for finding the silent parts)
     ff("talk.wav", "-f", "lavfi", "-i", "aevalsrc='0.5*sin(2*PI*300*t)*lt(mod(t,2),1)':d=8:s=48000")
+    # every frame is one grey that tells its number: 20 + 4 * (frame % 50); a sine goes along
+    ff("numbered.mp4", "-f", "lavfi", "-i", "nullsrc=s=320x180:r=30:d=20,format=yuv420p,"
+       "geq=lum='20+4*mod(N,50)':cb=128:cr=128", "-f", "lavfi", "-i", "sine=f=250:d=20:r=48000",
+       "-c:v", "libx264", "-crf", "8", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac",
+       "-b:a", "192k")
+    ff("white.mp4", "-f", "lavfi", "-i", "color=c=white:s=320x180:r=30:d=6", *x264)
     Image.new("RGB", (400, 300), "#ff8800").save(TMP / "logo.png")
+    Image.new("RGB", (64, 64), "red").save(TMP / "cover.png")
+    ff("song with cover.mp3", "-i", media("music.wav"), "-i", media("cover.png"), "-map", "0", "-map",
+       "1", "-c:v", "mjpeg", "-disposition:v", "attached_pic")
+    photo = Image.new("RGB", (300, 200), "blue")   # taken with the phone upright: EXIF rotation 6
+    photo.paste("yellow", (0, 0, 60, 200))
+    exif = photo.getexif()
+    exif[0x0112] = 6
+    photo.save(TMP / "phone.jpg", exif=exif, quality=95)
+    clear = Image.new("RGBA", (200, 200), (0, 0, 0, 0))
+    clear.paste((255, 0, 0, 255), (0, 0, 100, 200))
+    clear.save(TMP / "half clear.png")
 
 
 def media(name):
@@ -124,6 +141,26 @@ class Case(unittest.TestCase):
                           "-f", "image2pipe", "-c:v", "bmp", "-"])
         self.assertIsNotNone(img, "FFmpeg rendered nothing")
         return img
+
+    def cuts(self, pieces, name="numbered.mp4"):
+        """Puts pieces [(file from, seconds)] one after another; returns the total length."""
+        first = self.add(name)
+        t, self.app.clips = 0.0, []
+        for i, (inp, dur) in enumerate(pieces):
+            for c in first:
+                self.app.clips.append(dict(c, id=self.app.new_id(), start=t, inp=inp, dur=dur,
+                                           link=1000 + i))
+            t += dur
+        self.app.after_edit()
+        return t
+
+    @staticmethod
+    def greys(path):
+        """The stored brightness (luma) of each frame of a file."""
+        raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-vf",
+                              "crop=iw/2:ih/2,scale=2:2:flags=area,format=yuv420p", "-f", "rawvideo", "-"],
+                             capture_output=True).stdout
+        return list(raw[::6])   # 4 luma + 2 colour bytes per frame
 
     def live_frame(self, t):
         """The frame at t as the live preview draws it."""
@@ -297,6 +334,17 @@ class Editing(Case):
         self.assertEqual([ce.parse_time(x, 10) for x in ("1:23.5", "83", "+5", "-20", "1:00:01", "x")],
                          [83.5, 83, 15, 0, 3601, None])
 
+    def test_song_with_a_cover_is_sound(self):
+        self.assertEqual([c["kind"] for c in self.add("song with cover.mp3")], ["a"])
+
+    def test_overwriting_the_middle_keeps_links(self):
+        self.add("wide60_two_sounds.mp4")
+        self.add("wide30.mp4", drop=(1, 0))
+        right = [c for c in self.app.clips if c["start"] == 5]
+        self.assertEqual([c["kind"] for c in right], ["v", "a"])
+        self.assertEqual(right[0]["link"], right[1]["link"])
+        self.assertIsNotNone(right[0]["link"])
+
 
 class Projects(Case):
     def test_save_and_open(self):
@@ -382,6 +430,68 @@ class Picture(Case):
         self.app.tdrag = None
         self.assertGreater(len(seen), 3)
 
+    def test_no_black_flash_between_clips(self):
+        first = self.add("white.mp4")[0]
+        self.app.clips = [dict(first, id=self.app.new_id(), start=i * 0.337, inp=i * 0.29, dur=0.337)
+                          for i in range(8)]
+        self.app.clips[3]["zoom"] = 1.2   # not joined with its neighbours
+        self.export("flash.mp4")
+        self.assertGreater(min(self.greys(TMP / "flash.mp4")), 200)
+
+    def test_split_of_a_faded_clip(self):
+        clips = self.add("wide30.mp4")
+        for c in clips:
+            c.update(fade_in=1.0, fade_out=2.0)
+        self.app.cur = 3.0
+        self.app.split()
+        left, right = sorted((c for c in self.app.clips if c["kind"] == "v"), key=lambda c: c["start"])
+        self.assertEqual((left.get("fade_in"), left.get("fade_out")), (1.0, None))
+        self.assertEqual((right.get("fade_in"), right.get("fade_out")), (None, 1.0))   # clip is 1 s
+        self.assertSamePicture(3.5)
+        self.export()
+
+    def test_phone_photo_is_upright(self):
+        photo = self.add("phone.jpg")[0]
+        self.assertEqual(self.app.media[photo["path"]]["size"], (200, 300))
+        self.assertSamePicture(1.0)
+
+    def test_transparent_picture(self):
+        self.add("wide30.mp4")
+        self.add("half clear.png", drop=(0, 1))
+        self.assertSamePicture(1.0)
+
+    def test_playback_goes_on_over_many_cuts(self):
+        self.cuts([(i * 0.4, 0.2) for i in range(30)])
+        self.assertGreater(len(self.app.windows(0, 6, "30", "v")), 1)
+        self.app.mute.set(True)
+        self.app.play()
+        self.wait(lambda: self.app.cur > 3.5)
+        self.assertLess(time.perf_counter() - self.app.t0, 4.2)   # no pause between the windows
+        self.app.pause()
+
+    def test_failed_playback_stops(self):
+        self.add("wide30.mp4")
+        self.app.clips[0]["path"] = media("gone.mp4")
+        self.app.media[media("gone.mp4")] = self.app.media[media("wide30.mp4")]
+        self.app.clips = self.app.clips[:1]
+        self.app.play()
+        self.wait(lambda: self.app.player is None)
+        self.pump(0.2)
+        self.assertIsNone(self.app.player)
+        self.assertRegex(self.app.status.cget("text"), "could not be (played|read)")
+
+    def test_an_error_does_not_stop_the_messages(self):
+        self.app.q.put(("peaks",))   # broken on purpose
+        self.app.on_error, shown = lambda *exc: seen.append(exc[0]), self.app.on_error
+        seen = []
+        self.pump(0.2)
+        self.app.on_error = shown
+        self.assertEqual(seen, [IndexError])
+        self.add("wide30.mp4")
+        self.app.frame = None
+        self.app.fetch_frame()
+        self.wait(lambda: self.app.frame is not None)
+
 
 class Export(Case):
     def test_export(self):
@@ -417,6 +527,50 @@ class Export(Case):
         self.add("wide30.mp4")
         self.assertTrue(self.app.uses_file(media("wide30.mp4").upper()))
         self.assertFalse(self.app.uses_file(media("new.mp4")))
+
+    def check_numbered(self, pieces, total):
+        """The exported frames must be exactly the ones the cuts ask for."""
+        got = self.greys(TMP / "out.mp4")
+        want = [20 + 4 * (round(inp * 30 + k) % 50) for inp, dur in pieces
+                for k in range(round(dur * 30))]
+        self.assertEqual(len(got), round(total * 30))
+        off = [i for i, (a, b) in enumerate(zip(got, want)) if abs(a - b) > 2]
+        self.assertEqual(off, [], f"{len(off)} of {len(got)} frames are not the right one")
+
+    def test_cuts_are_frame_exact(self):
+        pieces = [(i * 37 % 500 / 30, (3 + i * 7 % 11) / 30) for i in range(12)]
+        total = self.cuts(pieces)
+        self.export(quality=95)
+        self.check_numbered(pieces, total)
+
+    def test_hundred_cuts(self):
+        """Far more files than a Windows command line holds; rendered in windows."""
+        pieces = [(i * 53 % 550 / 30, (4 + i * 5 % 9) / 30) for i in range(100)]
+        total = self.cuts(pieces)
+        plan = self.app.export_plan("x.mp4", dict(container="mp4", audio="AAC", fps="Source", speed=0,
+                                                 mode="quality", quality=90, abr="128"), ce.CODECS[0], 0)
+        self.assertGreater(len(plan["pictures"]), 1)
+        info = self.export(quality=95)
+        self.check_numbered(pieces, total)
+        self.assertTrue(info["audio"])
+        self.assertAlmostEqual(info["dur"], total, delta=0.05)
+
+    def test_sound_has_no_clicks_at_cuts(self):
+        """A sine cut at whole periods must go on as if it were never cut."""
+        self.cuts([(1.0, 0.4), (3.0, 0.4), (2.0, 0.4), (5.0, 0.4)])
+        cmds = self.app.sound_cmds(0, 1.6)
+        self.assertEqual(len(cmds), 1)
+        raw = subprocess.run(cmds[0], capture_output=True).stdout
+        a = ce.array("h", raw)[::2]
+        self.assertEqual(len(a), 76800)
+        steps = [abs(a[i + 1] - a[i]) for i in range(2000, len(a) - 2000)]
+        self.assertLess(max(steps), 1.6 * sorted(steps)[len(steps) * 95 // 100])
+
+    def test_very_long_command(self):
+        cmd, cwd = ce.long_cmd(["ffmpeg"] + ["-i", media("wide30.mp4")] * 900 +
+                               ["-filter_complex", "x" * 40000, "out"])
+        self.assertLess(len(subprocess.list2cmdline(cmd)), 30000)
+        self.assertEqual(os.path.normcase(cwd), os.path.normcase(str(TMP)))
 
 
 if __name__ == "__main__":
