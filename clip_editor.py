@@ -3042,6 +3042,7 @@ class App:
         self.clipboard = []   # copied clips, start relative to the earliest one
         self.nudged = None    # ((selection, undo steps), time) of the last nudge
         self.cut_preview = []
+        self.rate = 1.0     # playback speed of the preview
         self.markers = []   # [time, name] on the ruler, in order
         self.thumbs, self.peaks, self.tiles = {}, {}, {}   # timeline filmstrips and waveforms
         self.crop = [0.0, 0.0, 0.0, 0.0]
@@ -3616,6 +3617,9 @@ class App:
         return [
             ("Playback", [
                 ("Space", "Play / pause", self.toggle_play),
+                ("L / J", "Play; faster / slower", None),
+                ("L", "", lambda: self.faster(1)), ("J", "", lambda: self.faster(-1)),
+                ("K", "Stop playing", self.pause),
                 (", / .", "Back / forward one frame", None),
                 (",", "", lambda: self.step_frames(-1)), (".", "", lambda: self.step_frames(1)),
                 ("Left / Right", "Back / forward 1 s   (Shift: 5 s)", None),
@@ -6583,7 +6587,25 @@ class App:
         if self.player:
             self.pause()
         else:
+            self.rate = 1.0
             self.play()
+
+    def faster(self, step):
+        """L / J: plays faster or slower than normal, to look through long material. The first L
+        only starts it."""
+        rates = [0.5, 1.0, 1.5, 2.0, 4.0]
+        if not self.player:
+            if step < 0:
+                self.step(-1)
+                return
+            self.rate = 1.0
+        else:
+            now = min(range(len(rates)), key=lambda i: abs(rates[i] - self.rate))
+            self.rate = rates[min(max(now + step, 0), len(rates) - 1)]
+            self.pause()
+        self.play()
+        self.status.config(text=f"Playing at {self.rate:g}x speed   ·   L faster, J slower, K stops"
+                           if self.rate != 1 else "")
 
     def play(self):
         if not self.clips or self.player:
@@ -6598,8 +6620,8 @@ class App:
         if end - self.cur < 0.05:
             return
         W, H = self.preview_size()
-        fps = min(self.pfps, PREVIEW_FPS_CAP)
-        fps_s = self.fps_str(fps)
+        # played faster: fewer frames per second of timeline, shown just as quickly
+        fps_s = self.fps_str(min(self.pfps, PREVIEW_FPS_CAP) / self.rate)
         vcmds = []
         for a, b in self.windows(self.cur, end, fps_s, "v"):
             inputs, parts, vout, _, _ = self.graph(a, b, W, H, fps_s, audio=False)
@@ -6607,8 +6629,8 @@ class App:
                          ["-filter_complex", ";".join(parts + [f"{vout}format=rgb24[pv]"]),
                           "-map", "[pv]", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
         self.play_end = end
-        self.player = Player(vcmds, self.sound_cmds(min(self.cur + SOUND_LEAD, end), end), (W, H),
-                             float(fps_s), self.pvol.get())
+        self.player = Player(vcmds, self.sound_cmds(min(self.cur + SOUND_LEAD * self.rate, end), end),
+                             (W, H), float(fps_s) * self.rate, self.pvol.get())
         self.play_from, self.shown, self.t0 = self.cur, 0, None
         self.play_btn.config(text=ICON["pause"])
         self.tick()
@@ -6630,6 +6652,10 @@ class App:
                 parts.append(f"{aout}atrim=start_sample={round(lead * 48000)},"
                              f"asetpts=PTS-STARTPTS[cut]")
                 aout = "[cut]"
+            if preview and self.rate != 1:   # same pitch; exactly as long as the picture
+                n = round((b - a) * 48000 / self.rate)
+                parts.append(f"{aout}atempo={self.rate:g},apad,atrim=end_sample={n}[fast]")
+                aout = "[fast]"
             out.append(["ffmpeg", "-v", "error"] + inputs +
                        ["-filter_complex", ";".join(parts), "-map", aout, "-f", "s16le", "-"])
         return out
@@ -6660,7 +6686,7 @@ class App:
         save_settings(self.settings)
         if self.player:
             # the new sound starts a little ahead, as ffplay needs a moment to open the device
-            t = min(self.cur + SOUND_LEAD, self.play_end)
+            t = min(self.cur + SOUND_LEAD * self.rate, self.play_end)
             self.player.set_sound(self.sound_cmds(t, self.play_end), self.pvol.get())
 
     def pause(self):
@@ -6701,7 +6727,7 @@ class App:
                 self.t0 = p.first_at or time.perf_counter()
         if latest is not None:
             self.frame = Image.frombuffer("RGB", (p.w, p.h), latest, "raw", "RGB", 0, 1)
-            self.cur = min(self.tl_end(), self.play_from + (self.shown - 1) / p.fps)
+            self.cur = min(self.tl_end(), self.play_from + (self.shown - 1) * self.rate / p.fps)
             self.redraw()
             self.follow_playhead()
             self.update_time()
