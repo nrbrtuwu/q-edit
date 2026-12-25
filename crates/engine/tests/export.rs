@@ -459,16 +459,20 @@ fn cancelled_and_failed_exports_leave_nothing() {
         let all = std::fs::read_dir(&media().root).unwrap().flatten();
         all.filter(|f| f.file_name().to_string_lossy().starts_with(stem)).count()
     };
+    qedit_media::encoders(); // looked for once, and that takes seconds: not what is measured here
     let c = Control::new();
     c.pause(true);
     let task = s.task("cancelled.mp4", Settings::default());
-    let (mine, t) = (c.clone(), std::time::Instant::now());
+    let mine = c.clone();
     let work = std::thread::spawn(move || export(&task, &mine));
     std::thread::sleep(std::time::Duration::from_millis(300));
     assert!(!work.is_finished());
+    let t = std::time::Instant::now();
     c.cancel();
     assert!(work.join().unwrap().is_err());
-    assert!(t.elapsed().as_secs_f32() < 5.0);
+    let took = t.elapsed().as_secs_f32();
+    println!("cancelled in {took:.2} s");
+    assert!(took < 2.0, "cancelling took {took:.1} s");
     assert_eq!(left("cancelled"), 0);
 
     // over its own source

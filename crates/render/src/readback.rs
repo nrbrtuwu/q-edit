@@ -5,6 +5,7 @@ use anyhow::{Context, Result, bail};
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::{Duration, Instant};
 use wgpu::util::DeviceExt;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -169,6 +170,11 @@ impl Readback {
         if state.load(Ordering::Acquire) == 0 {
             let wait = wgpu::PollType::Wait { submission_index: Some(index), timeout: None };
             self.gpu.device.poll(wait).context("The graphics card stopped answering.")?;
+            // The card is done, but if another thread polled it at the same moment, that one tells us.
+            let since = Instant::now();
+            while state.load(Ordering::Acquire) == 0 && since.elapsed() < Duration::from_secs(10) {
+                std::thread::yield_now();
+            }
         }
         if state.load(Ordering::Acquire) != 1 {
             bail!("The picture couldn't be fetched from the graphics card.");
