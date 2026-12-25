@@ -108,9 +108,9 @@ Calm, dense and precise, like the tools people edit with all day. The picture is
   faint `#646975`; accent `#4C8DFF` (users can pick another), good `#3FB67A`, warning `#E5A53A`, error `#E5534B`, playhead
   `#FF5A4F`. Clips: video `#35588F`, picture `#3D6A8A`, sound `#2C6E5A`, text `#8A6324`, blur box `#6A4C93`, colour `#50555F`,
   adjustment `#7A4B6E`, nested `#3B7A86`. Grey is neutral on purpose: a tinted interface makes people grade colours wrong.
-- **Type:** Inter, 12.5 pt; 11 pt for labels and secondary text; semibold only for titles and the active tab. Numbers that
-  change (timecode, values) in JetBrains Mono or Inter with tabular figures, so they don't jump. Sentence case, no capitals
-  for headings.
+- **Type:** the font of Windows itself, Segoe UI (regular and semibold), read from the system, so nothing has to be bundled;
+  12.5 pt; 11 pt for labels and secondary text; semibold only for titles and the active tab. Its figures all have the same
+  width, so timecodes and values don't jump. Code and paths: Cascadia Mono or Consolas. Sentence case, no capitals for headings.
 - **Sizes:** 4 pt grid. Controls 24 pt high, toolbars 34, panel headers 30, corner radius 4 (controls), 6 (popups, tiles).
   Panels are separated by 2 pt of window colour, not by boxes in boxes.
 - **Icons:** our own set, `assets/icons`, 20 x 20 grid, 1.5 line, round ends; drawn at 16 or 20 pt in the text colour.

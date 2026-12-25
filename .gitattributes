@@ -1,0 +1,11 @@
+*.rs text eol=lf
+*.wgsl text eol=lf
+*.toml text eol=lf
+Cargo.lock text eol=lf
+*.svg text eol=lf
+*.md text eol=lf
+*.json text eol=lf
+*.yml text eol=lf
+*.png binary
+*.ico binary
+*.ttf binary
