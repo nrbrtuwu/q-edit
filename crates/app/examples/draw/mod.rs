@@ -3,6 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
+use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+use image::{ExtendedColorType, ImageEncoder};
 use resvg::tiny_skia::{
     Color, ColorU8, FillRule, FilterQuality, Paint, PathBuilder, Pixmap, PixmapPaint, Rect, Transform,
 };
@@ -127,7 +129,10 @@ impl Canvas {
     pub fn save(self, path: &Path) {
         let (width, height) = (self.map.width(), self.map.height());
         let rgba = self.map.take_demultiplied();
-        image::save_buffer(path, &rgba, width, height, image::ColorType::Rgba8).expect("the picture is written");
+        let file = std::fs::File::create(path).expect("a place for the picture");
+        PngEncoder::new_with_quality(file, CompressionType::Best, FilterType::Adaptive)
+            .write_image(&rgba, width, height, ExtendedColorType::Rgba8)
+            .expect("the picture is written");
         println!("wrote {} ({width} x {height})", path.file_name().unwrap().to_string_lossy());
     }
 }

@@ -236,11 +236,12 @@ pub fn fitted(svg: &[u8], px: u32) -> Vec<u8> {
         resvg::render(&tree, Transform::from_row(scale, 0.0, 0.0, scale, x, y), &mut map.as_mut());
         map.pixels().iter().map(|p| p.alpha()).collect()
     };
-    // the same ink gives the highest sum of squares when it fills whole pixels
-    let sharpness = |mask: &[u8]| mask.iter().map(|&a| (a as f32).powi(2)).sum::<f32>();
+    // the same ink gives the highest sum of cubes when it fills whole pixels; squares can't tell 3/4 + 3/4 of a pixel
+    // from 1/4 + 1 + 1/4
+    let sharpness = |mask: &[u8]| mask.iter().map(|&a| (a as f32 / 255.0).powi(3)).sum::<f32>();
     let sharpest = |draw: &dyn Fn(f32) -> Vec<u8>| {
         let mut best = (0.0, sharpness(&draw(0.0)));
-        for shift in [0.1, -0.1, 0.2, -0.2, 0.3, -0.3, 0.4, -0.4, 0.5] {
+        for shift in [0.125, -0.125, 0.25, -0.25, 0.375, -0.375, 0.5] {
             let found = sharpness(&draw(shift));
             if found > best.1 * 1.01 {
                 best = (shift, found);
