@@ -1,5 +1,6 @@
 //! The window as people use it: menus, dialogs, keys, panels, drops. Without a screen or graphics card.
 use egui::{DragAndDrop, Event, Key, Modifiers, PointerButton, pos2};
+use egui_kittest::kittest::Queryable;
 use q_edit::drag::Drag;
 use q_edit::settings::Variant;
 use q_edit::{Panel, commands, dock, testing, testing::Stage};
@@ -13,7 +14,16 @@ fn stage() -> Stage {
 fn all_workspaces_menus_and_dialogs_open() {
     let mut s = stage();
     for name in dock::workspaces(s.app()) {
-        s.click(&name);
+        // "Captions" is also a menu and a panel: the workspace's button is the rightmost one at the top
+        let at = {
+            let nodes = s.harness().query_all_by_label(&name);
+            let top = nodes.map(|n| n.rect()).filter(|r| r.top() < 36.0);
+            top.max_by(|a, b| a.left().total_cmp(&b.left())).expect("a button for the workspace").center()
+        };
+        s.hover(at.x, at.y);
+        s.button((at.x, at.y), true);
+        s.button((at.x, at.y), false);
+        s.run();
         assert_eq!(s.app().dock.workspace(), name);
         assert!(s.app().dock.is_visible(Panel::Timeline) || name == "Export");
     }
