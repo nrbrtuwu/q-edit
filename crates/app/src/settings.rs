@@ -3,7 +3,7 @@
 //! [`Settings`] are choices made on purpose: settings3.json, shown in the preferences window. [`Memory`] is what q-edit
 //! keeps between two runs without being asked: state3.json, with recent projects, the window's place and layouts.
 //! Resetting the settings leaves the memory alone.
-use qedit_core::{Color, TransitionKind, paths};
+use qedit_core::{Color, Label, TransitionKind, paths};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -60,6 +60,12 @@ choices! {
     SpeechModel { Fast "Fast" #[default] Accurate "Accurate" }
     /// Media that gets a small copy for a smooth preview.
     Proxies { #[default] Never "Never" Over4k "Larger than 4K" Uhd "4K and larger" Qhd "1440p and larger" }
+    /// What a double click on a clip does.
+    DoubleClick { #[default] Open "Opens it" Inspector "Shows the inspector" Rename "Renames it" Speed "Asks for the speed" Nothing "Nothing" }
+    /// What the key for playing does when it stops again.
+    SpaceKey { #[default] Pause "Play and pause" Return "Play and go back" Around "Play around the playhead" }
+    /// Where the short messages show up.
+    Corner { #[default] BottomRight "Bottom right" BottomLeft "Bottom left" TopRight "Top right" }
     /// What happens when an export is done.
     AfterExport { #[default] Nothing "Nothing" Folder "Open the folder" Play "Play the file" }
 }
@@ -106,6 +112,22 @@ settings! {
         backups: u32 = 10;
         /// Projects listed under Open recent and on the start screen.
         recent_count: u32 = 12;
+        /// Autosaving also saves the project file itself, once it has one.
+        save_automatically: bool = false;
+        /// Steps that can be undone.
+        undo_steps: u32 = 200;
+        /// Ask before quitting while something is still being worked on.
+        confirm_quit_jobs: bool = true;
+        /// Play a short sound when a long task is done.
+        job_sound: bool = false;
+        /// Let the taskbar button flash when a task is done while another program is in front.
+        job_flash: bool = true;
+        /// Take projects that no longer exist off the list of recent ones at the start.
+        forget_missing: bool = false;
+        /// Show short hints for things worth knowing.
+        tips: bool = true;
+        /// Show what is new once after an update.
+        whats_new: bool = true;
     }
     /// How the interface looks.
     look Look {
@@ -127,6 +149,36 @@ settings! {
         tooltip_keys: bool = true;
         /// How times are written.
         timecode: TimeStyle = TimeStyle::Frames;
+        /// The colour of the line that shows where playing is.
+        playhead: Color = Color::rgb(0xff, 0x5a, 0x4f);
+        /// The colour of video clips.
+        video_color: Color = Color::rgb(0x35, 0x58, 0x8f);
+        /// The colour of picture clips.
+        picture_color: Color = Color::rgb(0x3d, 0x6a, 0x8a);
+        /// The colour of sound clips.
+        sound_color: Color = Color::rgb(0x2c, 0x6e, 0x5a);
+        /// The colour of titles and captions.
+        text_color: Color = Color::rgb(0x8a, 0x63, 0x24);
+        /// Icons beside the lines of the menus.
+        menu_icons: bool = false;
+        /// Shortcuts beside the lines of the menus.
+        menu_keys: bool = true;
+        /// Where short messages show up.
+        messages_at: Corner = Corner::BottomRight;
+        /// How long they stay, 1.0 = the usual time.
+        messages_time: f32 = 1.0;
+        /// How dark the window gets behind a dialog, from 0 to 1.
+        dim_behind: f32 = 0.47;
+        /// Explain what is under the mouse in the status bar.
+        status_hints: bool = true;
+        /// Name the graphics card in the status bar.
+        status_card: bool = true;
+        /// Show the memory used by finished frames in the status bar.
+        status_cache: bool = true;
+        /// Warn in the status bar when frames are dropped.
+        status_dropped: bool = true;
+        /// Show the size and frame rate of the timeline in the status bar.
+        status_format: bool = true;
     }
     /// The timeline.
     timeline Timeline {
@@ -166,6 +218,14 @@ settings! {
         click_seeks: bool = true;
         /// What the ruler counts in.
         ruler: Ruler = Ruler::Auto;
+        /// The mouse wheel scrolls and zooms the other way round.
+        wheel_reverse: bool = false;
+        /// How far one notch of the wheel goes, 1.0 = usual.
+        wheel_speed: f32 = 1.0;
+        /// What a double click on a clip does.
+        double_click: DoubleClick = DoubleClick::Open;
+        /// The clip under the playhead gets selected when the playhead moves.
+        select_follows: bool = false;
     }
     /// What edits do.
     editing Editing {
@@ -195,6 +255,18 @@ settings! {
         select_new: bool = true;
         /// The first video added to a new project sets its frame rate.
         first_sets_fps: bool = true;
+        /// What the key for playing does.
+        space: SpaceKey = SpaceKey::Pause;
+        /// Seconds the arrow keys jump.
+        arrow_seconds: f64 = 1.0;
+        /// Seconds they jump with Shift.
+        arrow_seconds_big: f64 = 5.0;
+        /// The colour of new markers.
+        marker_color: Label = Label::Blue;
+        /// New markers are numbered: Marker 1, Marker 2 and so on.
+        marker_number: bool = false;
+        /// Ask for name and note as soon as a marker is added.
+        marker_ask: bool = false;
     }
     /// The preview.
     playback Playback {
@@ -212,6 +284,8 @@ settings! {
         scrub_sound: bool = true;
         /// Memory for finished frames, in MB.
         cache_mb: u32 = 2048;
+        /// Play the small copies of large files, where there are some. Exports always use the originals.
+        use_proxies: bool = true;
         /// Let the graphics card decode videos when it is quicker.
         hardware_decoding: bool = true;
         /// The interface to the graphics card; used from the next start on.
@@ -255,6 +329,14 @@ settings! {
         project_folder: Option<PathBuf> = None;
         /// Where exports go first; none = next to the project.
         export_folder: Option<PathBuf> = None;
+        /// Where importing starts; none = the folder used last.
+        import_folder: Option<PathBuf> = None;
+        /// The name suggested for a new project; {date} becomes today's date.
+        project_name: String = "Untitled".into();
+        /// Cached files that weren't needed for this many days are deleted at the start; 0 = keep them.
+        cache_days: u32 = 60;
+        /// Empty the cache when q-edit closes.
+        cache_clear_on_exit: bool = false;
     }
     /// Exporting.
     export Export {
@@ -288,6 +370,12 @@ pub struct Memory {
     pub folders: BTreeMap<String, PathBuf>,
     /// Size and frame rate of the last new project.
     pub frame: Option<(u32, u32, qedit_core::Fps)>,
+    /// Commands run from the search, newest first.
+    pub used: Vec<String>,
+    /// The version that ran last, to know when to show what is new.
+    pub version: String,
+    /// The first-start tour was seen or skipped.
+    pub toured: bool,
 }
 
 /// A project opened before.

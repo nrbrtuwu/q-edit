@@ -317,6 +317,7 @@ pub fn slider_bar(ui: &mut Ui, value: &mut f64, m: &Meta, width: f32) -> Edit {
     let (rect, mut r) = ui.allocate_exact_size(vec2(width, t.row), Sense::drag());
     let rail = rect.shrink2(vec2(6.0, 0.0));
     let before = *value;
+    r.widget_info(|| egui::WidgetInfo::slider(true, before, "Slider"));
     let span = m.soft_max - m.soft_min;
     let x_of = |v: f64| rail.left() + (((v - m.soft_min) / span).clamp(0.0, 1.0) as f32) * rail.width();
     let (shift, twice) =

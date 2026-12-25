@@ -1,6 +1,7 @@
 //! What lies over the panels: dialogs and the short messages in the corner.
 use crate::App;
 use crate::icons::Icon;
+use crate::settings::Corner;
 use crate::theme::{self, theme};
 use crate::widgets::{self as w, Btn, IconBtn};
 use egui::{
@@ -122,7 +123,8 @@ pub(crate) fn show_dialogs(app: &mut App, ctx: &Context) {
         area = area.anchor(Align2::CENTER_TOP, vec2(0.0, 84.0));
     }
     let modal = Modal::new(id).area(area).frame(theme::dialog_frame(&t));
-    let r = modal.backdrop_color(Color32::from_black_alpha(120)).show(ctx, |ui| {
+    let dim = (app.settings.look.dim_behind.clamp(0.0, 0.9) * 255.0) as u8;
+    let r = modal.backdrop_color(Color32::from_black_alpha(dim)).show(ctx, |ui| {
         ui.set_width(d.width().min(ctx.content_rect().width() - 32.0));
         ui.set_max_height(ctx.content_rect().height() - if d.at_top() { 120.0 } else { 48.0 });
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -173,6 +175,10 @@ struct Toast {
 pub struct Toasts {
     list: Vec<Toast>,
     next: u64,
+    /// Every message since q-edit started, newest last, with when it came.
+    pub(crate) past: Vec<(i64, Tone, String)>,
+    /// How many of them came since the list was looked at.
+    pub(crate) unseen: usize,
 }
 
 impl Toasts {
@@ -202,6 +208,11 @@ impl Toasts {
         self.push(tone, text.into(), Some((button.into(), Box::new(then))));
     }
     fn push(&mut self, tone: Tone, text: String, action: Option<(String, Then)>) {
+        self.past.push((crate::files::now(), tone, text.clone()));
+        if self.past.len() > 100 {
+            self.past.remove(0);
+        }
+        self.unseen = (self.unseen + 1).min(self.past.len());
         // the same message twice only starts its time again
         self.list.retain(|t| t.text != text);
         let read = 2.5 + text.chars().count() as f32 / 14.0;
@@ -225,8 +236,12 @@ pub(crate) fn show_toasts(app: &mut App, ctx: &Context) {
     }
     let t = theme::of(ctx);
     let screen = ctx.content_rect();
-    let dt = ctx.input(|i| i.stable_dt).min(0.1);
-    let (mut y, mut gone, mut run) = (screen.bottom() - theme::STATUS_BAR - 10.0, vec![], None);
+    let look = &app.settings.look;
+    let dt = ctx.input(|i| i.stable_dt).min(0.1) / look.messages_time.clamp(0.25, 5.0);
+    let (left, top) = (look.messages_at == Corner::BottomLeft, look.messages_at == Corner::TopRight);
+    let start =
+        if top { screen.top() + theme::TOP_BAR + 10.0 } else { screen.bottom() - theme::STATUS_BAR - 10.0 };
+    let (mut y, mut gone, mut run) = (start, vec![], None);
     let mut soonest = f32::INFINITY;
     for toast in app.toasts.list.iter_mut().rev() {
         let id = Id::unique("toast").with(toast.id);
@@ -245,8 +260,19 @@ pub(crate) fn show_toasts(app: &mut App, ctx: &Context) {
         };
         let area = Area::new(id)
             .order(Order::Foreground)
-            .pivot(Align2::RIGHT_BOTTOM)
-            .fixed_pos(pos2(screen.right() - 12.0 + (1.0 - shown) * 12.0, y));
+            .pivot(match (left, top) {
+                (true, _) => Align2::LEFT_BOTTOM,
+                (_, true) => Align2::RIGHT_TOP,
+                _ => Align2::RIGHT_BOTTOM,
+            })
+            .fixed_pos(pos2(
+                if left {
+                    screen.left() + 12.0 - (1.0 - shown) * 12.0
+                } else {
+                    screen.right() - 12.0 + (1.0 - shown) * 12.0
+                },
+                y,
+            ));
         let frame = theme::popup_frame(&t).inner_margin(Margin { left: 12, right: 8, top: 8, bottom: 8 });
         let r = area.show(ctx, |ui| {
             ui.multiply_opacity(shown);
@@ -281,7 +307,7 @@ pub(crate) fn show_toasts(app: &mut App, ctx: &Context) {
             rect.top() + 7.0..=rect.bottom() - 7.0,
             Stroke::new(2.0, color.gamma_multiply(shown)),
         );
-        y = rect.top() - 8.0;
+        y = if top { rect.bottom() + 8.0 } else { rect.top() - 8.0 };
         let hovered = ctx.input(|i| i.pointer.latest_pos()).is_some_and(|p| rect.contains(p));
         if !hovered {
             toast.left -= dt;

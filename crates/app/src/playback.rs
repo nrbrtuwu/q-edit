@@ -1,12 +1,12 @@
 //! The engine as the program uses it: it always has the open project, the playhead and the settings, and its pictures can be
 //! drawn. Playing itself is started and stopped in transport.rs.
 use crate::App;
+use crate::panels::mixer;
 use crate::settings;
-use crate::widgets::Level;
 use eframe::egui_wgpu::RenderState;
 use egui::TextureId;
-use qedit_audio::{Meter, Meters, Output};
-use qedit_core::{Project, Rect, TrackId};
+use qedit_audio::Output;
+use qedit_core::{Project, Rect};
 use qedit_engine::{Engine, Options, Picture, Quality};
 use qedit_render::Gpu;
 use std::sync::Arc;
@@ -24,26 +24,13 @@ pub struct Playback {
     /// Another project was opened.
     pub(crate) other: bool,
     options: Options,
-    volume: f32,
+    /// Volume and mute.
+    volume: (f32, bool),
     device: String,
     /// The number of a surface and what egui calls it, the last used at the end.
     textures: Vec<(u64, TextureId)>,
     /// What is on screen: held, so that the engine doesn't draw over it.
     picture: Option<Picture>,
-    /// Levels of what is heard in this frame.
-    pub(crate) meters: Meters,
-}
-
-/// Both channels of a meter as dB.
-pub fn levels(m: &Meter) -> [Level; 2] {
-    let db = |v: f32| 20.0 * v.max(1e-10).log10();
-    [0, 1].map(|i| Level { peak: db(m.peak[i]), rms: db(m.rms[i]), hold: db(m.hold[i]) })
-}
-
-/// The louder one of both.
-pub fn loudest(m: &Meter) -> Level {
-    let [a, b] = levels(m);
-    Level { peak: a.peak.max(b.peak), rms: a.rms.max(b.rms), hold: a.hold.max(b.hold) }
 }
 
 impl App {
@@ -51,15 +38,6 @@ impl App {
     pub fn engine(&self) -> Option<&Engine> {
         self.playback.engine.as_ref()
     }
-    /// How loud the sum and every audio track are right now.
-    pub fn meters(&self) -> &Meters {
-        &self.playback.meters
-    }
-    /// The level of an audio track, the louder channel.
-    pub fn track_level(&self, id: TrackId) -> Level {
-        loudest(&self.playback.meters.track(id))
-    }
-
     /// Tells the engine what has changed since the last time. Cheap; at the start and at the end of every frame.
     pub(crate) fn sync_engine(&mut self) {
         if self.start.is_some() {
@@ -76,12 +54,13 @@ impl App {
             },
             cache: (s.playback.cache_mb.max(256) as usize) << 20,
             hardware: s.playback.hardware_decoding,
-            proxies: true,
+            proxies: s.playback.use_proxies,
         };
         // tests never make a sound
         let sound = |name: &str| {
             if self.quiet { Output::silent() } else { Output::open(Some(name).filter(|n| !n.is_empty())) }
         };
+        let volume = mixer::monitor(self);
         let b = &mut self.playback;
         if b.engine.is_none() && !b.failed {
             let Some(RenderState { device, queue, .. }) = &self.gpu else { return };
@@ -98,7 +77,7 @@ impl App {
                 }
             }
             (b.project, b.options, b.other) = (Some(project.clone()), options, false);
-            (b.device, b.volume) = (s.sound.output.clone(), 100.0);
+            (b.device, b.volume) = (s.sound.output.clone(), (1.0, false));
         }
         let Some(e) = &b.engine else { return };
         if b.other {
@@ -115,9 +94,9 @@ impl App {
             e.set_options(options);
             b.options = options;
         }
-        if b.volume != s.sound.volume {
-            b.volume = s.sound.volume;
-            e.set_volume(b.volume / 100.0, false);
+        if b.volume != volume {
+            b.volume = volume;
+            e.set_volume(volume.0, volume.1);
         }
         if b.device != s.sound.output {
             b.device = s.sound.output.clone();
@@ -130,7 +109,7 @@ impl App {
         if !self.transport.playing() {
             e.seek(self.playhead);
         }
-        b.meters = e.meters();
+        self.ui.meters.feed = e.playing().then(|| e.meters());
         let stats = e.stats();
         self.status.dropped = stats.dropped;
         self.status.cache = Some((stats.cache.0 as u64, stats.cache.1 as u64));
@@ -156,19 +135,5 @@ impl App {
         b.textures.push(known);
         b.picture = Some(p.clone());
         Some((known.1, p))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn levels_are_in_decibels() {
-        let mut m = Meter::default();
-        (m.peak, m.rms) = ([1.0, 0.1], [0.5, 0.01]);
-        let [l, r] = levels(&m);
-        assert!(l.peak.abs() < 0.01 && (l.rms + 6.02).abs() < 0.01 && (r.peak + 20.0).abs() < 0.01);
-        assert!(r.hold < -150.0 && loudest(&m).rms == l.rms);
     }
 }

@@ -91,6 +91,22 @@ impl App {
         self.transport.last = None;
     }
     /// J and L: from standing to normal speed, then twice as fast with every press; the other way it slows down first.
+    /// The key for playing, as the settings want it.
+    fn space(&mut self) {
+        use crate::settings::SpaceKey;
+        match self.settings.editing.space {
+            SpaceKey::Around if !self.transport.playing() => drop(self.run("play-around")),
+            SpaceKey::Return if !self.transport.playing() => {
+                self.played_from = self.playhead;
+                self.toggle_play();
+            }
+            SpaceKey::Return => {
+                self.toggle_play();
+                self.seek(self.played_from);
+            }
+            _ => self.toggle_play(),
+        }
+    }
     fn shuttle(&mut self, dir: f64) {
         let now = if self.transport.playing { self.transport.rate } else { 0.0 };
         let next = match now * dir {
@@ -173,7 +189,7 @@ const fn cmd(
 pub const CMDS: &[Cmd] = &[
     Cmd {
         checked: Some(|app| app.transport.playing()),
-        run: |app| app.toggle_play(),
+        run: |app| app.space(),
         ..cmd("play", "Play or pause", 100, Icon::Play, &["Space", "Play key"])
     },
     Cmd {
@@ -204,6 +220,12 @@ pub const CMDS: &[Cmd] = &[
         ..cmd("loop", "Loop", 120, Icon::Loop, &["Ctrl+L"])
     },
     Cmd {
+        help: "Plays the small copies of large files, where there are some. Exports always use the originals.",
+        checked: Some(|app| app.settings.playback.use_proxies),
+        run: |app| app.settings.playback.use_proxies ^= true,
+        ..cmd("use-proxies", "Use proxies", 130, Icon::Proxy, &[])
+    },
+    Cmd {
         repeat: true,
         run: |app| app.step(-1),
         ..cmd("frame-back", "One frame back", 200, Icon::StepBack, &["Comma"])
@@ -215,22 +237,22 @@ pub const CMDS: &[Cmd] = &[
     },
     Cmd {
         repeat: true,
-        run: |app| app.jump(-1.0),
+        run: |app| app.jump(-app.settings.editing.arrow_seconds),
         ..cmd("second-back", "One second back", 210, Icon::ArrowLeft, &["Left"])
     },
     Cmd {
         repeat: true,
-        run: |app| app.jump(1.0),
+        run: |app| app.jump(app.settings.editing.arrow_seconds),
         ..cmd("second-forward", "One second forward", 211, Icon::ArrowRight, &["Right"])
     },
     Cmd {
         repeat: true,
-        run: |app| app.jump(-5.0),
+        run: |app| app.jump(-app.settings.editing.arrow_seconds_big),
         ..cmd("seconds-back", "Five seconds back", 212, Icon::ArrowLeft, &["Shift+Left"])
     },
     Cmd {
         repeat: true,
-        run: |app| app.jump(5.0),
+        run: |app| app.jump(app.settings.editing.arrow_seconds_big),
         ..cmd("seconds-forward", "Five seconds forward", 213, Icon::ArrowRight, &["Shift+Right"])
     },
     Cmd {

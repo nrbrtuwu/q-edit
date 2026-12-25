@@ -1,11 +1,17 @@
 //! The dialogs. A new one is a struct that implements [`crate::Dialog`], opened with `app.open(..)`.
 mod about;
+pub mod help;
+mod media;
+pub mod notices;
 pub mod preferences;
 mod project;
+pub mod record;
 mod search;
 mod shortcuts;
+pub mod sound;
 
 pub use about::About;
+pub use media::{Missing, Properties, SaveTemplate, Templates, clean_up, collect_files};
 pub use project::{FrameForm, GoTo, NewProject, ProjectSettings};
 pub use search::Search;
 pub use shortcuts::Shortcuts;
@@ -29,7 +35,7 @@ pub const CMDS: &[Cmd] = &[
     Cmd {
         id: "shortcuts",
         name: "Shortcuts",
-        help: "All keys at a glance.",
+        help: "All keys at a glance, and where they are changed.",
         menu: "Help",
         at: 101,
         icon: Some(Icon::Keyboard),
@@ -64,7 +70,7 @@ pub const CMDS: &[Cmd] = &[
         menu: "Help",
         at: 300,
         icon: Some(Icon::Info),
-        run: |app| app.open(About),
+        run: |app| app.open(About::default()),
         ..Cmd::NEW
     },
 ];

@@ -11,7 +11,7 @@ use crate::settings::{self, Look, Memory, Settings};
 use crate::status::{self, Status};
 use crate::transport::Transport;
 use crate::widgets::{self as w, Edit};
-use crate::{drag, files, start, theme, top};
+use crate::{drag, files, safety, start, theme, top};
 use eframe::egui_wgpu::RenderState;
 use egui::{Context, Ui};
 use qedit_core::{Editor, Project, Time};
@@ -58,12 +58,20 @@ pub struct App {
     pub art: qedit_media::Art,
     pub(crate) hwnd: Option<crate::window::Hwnd>,
     pub(crate) quitting: bool,
+    /// Counts the projects that were shown: background work checks that its project is still there.
+    pub(crate) opened: u64,
+    /// Automatic copies and the like.
+    pub(crate) safety: safety::Safety,
     /// Esc was pressed in a drag: the rest of it does nothing.
     drag_off: bool,
+    /// Where playing began with "play and go back".
+    pub(crate) played_from: Time,
+    /// Autosave and recovery.
+    pub(crate) keeping: crate::keeping::Keeping,
     look: Option<Look>,
     keys_for: BTreeMap<String, Vec<String>>,
     seen: u64,
-    persist: bool,
+    pub(crate) persist: bool,
     saved: (Settings, Memory),
     next_save: f64,
 }
@@ -99,7 +107,11 @@ impl App {
             },
             hwnd: None,
             quitting: false,
+            opened: 0,
+            safety: Default::default(),
             drag_off: false,
+            played_from: Time::ZERO,
+            keeping: Default::default(),
             look: None,
             keys_for: settings.shortcuts.clone(),
             seen: 0,
@@ -183,11 +195,14 @@ impl App {
             self.keys = Keymap::new(&self.settings.shortcuts);
             self.keys_for = self.settings.shortcuts.clone();
         }
+        self.ed.limit = self.settings.general.undo_steps.clamp(1, 10_000) as usize;
         for call in self.jobs.take_calls() {
             call(self);
         }
         self.sync_engine();
         self.tick(&ctx);
+        safety::tick(self, &ctx);
+        crate::panels::media::import::take_incoming(self);
         let down = ctx.input(|i| i.pointer.any_down());
         if self.ed.editing() && down && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.ed.cancel();
@@ -219,6 +234,10 @@ impl App {
             self.drag_off = false;
         }
         self.remember(&ctx);
+        if self.persist {
+            crate::keeping::tick(self, &ctx);
+        }
+        crate::keeping::follow(self);
     }
     /// After a change: selections of what is gone, a playhead before the start.
     fn tidy(&mut self) {
@@ -277,6 +296,7 @@ impl App {
             self.gather();
             settings::save(&settings::settings_file(), &self.settings);
             settings::save(&settings::memory_file(), &self.memory);
+            crate::keeping::close(self);
         }
     }
 }

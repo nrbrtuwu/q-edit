@@ -255,6 +255,23 @@ fn snapshots_are_of_the_asked_size() {
     assert_eq!((i.width(), number(i.as_raw(), 1280, 720)), (1280, 0));
 }
 
+#[test]
+fn small_copies_are_only_for_the_preview() {
+    let _one = alone();
+    let mut t = Test::new();
+    let m = t.media("a.mp4", 30, 0);
+    let copy = video(t.dir.path(), "copy.mp4", 30, 2000);
+    t.p.media_mut(m).unwrap().proxy = Some(copy);
+    t.clip(m, 0, 100, 0.0);
+    let (e, _) = t.engine();
+    assert_eq!(at(&e, 40), 2040);
+    let o = Options { quality: Quality::Full, cache: 256 << 20, proxies: false, ..Default::default() };
+    e.set_options(o);
+    assert_eq!(at(&e, 95), 95);
+    let i = e.snapshot(FPS.time(41), 640, 360).unwrap();
+    assert_eq!(number(i.as_raw(), 640, 360), 41);
+}
+
 /// How many FFmpegs this program has started that still run.
 fn running() -> usize {
     let what = format!("ParentProcessId={} and Name='ffmpeg.exe'", std::process::id());

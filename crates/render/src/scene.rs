@@ -457,18 +457,18 @@ impl Builder<'_> {
 
 /// How a text differs from its place and look while it comes in or leaves.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Move {
-    alpha: f64,
-    scale: f64,
+pub struct Move {
+    pub alpha: f64,
+    pub scale: f64,
     /// Share of the frame's height it is too low.
-    down: f64,
+    pub down: f64,
     /// Radius as a share of the frame's shorter side.
-    blur: f64,
+    pub blur: f64,
 }
 
 /// `into` and `left`: seconds since the clip's start and until its end. Typewriter and word by word
 /// are done by the text engine.
-fn animate(text: &Text, into: f64, left: f64, dur: f64) -> Move {
+pub fn animate(text: &Text, into: f64, left: f64, dur: f64) -> Move {
     let mut m = Move { alpha: 1.0, scale: 1.0, down: 0.0, blur: 0.0 };
     for (kind, secs, leaving) in [(text.anim_in, into, false), (text.anim_out, left, true)] {
         let long: f64 = match kind {

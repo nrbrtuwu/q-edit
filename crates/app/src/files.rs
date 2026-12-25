@@ -7,10 +7,9 @@ use crate::icons::Icon;
 use crate::overlay::Ask;
 use crate::settings::Recent;
 use crate::widgets::{self as w, MenuItem};
-use crate::{pictures, start};
-use anyhow::Context as _;
+use crate::{pictures, safety, start};
 use egui::Ui;
-use qedit_core::{Editor, Project, Time, paths};
+use qedit_core::{Editor, MediaInfo, MediaKind, Project, Time, file, paths, templates};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -18,14 +17,15 @@ use std::time::SystemTime;
 /// What the names of project files end with.
 pub const PROJECT: &str = "qedit";
 
-/// Reads a project file. This and [`write`] are the only places that know what one looks like inside.
-fn read(path: &Path) -> anyhow::Result<Project> {
-    let text = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-    Ok(serde_json::from_slice(&text)?)
+/// What a media file is; None if it can't be read. Old projects and templates need it.
+pub(crate) fn probe(path: &Path) -> Option<(MediaKind, MediaInfo)> {
+    qedit_media::probe(path).map_err(|e| log::warn!("{e:#}")).ok()
 }
 
-fn write(p: &Project, path: &Path) -> anyhow::Result<()> {
-    Ok(paths::write_file(path, &serde_json::to_vec(p)?)?)
+fn is_old(json: &[u8]) -> bool {
+    let json = json.strip_prefix(b"\xef\xbb\xbf").unwrap_or(json);
+    serde_json::from_slice::<serde_json::Value>(json)
+        .is_ok_and(|v| v.get("sequences").is_none() && v.get("clips").is_some())
 }
 
 /// Seconds since 1970.
@@ -64,6 +64,7 @@ impl App {
     /// Shows this project instead of the one that is open, which is gone: see [`App::leave`].
     pub fn set_project(&mut self, p: Project, file: Option<PathBuf>) {
         self.pause();
+        self.opened += 1;
         self.ed = Editor::new(p);
         self.file = file;
         self.start = None;
@@ -71,6 +72,7 @@ impl App {
         self.playhead = Time::ZERO;
         self.playback.other = true;
         self.ui.timeline.forget();
+        self.ui.history = Default::default();
     }
     /// Whether [`App::leave`] would ask something.
     pub fn asks_before_leaving(&self) -> bool {
@@ -109,7 +111,10 @@ impl App {
             }
             return;
         }
-        let name = format!("{}.{PROJECT}", self.name());
+        let name = match self.file {
+            Some(_) => format!("{}.{PROJECT}", self.name()),
+            None => format!("{}.{PROJECT}", crate::keeping::new_name(&self.settings.files.project_name)),
+        };
         self.ask_save("project", "Save project", &[("q-edit project", &[PROJECT])], &name, |app, f| {
             if app.save_to(&f) {
                 then(app);
@@ -118,12 +123,14 @@ impl App {
     }
     fn save_to(&mut self, f: &Path) -> bool {
         self.ed.end();
-        match write(self.ed.project(), f) {
+        match file::save(self.ed.project(), f) {
             Ok(()) => {
                 self.ed.mark_saved();
                 self.file = Some(f.to_owned());
                 self.remember_project(f);
+                self.keep_backup(f);
                 pictures::forget(&self.ctx, &poster(f));
+                safety::saved(self, f);
                 true
             }
             Err(e) => {
@@ -138,29 +145,61 @@ impl App {
     /// Opens a project file; the one that is open may be saved first.
     pub fn open_project(&mut self, f: &Path) {
         let f = f.to_owned();
-        self.leave(move |app| {
-            let path = f.clone();
-            app.jobs.quietly(
-                move |_| read(&path),
-                move |app, p| match p {
-                    Ok(p) => {
-                        app.set_project(p, Some(f.clone()));
+        self.leave(move |app| app.load_project(f));
+    }
+    /// Reads the file and shows it, without asking about the one that is open. Projects of older versions are
+    /// converted, and saved under a new name so that the old file stays as it was.
+    pub(crate) fn load_project(&mut self, f: PathBuf) {
+        let path = f.clone();
+        self.jobs.quietly(
+            move |_| {
+                let old = std::fs::read(&path).ok().is_some_and(|b| is_old(&b));
+                // a template is copied, so that saving doesn't write into it
+                let template = path.starts_with(templates::folder());
+                let found = if template {
+                    templates::list()
+                        .into_iter()
+                        .find(|t| path.starts_with(&t.dir))
+                        .map_or_else(|| file::open(&path, &probe), |t| templates::load(&t, &probe))
+                } else {
+                    file::open(&path, &probe)
+                };
+                // recovered work and templates have no file yet
+                let unsaved = old || template || path.starts_with(paths::recovery_dir());
+                found.map(|r| (r, old, unsaved))
+            },
+            move |app, r| match r {
+                Ok(((p, notes), old, unsaved)) => {
+                    app.set_project(p, (!unsaved).then(|| f.clone()));
+                    safety::opened(app, (!unsaved).then_some(f.as_path()));
+                    if !unsaved || old {
                         app.remember_project(&f);
                     }
-                    Err(e) => {
-                        log::error!("opening: {e:#}");
-                        let name = f.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                        let gone = !f.exists();
-                        app.memory.recent.retain(|r| !(gone && r.path == f));
-                        app.toasts.error(if gone {
-                            format!("{name} isn't there any more. It may have been moved or renamed.")
-                        } else {
-                            format!("{name} couldn't be opened. It may be damaged or from a newer q-edit.")
-                        });
+                    if old {
+                        app.toasts.info(
+                            "Made with an older q-edit. Saving keeps the old file and makes a new one.",
+                        );
                     }
-                },
-            );
-        });
+                    for n in notes {
+                        app.toasts.warn(n);
+                    }
+                    if app.ed.project().media.iter().any(|m| m.offline) {
+                        app.open(crate::dialogs::Missing);
+                    }
+                }
+                Err(e) => {
+                    log::error!("opening: {e:#}");
+                    let name = f.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    let gone = !f.exists();
+                    app.memory.recent.retain(|r| !(gone && r.path == f));
+                    app.toasts.error(if gone {
+                        format!("{name} isn't there any more. It may have been moved or renamed.")
+                    } else {
+                        format!("{name} couldn't be opened. It may be damaged or from a newer q-edit.")
+                    });
+                }
+            },
+        );
     }
     /// Opens whatever these are: a project, or media, which the media panel then imports.
     pub fn open_files(&mut self, files: Vec<PathBuf>) {
@@ -196,6 +235,7 @@ impl App {
             d = d.add_filter(*name, ends);
         }
         let usual = match purpose {
+            "import" => self.settings.files.import_folder.clone(),
             "project" => self.settings.files.project_folder.clone(),
             "export" => self.settings.files.export_folder.clone(),
             _ => None,
@@ -386,6 +426,58 @@ pub const CMDS: &[Cmd] = &[
         ..Cmd::NEW
     },
     Cmd {
+        id: "find-missing",
+        name: "Find missing files…",
+        menu: "File",
+        at: 410,
+        icon: Some(Icon::Search),
+        on: |app| app.start.is_none() && app.ed.project().media.iter().any(|m| m.offline),
+        run: |app| app.open(crate::dialogs::Missing),
+        ..Cmd::NEW
+    },
+    Cmd {
+        id: "collect-files",
+        name: "Collect files…",
+        help: "Copies the project and every file it uses into one folder.",
+        menu: "File",
+        at: 411,
+        on: |app| app.start.is_none() && !app.ed.project().media.is_empty(),
+        run: crate::dialogs::collect_files,
+        ..Cmd::NEW
+    },
+    Cmd {
+        id: "clean-up",
+        name: "Remove unused media…",
+        menu: "File",
+        at: 412,
+        icon: Some(Icon::Trash),
+        on: |app| app.start.is_none() && !app.ed.project().media.is_empty(),
+        run: crate::dialogs::clean_up,
+        ..Cmd::NEW
+    },
+    Cmd {
+        id: "template-save",
+        name: "Save as template…",
+        help: "Keeps logos, titles and music to start other projects with.",
+        menu: "File",
+        at: 420,
+        on: is_open,
+        run: |app| {
+            let d = crate::dialogs::SaveTemplate::new(app);
+            app.open(d);
+        },
+        ..Cmd::NEW
+    },
+    Cmd {
+        id: "templates",
+        name: "Templates…",
+        help: "Starts a project from a template.",
+        menu: "File",
+        at: 421,
+        run: |app| app.open(crate::dialogs::Templates::new()),
+        ..Cmd::NEW
+    },
+    Cmd {
         id: "quit",
         name: "Quit",
         menu: "File",
@@ -394,10 +486,7 @@ pub const CMDS: &[Cmd] = &[
         keys: &["Ctrl+Q"],
         typing: true,
         run: |app| {
-            app.leave(|app| {
-                app.quitting = true;
-                app.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            });
+            app.leave(crate::keeping::quit);
         },
         ..Cmd::NEW
     },
@@ -417,9 +506,10 @@ mod tests {
         assert!(app.ed.dirty());
         assert!(app.save_to(&f) && !app.ed.dirty());
         assert_eq!((app.name(), app.memory.recent.len()), ("Árvíztűrő film".to_string(), 1));
-        assert_eq!(&read(&f).unwrap(), &**app.ed.project());
+        let (p, _) = file::open(&f, &probe).unwrap();
+        assert_eq!(p.seq().name, "Main");
         std::fs::write(&f, "{}").unwrap();
-        assert!(read(&f).is_err());
+        assert!(file::open(&f, &probe).is_err());
     }
 
     #[test]
@@ -430,5 +520,20 @@ mod tests {
         assert_eq!(ago(t - 90000), "yesterday");
         assert_eq!(ago(t - 86400 * 15), "2 weeks ago");
         assert_eq!(ago(0), "");
+    }
+}
+
+#[cfg(test)]
+mod old_projects {
+    use super::*;
+
+    /// A project written by version 2, if `QEDIT_OLD_PROJECT` names one.
+    #[test]
+    fn a_real_old_project_opens() {
+        let Some(f) = std::env::var_os("QEDIT_OLD_PROJECT") else { return };
+        let f = PathBuf::from(f);
+        assert!(is_old(&std::fs::read(&f).unwrap()));
+        let (p, notes) = file::open(&f, &probe).unwrap();
+        assert!(p.seq().clips().count() > 3 && p.media.iter().all(|m| !m.offline), "{notes:?}");
     }
 }
