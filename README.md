@@ -38,6 +38,15 @@ python clip_editor.py
 
 `tkinterdnd2` is optional; without it everything works except dragging files in from Explorer.
 
+## Tests
+
+```
+python tests/test_editor.py
+```
+
+They drive the real app with small generated videos (nothing of yours is touched) and check, among other
+things, that the preview shows what the export renders. Needs only FFmpeg and Pillow.
+
 ## Build the installers
 
 See the comments at the top of [packaging/build.ps1](packaging/build.ps1). It builds
