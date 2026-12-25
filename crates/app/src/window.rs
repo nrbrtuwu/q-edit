@@ -48,7 +48,7 @@ impl Hwnd {
             _ => None,
         }
     }
-    fn raw(self) -> *mut c_void {
+    pub(crate) fn raw(self) -> *mut c_void {
         self.0.get() as *mut c_void
     }
     /// The title bar gets the colour of the bar below it.
@@ -356,6 +356,11 @@ pub(crate) fn without_foreign_layers() {
 /// Starts q-edit with the files given on the command line; returns when the window is closed.
 pub fn run() -> ExitCode {
     crate::logfile::start();
+    let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
+    if args.first().is_some_and(|a| a == "render") {
+        crate::cli::use_console();
+        return crate::cli::render(&args[1..]).into();
+    }
     without_foreign_layers();
     // SAFETY: a constant text; it groups the window with its shortcut in the task bar
     unsafe { SetCurrentProcessExplicitAppUserModelID(w!("q-edit")) };

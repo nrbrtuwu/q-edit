@@ -91,8 +91,8 @@ const WORKSPACES: &[(&str, Plan)] = &[
     (
         "Export",
         Plan::Column(&[
-            (0.68, Plan::Row(&[(0.4, Plan::Tabs(&[Queue])), (0.6, Plan::Tabs(&[Viewer]))])),
-            (0.32, TIMELINE),
+            (0.7, Plan::Tabs(&[Panel::Export])),
+            (0.3, Plan::Row(&[(0.6, TIMELINE), (0.4, Plan::Tabs(&[Queue]))])),
         ]),
     ),
 ];
@@ -250,7 +250,7 @@ fn friends(p: Panel) -> &'static [Panel] {
         Inspector | History | Scopes => &[Inspector, History, Scopes, Media],
         Timeline => &[Meters, Mixer],
         Mixer | Meters => &[Mixer, Meters, Inspector],
-        Queue => &[Media, Inspector, Viewer],
+        Queue | Panel::Export => &[Media, Inspector, Viewer],
     }
 }
 
@@ -709,7 +709,8 @@ mod tests {
             let mut memory = Memory::default();
             memory.layouts.insert(name.to_string(), serde_json::to_value(&tree).unwrap());
             assert_eq!(tree_of(name, &memory), tree, "{name}");
-            for p in [Viewer, Timeline] {
+            // the export page has a picture of its own, with the crop
+            for p in [if *name == "Export" { Panel::Export } else { Viewer }, Timeline] {
                 assert!(tree.tiles.find_pane(&p).is_some(), "{name} needs {p:?}");
             }
         }

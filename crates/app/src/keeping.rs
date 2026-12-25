@@ -165,7 +165,7 @@ pub(crate) fn follow(app: &mut App) {
     }
 }
 
-fn beep() {
+pub(crate) fn beep() {
     #[link(name = "user32")]
     unsafe extern "system" {
         fn MessageBeep(kind: u32) -> i32;
@@ -194,6 +194,7 @@ pub(crate) fn quit(app: &mut App) {
 
 /// The very last thing before the program ends.
 pub(crate) fn close(app: &mut App) {
+    crate::panels::queue::close(app);
     if let Some(r) = app.keeping.recovery.take().and_then(Arc::into_inner) {
         r.close();
     }

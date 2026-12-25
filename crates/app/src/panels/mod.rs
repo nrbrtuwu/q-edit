@@ -110,6 +110,7 @@ panels! {
     Markers markers "Markers" Marker &[], true;
     History history "History" History &[], false;
     Queue queue "Export queue" Queue &[], true;
+    Export export "Export" Export &[], false;
 }
 
 fn toggle(app: &mut App, p: Panel) {

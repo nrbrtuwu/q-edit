@@ -96,8 +96,15 @@ it with everything it started; none of that waits.
 
 - `Engine`: `set_project(Arc<Project>)` after every edit, `seek`, `play(rate)`, `pause`, `position`, `frame()` (texture to show),
   `meters()`, `stats()`. Keeps decoders running ahead of the playhead, also over cuts, and caches frames for scrubbing.
-- `export(...) -> Job`: renders to FFmpeg's encoder; progress, time left, cancel. Written to a temporary name and renamed
-  when complete.
+- `export::export(&Task, &Control) -> Result<Done>`: a file from a snapshot of the project (`Task`: sequence, range,
+  `Settings`, path). It waits; run it in a thread. `Control`: progress, speed, time left, a small picture, pause, cancel.
+  Written to "name.exporting.mp4" and renamed when complete; nothing stays behind otherwise.
+  - `frames.rs` plans the scenes 45 pictures ahead and gives every `Need` to a decoder whose next picture is exactly that
+    one; a new decoder is opened (early) at every jump. A frame that is missing is an error, never the last one again.
+  - Pictures go to FFmpeg as NV12, or as RGBA where more colour is kept (ProRes, DNxHR, GIF, PNG); the sound comes from
+    the `Mixer` through a named pipe (`media::SideInput`). If an encoder fails, the next one that works takes over.
+  - `presets()` and `Settings` say what can be chosen; `Settings::frame / fps / estimate / encoders` what comes of it.
+  - `still(...)`, `Stills`: single pictures exactly as exported, in the background for the export page.
 
 ## crates/app
 

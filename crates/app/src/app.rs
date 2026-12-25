@@ -221,6 +221,7 @@ impl App {
             crate::keeping::tick(self, &ctx);
         }
         crate::keeping::follow(self);
+        panels::queue::follow(self);
     }
     /// After a change: selections of what is gone, a playhead before the start.
     fn tidy(&mut self) {

@@ -1,6 +1,7 @@
 //! The q-edit program: its window, panels and commands. `main.rs` only calls [`run`]; the rest is a library so that
 //! tests can use the whole window without a screen, see [`testing`]. How to add to it is in `docs/UI.md`.
 pub mod app;
+pub mod cli;
 pub mod commands;
 pub mod dialogs;
 pub mod dock;
@@ -17,6 +18,7 @@ pub mod selection;
 pub mod settings;
 mod start;
 pub mod status;
+mod taskbar;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod theme;
