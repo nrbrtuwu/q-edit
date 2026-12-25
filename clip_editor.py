@@ -41,7 +41,7 @@ from pathlib import Path
 from tkinter import colorchooser, filedialog, messagebox, simpledialog, ttk
 
 try:
-    from PIL import Image, ImageDraw, ImageFont, ImageOps, ImageTk
+    from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps, ImageTk
 except ImportError:
     print("Pillow is missing. Install it with:  pip install pillow")
     sys.exit(1)
@@ -251,7 +251,8 @@ TRACK_MIN_H, TRACK_MAX_H = 24, 160
 CLIP_DEFAULTS = {"zoom": 1.0, "pos_x": 0.0, "pos_y": 0.0, "rotation": 0.0, "flip_h": False,
                  "flip_v": False, "crop_l": 0.0, "crop_r": 0.0, "crop_t": 0.0, "crop_b": 0.0,
                  "opacity": 100.0, "fade_in": 0.0, "fade_out": 0.0, "volume": 0.0, "pan": 0.0,
-                 "clean": False, "speed": 100.0, "keep_pitch": True, "highlight": True, "hl_color": "Yellow",
+                 "bright": 0.0, "contrast": 0.0, "satur": 0.0, "temp": 0.0, "blur_bg": False,
+                 "slow_zoom": 0.0, "clean": False, "speed": 100.0, "keep_pitch": True, "highlight": True, "hl_color": "Yellow",
                  "font": "Montserrat SemiBold", "text_color": "#FFFFFF", "outline": 100.0,
                  "outline_color": "#000000", "box": 0.0, "box_color": "#000000", "upper": False}
 THUMB_H = 72          # height thumbnails are extracted at
@@ -263,6 +264,13 @@ CLEAN_VOICE = ["highpass=f=80", "afftdn=nr=12:nf=-40:tn=1", "atrim=start_sample=
 DUCK = "sidechaincompress=threshold=0.03:ratio=8:attack=20:release=400"   # music under a voice
 LIMIT = "alimiter=limit=0.95:level=0:latency=1"   # loud parts are held back instead of crackling
 LOUDNESS = -16.0      # LUFS "Auto volume" aims for: as loud as speech in most online videos
+COLOURS = ("bright", "contrast", "satur", "temp")
+FILTERS = {"None": {}, "Vivid": {"contrast": 12.0, "satur": 30.0},
+           "Warm": {"temp": 35.0, "satur": 8.0}, "Cold": {"temp": -35.0},
+           "Black & white": {"satur": -100.0, "contrast": 10.0},
+           "Faded": {"contrast": -25.0, "bright": 8.0, "satur": -20.0},
+           "Night": {"bright": -20.0, "contrast": 10.0, "temp": -30.0},
+           "Old film": {"satur": -65.0, "temp": 60.0, "contrast": -8.0}}
 TRACK_DB = (6, 3, 0, -3, -6, -10, -15, -20, -30)
 # glyphs from Segoe Fluent Icons / Segoe MDL2 Assets (built into Windows 10/11)
 ICON = {k: chr(int(v, 16)) for k, v in dict(
@@ -391,6 +399,59 @@ def dark_titlebar(win):
 # ---------------------------------------------------------------- ffmpeg helpers
 def cp(clip, key):
     return clip.get(key, CLIP_DEFAULTS[key])
+
+
+def warmth(c):
+    """What the clip's temperature multiplies red, green and blue by; its brightness stays."""
+    t = cp(c, "temp") / 400
+    n = 0.2126 * (1 + t) + 0.7152 + 0.0722 * (1 - t)
+    return (1 + t) / n, 1 / n, (1 - t) / n
+
+
+def tone(c):
+    """(contrast, saturation as factors, brightness to add with 1 = white)."""
+    return 1 + cp(c, "contrast") / 100, 1 + cp(c, "satur") / 100, cp(c, "bright") / 250
+
+
+def tint(im, c):
+    """The clip's colour settings on a PIL picture, the way video_chain() does it in FFmpeg."""
+    if not any(cp(c, k) for k in COLOURS):
+        return im
+    alpha = im.getchannel("A") if im.mode == "RGBA" else None
+    im = im.convert("RGB")
+    if cp(c, "temp"):
+        r, g, b = warmth(c)
+        im = im.convert("RGB", (r, 0, 0, 0, 0, g, 0, 0, 0, 0, b, 0))
+    k, s, add = tone(c)
+    if (k, s, add) != (1, 1, 0):
+        y = [w * (k - s) for w in (0.2126, 0.7152, 0.0722)]
+        off = (0.5 - 0.5 * k + add) * 255
+        im = im.convert("RGB", (y[0] + s, y[1], y[2], off, y[0], y[1] + s, y[2], off,
+                                y[0], y[1], y[2] + s, off))
+    if alpha:
+        im.putalpha(alpha)
+    return im
+
+
+def backdrop_size(W, H):
+    """The blurred background is made this small and blown up, so it is as blurred in the preview
+    as in the export."""
+    k = 96 / max(W, H)
+    return max(2, round(W * k / 2) * 2), max(2, round(H * k / 2) * 2)
+
+
+def backdrop(im, W, H):
+    """A picture blown up to cover W x H, blurred and darker."""
+    small = ImageOps.fit(im.convert("RGB"), backdrop_size(W, H), Image.BILINEAR)
+    small = small.filter(ImageFilter.BoxBlur(5)).point(lambda v: round(v * 0.65))
+    return small.resize((W, H), Image.BICUBIC)
+
+
+def zoom_inset(c, at):
+    """Slow zoom: the share of the picture cut off on each side at `at` (0-1) of the clip."""
+    k = cp(c, "slow_zoom") / 100
+    z = 1 + (at * k if k > 0 else (1 - at) * -k)
+    return (1 - 1 / z) / 2
 
 
 MIN_PPS = 0.05   # timeline zoom, pixels per second: 5 hours fit on a screen
@@ -3733,10 +3794,15 @@ class App:
                             ("crop_r", "Right", 0, 49, 0.2, "{:.1f}%", True),
                             ("crop_t", "Top", 0, 49, 0.2, "{:.1f}%", True),
                             ("crop_b", "Bottom", 0, 49, 0.2, "{:.1f}%", True)]),
+              ("Colour", [("bright", "Brightness", -100, 100, 1, "{:+.0f}", True),
+                          ("contrast", "Contrast", -100, 100, 1, "{:+.0f}", True),
+                          ("satur", "Saturation", -100, 100, 1, "{:+.0f}", True),
+                          ("temp", "Temperature", -100, 100, 1, "{:+.0f}", True)]),
               ("Composite", [("opacity", "Opacity", 0, 100, 0.5, "{:.0f}%", True)]),
               ("Fade", [("fade_in", "Fade in", 0, 10, 0.02, "{:.2f} s", True),
                         ("fade_out", "Fade out", 0, 10, 0.02, "{:.2f} s", True)]),
-              ("Speed", [("speed", "Speed", 10, 400, 0.5, "{:.0f}%", True)])],
+              ("Motion", [("speed", "Speed", 10, 400, 0.5, "{:.0f}%", True),
+                          ("slow_zoom", "Slow zoom", -60, 60, 1, "{:+.0f}%", True)])],
         "c": [("Caption", []),
               ("Look", [("outline", "Outline", 0, 300, 1, "{:.0f}%", True),
                         ("box", "Background", 0, 100, 0.5, "{:.0f}%", True)]),
@@ -3889,6 +3955,21 @@ class App:
                                         ).pack(side="left", padx=(0, 12))
                         self.fields[("v", key)] = var
                     r += 1
+                    ttk.Label(body, text="Frame", style="PanelMuted.TLabel").grid(row=r, column=0,
+                                                                                  sticky="w")
+                    fr = ttk.Frame(body, style="Panel.TFrame")
+                    fr.grid(row=r, column=1, columnspan=3, sticky="w", pady=(2, 0))
+                    self.btn(fr, "Fit", lambda: self.fit_frame(False), style="ToolText.TButton",
+                             tip="The whole picture, in the middle").pack(side="left")
+                    self.btn(fr, "Fill", lambda: self.fit_frame(True), style="ToolText.TButton",
+                             tip="No bars: what doesn't fit is cut off").pack(side="left", padx=4)
+                    var = tk.BooleanVar()
+                    ttk.Checkbutton(fr, text="Blurred background", variable=var, takefocus=False,
+                                    style="Panel.TCheckbutton",
+                                    command=lambda v=var: (self.insp_set("v", "blur_bg", v.get()),
+                                                           self.insp_end())).pack(side="left", padx=4)
+                    self.fields[("v", "blur_bg")] = var
+                    r += 1
                 if title == "Audio":
                     var = tk.BooleanVar()
                     ttk.Checkbutton(body, text="Clean up voice (less noise, evenly loud)",
@@ -3904,7 +3985,16 @@ class App:
                     self.btn(row, "Cut out pauses…", self.cut_pauses, style="ToolText.TButton",
                              tip="Removes the parts where nobody talks").pack(side="left", padx=(4, 0))
                     r += 2
-                if title == "Speed":   # pitch follows the sound of the clip and its linked partner
+                if title == "Colour":
+                    ttk.Label(body, text="Filter", style="PanelMuted.TLabel").grid(row=r, column=0,
+                                                                                   sticky="w")
+                    self.filter_var = tk.StringVar(value="None")
+                    fb = ttk.Combobox(body, textvariable=self.filter_var, values=list(FILTERS),
+                                      state="readonly", width=20)
+                    fb.grid(row=r, column=1, columnspan=3, sticky="ew", pady=(4, 0))
+                    fb.bind("<<ComboboxSelected>>", lambda e: self.pick_filter())
+                    r += 1
+                if title in ("Speed", "Motion"):   # pitch follows the sound of the clip and its linked partner
                     var = tk.BooleanVar(value=True)
                     ttk.Checkbutton(body, text="Keep pitch (no chipmunk / slow-mo voice)",
                                     variable=var, style="Panel.TCheckbutton", takefocus=False,
@@ -4005,6 +4095,9 @@ class App:
             if key in ("fade_in", "fade_out"):
                 f.hi = max(0.1, min(10.0, c["dur"]))
             f.show(cp(c, key))
+        if self.insp_kind == "v":
+            self.filter_var.set(next((n for n, f in FILTERS.items()
+                                      if all(cp(c, k) == f.get(k, 0.0) for k in COLOURS)), "Own"))
         if self.insp_kind == "c":
             for key, sw in self.swatches.items():
                 sw.show(hl_color(c) if key == "hl_color" else cp(c, key))
@@ -4064,6 +4157,30 @@ class App:
             self.replay_job = self.root.after(300, self.replay)
         elif kind in ("v", "c"):
             self.queue_live()
+
+    def pick_filter(self):
+        look = FILTERS[self.filter_var.get()]
+        for key in COLOURS:
+            self.insp_set("v", key, look.get(key, 0.0))
+        self.insp_end()
+        self.refresh_inspector(force=True)
+
+    def fit_frame(self, fill):
+        """Fit / Fill: the picture in the middle, inside the frame or covering it."""
+        clips = self.insp_clips("v")
+        if not clips:
+            return
+        before = self.snapshot()
+        for c in self.insp_clips("v"):
+            c.update(zoom=1.0)
+            for key in ("pos_x", "pos_y", "zoom"):
+                c.pop(key, None)
+            if fill:
+                w, h = self.clip_geom(c)[2:4]
+                self.set_prop(c, "zoom", max(self.vw / w, self.vh / h))
+        self.commit(before)
+        self.refresh_inspector(force=True)
+        self.schedule_frame()
 
     def pick_look(self, key, value):
         self.insp_set("c", key, value)
@@ -4187,7 +4304,7 @@ class App:
         before = self.snapshot()
         keys = {k for _, rows in self.INSPECTOR[kind] for k, *_ in rows} | {"keep_pitch", "clean"}
         keys |= set(TEXT_LOOK) if kind == "c" else set()
-        keys |= {"flip_h", "flip_v"} if kind == "v" else set()
+        keys |= {"flip_h", "flip_v", "blur_bg"} if kind == "v" else set()
         keys -= {"pos_y"} if kind == "c" else set()   # captions belong near the bottom
         ids = {i for c in clips for i in self.linked(c)}
         self.set_speed([c for c in self.clips if c["id"] in ids], 100.0)   # back to full length
@@ -4931,7 +5048,7 @@ class App:
                     a, b = frame(s), frame(e)
                     if b <= a:
                         continue
-                    look = None if cp(c, "rotation") else (
+                    look = ((W, H), 0, 0) if cp(c, "blur_bg") else None if cp(c, "rotation") else (
                         self.fit_size(c, W, H), cp(c, "pos_x"), cp(c, "pos_y"))
                     if runs and look and runs[-1]["look"] == look and runs[-1]["end"] == a:
                         runs[-1]["clips"].append((c, s, e, b - a))
@@ -4943,7 +5060,8 @@ class App:
                     names = []
                     for c, s, e, count in run["clips"]:
                         i, skip = source(c, s, e)
-                        chain = self.video_chain(c, s, skip, count, W, H, fps, tb, alpha)
+                        chain = self.video_chain(c, s, skip, count, W, H, fps, tb, alpha,
+                                                 f"{n}_{len(names)}")
                         parts.append(f"[{i}:v]{chain}")
                         names.append(f"[s{n}_{len(names)}]")
                     if len(names) > 1:
@@ -4953,8 +5071,9 @@ class App:
                     parts[-1] += f",settb={tb},setpts=N+{run['start']}[v{n}]"
                     # position is in frame pixels (Y up, like DaVinci); scaled for small previews
                     c, k = run["clips"][0][0], W / max(self.vw, 1)
-                    parts.append(f"{vout}[v{n}]overlay=(W-w)/2+{cp(c, 'pos_x') * k:.2f}:"
-                                 f"(H-h)/2-{cp(c, 'pos_y') * k:.2f}:eof_action=pass[o{n}]")
+                    px, py = run["look"][1:] if run["look"] else (cp(c, "pos_x"), cp(c, "pos_y"))
+                    parts.append(f"{vout}[v{n}]overlay=(W-w)/2+{px * k:.2f}:"
+                                 f"(H-h)/2-{py * k:.2f}:eof_action=pass[o{n}]")
                     vout = f"[o{n}]"
                     n += 1
                 if caps:
@@ -5041,8 +5160,8 @@ class App:
 
     def see_through(self, c):
         """True when something under the clip can show through its picture."""
-        return bool(cp(c, "rotation") or cp(c, "opacity") < 100 or any(fades(c))
-                    or (self.media.get(c["path"]) or {}).get("alpha"))
+        return bool(cp(c, "opacity") < 100 or any(fades(c)) or not cp(c, "blur_bg") and (
+            cp(c, "rotation") or (self.media.get(c["path"]) or {}).get("alpha")))
 
     def write_ass(self, caps, t0):
         """An .ass file with these caption clips, timed from t0, in frame pixels (libass scales
@@ -5137,10 +5256,11 @@ class App:
             pass
         return path, fonts
 
-    def video_chain(self, c, s, skip, count, W, H, fps, tb, alpha):
+    def video_chain(self, c, s, skip, count, W, H, fps, tb, alpha, tag):
         """Filters that turn one clip's file into exactly `count` frames from timeline time s on:
-        speed, crop, flip, fit * zoom, rotate, opacity, fades. The rgba path is only taken when a
-        setting needs it, to keep playback fast. A file that ends early holds its last frame."""
+        speed, crop, flip, blurred background, fit * zoom, slow zoom, rotate, temperature, opacity,
+        fades, other colours. The rgba path is only taken when a setting needs it, to keep playback
+        fast. A file that ends early holds its last frame. tag = a name of its own for labels."""
         m, f = self.media[c["path"]], []
         if not m["image"]:
             # counted from where the clip starts, not from the first frame that was read: fps then
@@ -5159,31 +5279,65 @@ class App:
         if cp(c, "flip_v"):
             f.append("vflip")
         w, h = self.fit_size(c, W, H)
-        rot, op = math.radians(cp(c, "rotation")), cp(c, "opacity") / 100
+        rot, op, zooms = math.radians(cp(c, "rotation")), cp(c, "opacity") / 100, cp(c, "slow_zoom")
         fi, fo = fades(c)
-        rgba, to709 = rot or op < 1 or fi or fo, ":out_color_matrix=bt709:out_range=tv"
-        f.append(f"scale={w}:{h}:in_color_matrix={m.get('matrix', 'auto')}"
-                 f"{'' if rgba else to709},setsar=1")
+        first = round((s - c["start"]) * float(Fraction(fps)))   # frame of the clip this starts at
+        matrix, to709 = m.get("matrix", "auto"), "out_color_matrix=bt709:out_range=tv"
+        loop = f"loop=loop=-1:size=1:start=0,trim=end_frame={count}"
+        if m["image"] and zooms:   # moves, so it can't be made once and repeated like others
+            f.append(loop + f",settb={tb},setpts=N")
+        own_bg = cp(c, "blur_bg")
+        clear = m.get("alpha") or rot   # there are holes in the picture itself
+        rgba = rot or cp(c, "temp") or op < 1 or fi or fo
+        if own_bg:
+            bw, bh = backdrop_size(W, H)
+            f[-1:] = [(f[-1] + "," if f else "") + f"split[f{tag}][b{tag}];[b{tag}]"
+                      f"scale={bw}:{bh}:force_original_aspect_ratio=increase:in_color_matrix={matrix}:"
+                      f"{to709},crop={bw}:{bh},format=yuv444p,avgblur=5,lutyuv=y='(val-16)*0.65+16':"
+                      f"u='(val-128)*0.65+128':v='(val-128)*0.65+128',scale={W}:{H},setsar=1"
+                      f"[c{tag}];[f{tag}]null"]
+        f.append(f"scale={w}:{h}:in_color_matrix={matrix}"
+                 f"{'' if rgba and not zooms and not own_bg else ':' + to709},setsar=1")
+        if zooms:
+            total = max(1, round(c["dur"] * float(Fraction(fps))) - 1)
+            k = zooms / 100
+            at = f"min(1,(on-1+{first})/{total})"
+            z = f"(1+{k:.4f}*{at})" if k > 0 else f"(1+{-k:.4f}*(1-{at}))"
+            lo, hi = f"(0.5-0.5/{z})", f"(0.5+0.5/{z})"
+            f.append(f"format={'yuva420p' if m.get('alpha') else 'yuv420p'},perspective=eval=frame:"
+                     f"x0='W*{lo}':y0='H*{lo}':x1='W*{hi}':y1='H*{lo}':"
+                     f"x2='W*{lo}':y2='H*{hi}':x3='W*{hi}':y3='H*{hi}'")
+        if rot:
+            f.append(f"format=rgba,rotate=a={rot:.5f}:c=none:ow=rotw({rot:.5f}):oh=roth({rot:.5f})")
+        if own_bg:
+            k = W / max(self.vw, 1)
+            f.append((f"scale={to709}," if rot else "") +
+                     f"format={'yuva420p' if clear else 'yuv420p'}[g{tag}];[c{tag}][g{tag}]overlay="
+                     f"(W-w)/2+{cp(c, 'pos_x') * k:.2f}:(H-h)/2-{cp(c, 'pos_y') * k:.2f}")
         if rgba:
             f.append("format=rgba")
-        if rot:
-            f.append(f"rotate=a={rot:.5f}:c=none:ow=rotw({rot:.5f}):oh=roth({rot:.5f})")
+        if cp(c, "temp"):
+            f.append("colorchannelmixer=rr={:.4f}:gg={:.4f}:bb={:.4f}".format(*warmth(c)))
         if op < 1:
             f.append(f"colorchannelmixer=aa={op:.3f}")
-        if m["image"]:   # decoded and scaled once, then repeated
+        if m["image"] and not zooms:   # decoded and scaled once, then repeated
             if not (fi or fo):
-                f.append((f"scale={to709[1:]}," if rgba else "") +
+                f.append((f"scale={to709}," if rgba else "") +
                          f"format={'yuva420p' if alpha else 'yuv420p'}")
-            f.append(f"loop=loop=-1:size=1:start=0,trim=end_frame={count}")
+            f.append(loop)
         if fi or fo:   # fades run on clip time (fade can't start before 0)
-            f.append(f"settb={tb},setpts=N+{round((s - c['start']) * float(Fraction(fps)))}")
+            f.append(f"settb={tb},setpts=N+{first}")
         if fi:
             f.append(f"fade=t=in:st=0:d={fi:.3f}:alpha=1")
         if fo:
             f.append(f"fade=t=out:st={c['dur'] - fo:.3f}:d={fo:.3f}:alpha=1")
         if rgba:
-            f.append(f"scale={to709[1:]}")
+            f.append(f"scale={to709}")
         f.append("format=yuva420p" if alpha else "format=yuv420p")
+        k, sat, add = tone(c)
+        if (k, sat, add) != (1, 1, 0):
+            uv = f"'clip((val-128)*{sat:.4f}+128,16,240)'"
+            f.append(f"lutyuv=y='clip((val-125.5)*{k:.4f}+{125.5 + add * 219:.3f},16,235)':u={uv}:v={uv}")
         return ",".join(f)
 
     def audio_chain(self, c, s):
@@ -5278,7 +5432,11 @@ class App:
                     im = im.transpose(Image.FLIP_LEFT_RIGHT)
                 if cp(c, "flip_v"):
                     im = im.transpose(Image.FLIP_TOP_BOTTOM)
-                im = im.resize(self.fit_size(c, W, H), Image.BILINEAR)
+                behind = backdrop(im, W, H) if cp(c, "blur_bg") else None
+                i = zoom_inset(c, min((t - c["start"]) / max(c["dur"], 1e-6), 1.0))
+                (iw, ih), size = im.size, self.fit_size(c, W, H)
+                im = im.resize(size, Image.BILINEAR, box=(iw * i, ih * i, iw * (1 - i), ih * (1 - i)))
+            place = (cp(c, "pos_x"), cp(c, "pos_y"))
             local = t - c["start"]
             alpha = cp(c, "opacity") / 100
             fi, fo = fades(c)
@@ -5287,17 +5445,24 @@ class App:
             if fo and local > c["dur"] - fo:
                 alpha *= max(0.0, (c["dur"] - local) / fo)
             rot, mask = cp(c, "rotation"), None
+            if rot:   # FFmpeg's rotate turns clockwise for positive angles, PIL the other way
+                im = im.convert("RGBA").rotate(-rot, resample=Image.BILINEAR, expand=True)
+            if "caption" not in c:
+                if behind:
+                    behind.paste(im, (round((W - im.width) / 2 + place[0] * k),
+                                      round((H - im.height) / 2 - place[1] * k)),
+                                 im if im.mode == "RGBA" else None)
+                    im, place = behind, (0, 0)
+                im = tint(im, c)
             if rot or alpha < 1:
                 im = im.convert("RGBA")
-                if rot:   # FFmpeg's rotate turns clockwise for positive angles, PIL the other way
-                    im = im.rotate(-rot, resample=Image.BILINEAR, expand=True)
                 if alpha < 1:
                     im.putalpha(im.getchannel("A").point(lambda v: int(v * alpha)))
                 mask = im
             elif im.mode == "RGBA":
                 mask = im
-            out.paste(im, (round((W - im.width) / 2 + cp(c, "pos_x") * k),
-                           round((H - im.height) / 2 - cp(c, "pos_y") * k)), mask)
+            out.paste(im, (round((W - im.width) / 2 + place[0] * k),
+                           round((H - im.height) / 2 - place[1] * k)), mask)
         self.req += 1   # an FFmpeg frame still on its way has the old settings; drop it
         self.frame = out
         self.redraw()
@@ -5873,8 +6038,12 @@ class App:
         self.commit(before)
         if was_empty:
             self.zoom_fit()
+        bars = next((c for c in self.clips if c["id"] in added and c["kind"] == "v" and max(
+            self.vw / self.clip_geom(c)[2], self.vh / self.clip_geom(c)[3]) > 1.2
+            and not (self.media[c["path"]] or {}).get("image")), None)
         self.status.config(text="The sound was cut to the length of the video. Drag its end for more"
-                           if trimmed else
+                           if trimmed else "This video has another shape than the project: click it, then "
+                           "pick Fill or Blurred background on the right" if bars else
                            f"{len(self.clips)} clips on timeline   ·   {self.vw}x{self.vh}   ·   "
                            f"{self.pfps:.2f} fps   ·   {fmt_time(self.tl_end())}")
         self.redraw()
