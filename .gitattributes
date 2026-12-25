@@ -7,5 +7,7 @@ Cargo.lock text eol=lf
 *.json text eol=lf
 *.yml text eol=lf
 *.png binary
+*.gif binary
+*.webp binary
 *.ico binary
 *.ttf binary

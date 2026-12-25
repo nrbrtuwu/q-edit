@@ -26,6 +26,7 @@ image.workspace = true
 log.workspace = true
 parking_lot.workspace = true
 pollster.workspace = true
+resvg.workspace = true
 rfd.workspace = true
 rustybuzz.workspace = true
 serde.workspace = true
@@ -36,4 +37,5 @@ windows-sys.workspace = true
 [dev-dependencies]
 q-edit = { path = ".", features = ["testing"] }
 egui_kittest.workspace = true
+rustybuzz.workspace = true
 tempfile.workspace = true

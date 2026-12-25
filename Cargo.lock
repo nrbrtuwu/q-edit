@@ -2694,6 +2694,7 @@ dependencies = [
  "qedit-engine",
  "qedit-media",
  "qedit-render",
+ "resvg",
  "rfd",
  "rustybuzz",
  "serde",
