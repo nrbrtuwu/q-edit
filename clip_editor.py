@@ -79,7 +79,7 @@ MEDIA_TYPES = [(name, " ".join(f"*{e}" for e in sorted(exts))) for name, exts in
     ("Media", MEDIA_EXT), ("Videos", VIDEO_EXT), ("Images", IMAGE_EXT), ("Sound", AUDIO_EXT),
     ("Subtitles", SUB_EXT))] + \
     [("All files", "*.*")]
-APP_VERSION = "2.0.0"
+APP_VERSION = "2.0.1"
 # True when installed: the x64 build's q-edit.exe, or the ARM64 build, which runs this script
 # on its own ARM64 Python and ships an "installed" marker file next to it
 FROZEN = getattr(sys, "frozen", False) or (Path(__file__).parent / "installed").exists()
@@ -2105,7 +2105,7 @@ class TemplateSaveDialog(tk.Toplevel):
             sb = ttk.Scrollbar(wrap, orient="vertical", command=cv.yview)
             cv.configure(yscrollcommand=sb.set)
             sb.pack(side="right", fill="y")
-            self.bind("<MouseWheel>", lambda e: cv.yview_scroll(-e.delta // 120, "units"))
+            on_wheel(self, lambda e: scroll_list(cv, e), 12)
         cv.pack(side="left", fill="x", expand=True)
         self.stretch = tk.BooleanVar(value=True)
         ttk.Checkbutton(body, text="Stretch kept clips to the length of the video you add",
@@ -2207,7 +2207,7 @@ class ProjectPicker(tk.Toplevel):
         self.grid = ttk.Frame(self.cv)
         self.cv.create_window(0, 0, window=self.grid, anchor="nw")
         self.cv.bind("<Configure>", lambda e: self.layout())
-        self.bind("<MouseWheel>", self.wheel)
+        on_wheel(self, self.wheel, 12)
         self.fill()
         self.res.trace_add("write", lambda *a: self.show_shape())
         self.bind("<Escape>", lambda e: self.destroy())
@@ -2222,8 +2222,8 @@ class ProjectPicker(tk.Toplevel):
         return next((r for r in RESOLUTIONS if size_of(r) == tuple(size)), f"{size[0]}x{size[1]}")
 
     def wheel(self, e):
-        if e.widget.winfo_class() != "TCombobox" and self.cv.yview() != (0.0, 1.0):
-            self.cv.yview_scroll(-e.delta // 120, "units")
+        if e.widget.winfo_class() != "TCombobox":
+            scroll_list(self.cv, e)
 
     def fill(self):
         for w in self.grid.winfo_children():
@@ -3025,6 +3025,50 @@ def ask_settings(parent, size, fps):
     return out[0] if out else None
 
 
+# ---------------------------------------------------------------- wheel and touchpad
+def on_wheel(w, f, step=120, sideways=None, everywhere=False):
+    """Calls f(event) when the mouse wheel turns over w; event.delta is 120 for each notch.
+    Tk 8.6 turns a touchpad into such notches by itself. Tk 9 (in the ARM build) reports it apart,
+    see touchpad()."""
+    def bind(event, fn):
+        w.bind_all(event, fn, add="+") if everywhere else w.bind(event, fn)
+    bind("<MouseWheel>", f)
+    if tk.TkVersion >= 9:
+        bind("<TouchpadScroll>", touchpad(f, step, sideways))
+
+
+def touchpad(f, step=120, sideways=None):
+    """Handler for Tk 9's <TouchpadScroll>: many small movements, up/down and sideways packed into
+    one number. f(event), and sideways(event) for the other direction (more than 0 = to the left),
+    get them as event.delta in multiples of step; what is left over waits for the next event."""
+    rest, last = [0, 0], [0.0]
+
+    def scroll(e):
+        now, packed, result = time.perf_counter(), e.delta, None
+        if now - last[0] > 1.5:   # a new swipe
+            rest[:] = 0, 0
+        last[0] = now
+        for i, (part, call) in enumerate(((packed, f), (packed >> 16, sideways))):
+            rest[i] += (part & 0xFFFF ^ 0x8000) - 0x8000   # 16 bits with a sign
+            e.delta = int(rest[i] / step) * step
+            rest[i] -= e.delta
+            if e.delta and call:
+                result = call(e) or result
+        return result
+    return scroll
+
+
+def scroll_list(cv, e):
+    """Scrolls a canvas up or down: a tenth of its height for each notch."""
+    top, bottom = cv.yview()
+    if (top, bottom) == (0.0, 1.0):
+        return
+    if e.delta % 120:
+        cv.yview_moveto(top - (bottom - top) / 10 * e.delta / 120)
+    else:
+        cv.yview_scroll(-e.delta // 120, "units")
+
+
 # ---------------------------------------------------------------- inspector control
 class SlideField:
     """DaVinci-style number control on one grid row: label, optional slider, value box, reset.
@@ -3055,7 +3099,7 @@ class SlideField:
             self.cv.bind("<B1-Motion>", self.slide)
             self.cv.bind("<ButtonRelease-1>", lambda e: self.on_end())
             self.cv.bind("<Double-Button-1>", lambda e: self.set(self.default, end=True))
-            self.cv.bind("<MouseWheel>", self.wheel)
+            on_wheel(self.cv, self.wheel, 30)
         self.box = tk.Label(parent, bg=FIELD, fg=FG, font=("Consolas", 10), width=9, anchor="e",
                             padx=6, pady=2, cursor="sb_h_double_arrow", highlightthickness=1,
                             highlightbackground=BORDER)
@@ -3063,7 +3107,7 @@ class SlideField:
         self.box.bind("<ButtonPress-1>", self.press)
         self.box.bind("<B1-Motion>", self.scrub)
         self.box.bind("<ButtonRelease-1>", self.release)
-        self.box.bind("<MouseWheel>", self.wheel)
+        on_wheel(self.box, self.wheel, 30)
         self.box.bind("<Enter>", lambda e: self.box.config(highlightbackground=ACCENT))
         self.box.bind("<Leave>", lambda e: self.box.config(highlightbackground=BORDER))
         reset = tk.Label(parent, text=ICON["undo"], bg=PANEL, fg=MUTED, font=(ICON_FONT, 9),
@@ -3135,7 +3179,7 @@ class SlideField:
     def wheel(self, e):
         mul = 0.1 if e.state & 0x1 else (10 if e.state & 0x4 else 1)
         # no end: a run of notches is one undo step, closed after half a second of quiet
-        self.set(self.value + (1 if e.delta > 0 else -1) * self.step * 4 * mul)
+        self.set(self.value + e.delta // 30 * self.step * mul)
         return "break"
 
     def edit(self):
@@ -3752,8 +3796,7 @@ class App:
         self.vol_cv.pack(side="right", padx=(0, 4))
         for ev in ("<ButtonPress-1>", "<B1-Motion>"):
             self.vol_cv.bind(ev, lambda e: self.set_pvol(100 * (e.x - 7) / 50))
-        self.vol_cv.bind("<MouseWheel>",
-                         lambda e: self.set_pvol(self.pvol.get() + (5 if e.delta > 0 else -5)))
+        on_wheel(self.vol_cv, lambda e: self.set_pvol(self.pvol.get() + e.delta // 24), 24)
         self.draw_pvol()
         Tip(self.vol_cv, "Playback volume (preview only, not the export)")
         for w in (self.toggle(tb, self.mute, None, "Mute preview sound", ("mute", "vol"),
@@ -3780,7 +3823,7 @@ class App:
         self.tl.bind("<ButtonPress-3>", self.on_tl_right)
         self.tl.bind("<Motion>", self.on_tl_hover)
         self.tl.bind("<Leave>", lambda e: self.set_hover(None))
-        self.tl.bind("<MouseWheel>", self.on_tl_wheel)
+        on_wheel(self.tl, self.on_tl_wheel, 6, self.on_tl_sideways)
 
         self.keys = {k: fn for _, rows in self.shortcuts() for names, _, fn in rows if fn
                      for k in names.split(" / ")}
@@ -3790,7 +3833,8 @@ class App:
         for k in "oein":   # Tk's own Emacs-like keys would run too (Ctrl+O adds a line, ...)
             self.root.unbind_class("Text", f"<Control-{k}>")
         # the wheel scrolls the panel; it must not change a list it happens to pass over
-        self.root.unbind_class("TCombobox", "<MouseWheel>")
+        for ev in ["<MouseWheel>"] + ["<TouchpadScroll>"] * (tk.TkVersion >= 9):
+            self.root.unbind_class("TCombobox", ev)
         self.root.bind_class("TCombobox", "<<ComboboxSelected>>", self.on_picked)
         self.update_range()
         self.setup_dnd()
@@ -5018,7 +5062,7 @@ class App:
         self.insp_win = self.insp_cv.create_window(0, 0, anchor="nw")
         self.insp_cv.bind("<Configure>",
                           lambda e: self.insp_cv.itemconfig(self.insp_win, width=e.width))
-        self.insp_cv.bind_all("<MouseWheel>", self.on_insp_wheel, add="+")
+        on_wheel(self.insp_cv, self.on_insp_wheel, 12, everywhere=True)
         self.refresh_inspector(force=True)
 
     def on_insp_wheel(self, e):
@@ -5029,7 +5073,7 @@ class App:
                 return   # a slider / value box under the mouse takes the wheel itself
             w = getattr(w, "master", None)
         if w is self.insp_cv:
-            self.insp_cv.yview_scroll(-e.delta // 120, "units")
+            scroll_list(self.insp_cv, e)
 
     @staticmethod
     def ikind(c):
@@ -5750,13 +5794,17 @@ class App:
 
     def on_tl_wheel(self, e):
         if e.state & 0x0004:
-            self.zoom(1.25 if e.delta > 0 else 0.8, max(e.x, HEAD_W))
+            self.zoom(1.25 ** (e.delta / 120), max(e.x, HEAD_W))
         elif e.state & 0x0001 or e.x < HEAD_W:
             self.yoff -= e.delta / 120 * AT_H
             self.draw_timeline_soon()
         else:
-            self.view_t = max(0.0, self.view_t - e.delta / 120 * 60 / self.pps)
-            self.draw_timeline_soon()
+            self.on_tl_sideways(e)
+
+    def on_tl_sideways(self, e):
+        """Moves along the timeline."""
+        self.view_t = max(0.0, self.view_t - e.delta / 120 * 60 / self.pps)
+        self.draw_timeline_soon()
 
     # ---------- timeline mouse ----------
     def on_tl_hover(self, e):
