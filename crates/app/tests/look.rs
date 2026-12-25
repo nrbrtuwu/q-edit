@@ -216,6 +216,17 @@ const ATLAS: &[Shot] = &[
         run(s, "copy");
         run(s, "paste-attributes");
     }),
+    ("theme-slate", FULL, 1.0, |s| {
+        s.app().settings.look.theme = q_edit::settings::Variant::Slate;
+        let at = s.find("Split at playhead");
+        s.hover(at.0, at.1);
+        s.run();
+    }),
+    ("theme-midnight", FULL, 1.0, |s| {
+        s.app().settings.look.theme = q_edit::settings::Variant::Midnight;
+        at(s, "Colour");
+    }),
+    ("menu-add", FULL, 1.0, |s| s.click("Add")),
     ("menu-file", FULL, 1.0, |s| s.click("File")),
     ("menu-clip", FULL, 1.0, |s| s.click("Clip")),
     ("menu-view", FULL, 1.0, |s| s.click("View")),
