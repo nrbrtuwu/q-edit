@@ -690,6 +690,28 @@ mod tests {
     }
 
     #[test]
+    fn missing_files_stay_in_the_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("film.qedit");
+        let mut p = testing::sample();
+        for m in &mut p.media {
+            m.path = dir.path().join("gone").join(m.path.file_name().unwrap());
+        }
+        file::save(&p, &f).unwrap();
+        let (mut back, notes) = file::open(&f, &probe).unwrap();
+        assert!(back.media.iter().all(|m| m.offline) && !notes.is_empty());
+        assert_eq!(back.seq().clips().count(), p.seq().clips().count());
+        // the files turn up in another folder
+        let found = dir.path().join("found/deeper");
+        std::fs::create_dir_all(&found).unwrap();
+        for m in &p.media[..2] {
+            std::fs::write(found.join(m.path.file_name().unwrap()), "x").unwrap();
+        }
+        assert_eq!(file::find_missing(&mut back, &dir.path().join("found")), 2);
+        assert_eq!(back.media.iter().filter(|m| m.offline).count(), p.media.len() - 2);
+    }
+
+    #[test]
     fn times_are_told_in_words() {
         let t = now();
         assert_eq!(ago(t - 5), "just now");
