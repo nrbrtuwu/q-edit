@@ -784,6 +784,26 @@ class Projects(Case):
         self.assertEqual(self.app.markers, [[1.0, "One"], [2.0, ""]])
         self.assertEqual(self.app.atracks, [{"muted": False, "vol": -6, "name": "Voice"}])
 
+    def test_filmstrip_and_waveform_are_kept(self):
+        path = str(TMP / "kept.mp4")
+        shutil.copy2(media("wide60_two_sounds.mp4"), path)
+        m = dict(ce.probe(path), image=False)
+        step, new = ce.saved_thumbs(path, m)
+        waves = [ce.saved_peaks(path, k) for k in (0, 1)]
+        self.assertNotEqual(*waves)
+        real, ce.subprocess.run = ce.subprocess.run, None   # nothing may start FFmpeg now
+        try:
+            again = ce.saved_thumbs(path, m)
+            self.assertEqual([ce.saved_peaks(path, k) for k in (0, 1)], waves)
+        finally:
+            ce.subprocess.run = real
+        self.assertEqual((again[0], len(again[1]), again[1][0].size), (step, len(new), new[0].size))
+        diff = ImageStat.Stat(ImageChops.difference(new[5], again[1][5])).mean
+        self.assertLess(max(diff), 8)
+        os.utime(path, (1, 1))   # changed: read again
+        self.assertFalse(list(ce.strip_file(path, "thumbs2").parent.glob(
+            ce.strip_file(path, "thumbs2").name + "*")))
+
 
 class Picture(Case):
     def test_preview_matches_export(self):
