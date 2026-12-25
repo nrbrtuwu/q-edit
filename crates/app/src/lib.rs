@@ -8,6 +8,7 @@ pub mod drag;
 pub mod files;
 pub mod icons;
 pub mod jobs;
+mod keeping;
 mod logfile;
 pub mod overlay;
 pub mod panels;

@@ -281,7 +281,7 @@ pub const CMDS: &[Cmd] = &[
             let there = app.ed.project().seq().markers.iter().find(|m| m.t == t).map(|m| m.id);
             match there {
                 Some(id) => edit_marker(app, id),
-                None => { app.ed.edit("Add marker", |p| edit::add_marker(p, t, "")); }
+                None => new_marker(app, t),
             }
         }),
     cmd("marker-edit", "Edit marker…", ("Mark", 301), Icon::Edit, &["Shift+M"],
@@ -720,6 +720,24 @@ fn nearest_marker(app: &App) -> Option<MarkerId> {
 pub(super) fn edit_marker(app: &mut App, id: MarkerId) {
     if let Some(d) = MarkerDialog::new(app.ed.project(), id) {
         app.open(d);
+    }
+}
+
+/// A marker as the settings want new ones.
+fn new_marker(app: &mut App, t: Time) {
+    let s = &app.settings.editing;
+    let (color, ask) = (s.marker_color, s.marker_ask);
+    let name = match s.marker_number {
+        true => format!("Marker {}", app.ed.project().seq().markers.len() + 1),
+        false => String::new(),
+    };
+    let id = app.ed.edit("Add marker", |p| {
+        let id = edit::add_marker(p, t, &name);
+        edit::change_marker(p, id, |m| m.label = color);
+        id
+    });
+    if ask && !app.transport.playing() {
+        edit_marker(app, id);
     }
 }
 

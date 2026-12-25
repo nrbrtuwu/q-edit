@@ -90,6 +90,8 @@ static ALL: LazyLock<Vec<&'static Cmd>> = LazyLock::new(|| {
         crate::dock::CMDS,
         crate::dialogs::CMDS,
         crate::dialogs::preferences::CMDS,
+        crate::dialogs::help::CMDS,
+        crate::dialogs::notices::CMDS,
     ];
     general.iter().chain(crate::panels::CMDS).flat_map(|c| c.iter()).collect()
 });
@@ -343,7 +345,13 @@ pub fn empty(ui: &mut Ui, app: &mut App, icon: Icon, title: &str, text: &str, id
 fn item(ui: &mut Ui, app: &mut App, c: &'static Cmd) {
     let keys = app.keys.label(c.id).to_owned();
     let (on, checked) = ((c.on)(app), c.checked.is_some_and(|f| f(app)));
-    let r = MenuItem::new(c.name).keys(&keys).enabled(on).checked(checked).show(ui);
+    let look = &app.settings.look;
+    let mut entry =
+        MenuItem::new(c.name).keys(if look.menu_keys { &keys } else { "" }).enabled(on).checked(checked);
+    if let Some(icon) = c.icon.filter(|_| look.menu_icons && !checked) {
+        entry = entry.icon(icon);
+    }
+    let r = entry.show(ui);
     if r.contains_pointer() && !c.help.is_empty() {
         w::hint(ui.ctx(), c.help);
     }

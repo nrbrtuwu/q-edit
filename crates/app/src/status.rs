@@ -36,7 +36,23 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let mut right = ui.new_child(UiBuilder::new().max_rect(bar).layout(Layout::right_to_left(Align::Center)));
     right.spacing_mut().item_spacing.x = 16.0;
     let ui = &mut right;
-    let s = app.status.clone();
+    let mut s = app.status.clone();
+    let look = app.settings.look.clone();
+    crate::dialogs::notices::bell(app, ui);
+    if !look.status_card {
+        s.card.clear();
+    }
+    if !look.status_cache {
+        s.cache = None;
+    }
+    if !look.status_dropped {
+        s.dropped = 0;
+    }
+    if look.status_format && app.start.is_none() {
+        let q = app.ed.project().seq();
+        let text = format!("{} x {}, {:.5} fps", q.width, q.height, q.fps.as_f64());
+        figure(ui, Icon::Film, &text.replace(".00000", ""), t.faint);
+    }
     if !s.card.is_empty() {
         let short =
             s.card.trim_start_matches("AMD ").trim_start_matches("NVIDIA ").trim_start_matches("Intel(R) ");
@@ -53,7 +69,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     }
     jobs(app, ui);
     let end = ui.min_rect().left() - 16.0;
-    if let Some(hint) = w::current_hint(ui.ctx()) {
+    let tip = || crate::dialogs::help::status_tip(app);
+    if let Some(hint) = w::current_hint(ui.ctx()).filter(|_| look.status_hints).or_else(tip) {
         let room = Rect::from_min_max(bar.min, pos2(end, bar.bottom()));
         let text = hint.lines().next().unwrap_or("").to_owned();
         w::text_in(ui.painter(), room, text, theme::small(), t.dim, Align::Min);
