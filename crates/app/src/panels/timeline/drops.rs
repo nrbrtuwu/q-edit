@@ -5,6 +5,7 @@ use super::view::{self, Map, Zone};
 use super::{Shown, take_new};
 use crate::App;
 use crate::drag::{self, Drag, Part};
+use crate::panels::captions;
 use crate::selection::Edge as Cut;
 use crate::settings::{DropMode, FitMode};
 use egui::{Rect, Ui};
@@ -367,6 +368,20 @@ pub(super) fn show(app: &mut App, ui: &Ui, m: &Map) {
         app.ui.timeline.preview = None;
         return;
     };
+    // subtitles have their own times
+    if let Drag::Files(f) = &*what
+        && f.iter().any(|f| captions::is_subtitles(f))
+    {
+        let rest = match let_go {
+            true => captions::take_subtitles(app, f.clone()),
+            false => f.iter().filter(|f| !captions::is_subtitles(f)).cloned().collect(),
+        };
+        if rest.is_empty() {
+            app.ui.timeline.preview = None;
+            return drag::say(ui, "Add as captions");
+        }
+        what = Arc::new(Drag::Files(rest));
+    }
     let mut p = app.ed.project().clone();
     let rules = Rules::of(app);
     // files are media as soon as they are read

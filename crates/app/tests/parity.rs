@@ -3,6 +3,7 @@
 use egui::{Key, Modifiers, vec2};
 use image::RgbaImage;
 use q_edit::App;
+use q_edit::panels::viewer::Mode;
 use q_edit::testing::{self, Stage};
 use qedit_core::*;
 use std::time::{Duration, Instant};
@@ -200,4 +201,14 @@ fn files_dropped_on_the_start_screen_are_a_project() {
     s.app().open_files(vec![demo.join("logo.png")]);
     wait(&mut s, "the import", |app| app.ed.project().media.len() == 4);
     assert_eq!(s.app().ed.project().seq().clips().count(), 4);
+}
+
+#[test]
+fn escape_ends_cropping() {
+    let mut s = Stage::new(|app| app.set_project(testing::sample(), None));
+    let mode = |s: &mut Stage| s.app().ui.viewer.mode;
+    s.key(Modifiers::SHIFT, Key::C);
+    assert_eq!(mode(&mut s), Mode::CropFrame);
+    s.key(Modifiers::NONE, Key::Escape);
+    assert_eq!(mode(&mut s), Mode::Move);
 }

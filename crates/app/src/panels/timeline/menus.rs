@@ -64,7 +64,7 @@ pub(super) fn show(app: &mut App, ui: &mut Ui) {
     match app.ui.timeline.menu {
         Menu::Clip => {
             cmds::menu(ui, app, &["cut", "copy", "copy-attributes", "paste-attributes", "duplicate", "delete", "ripple-delete", "-"]);
-            cmds::menu(ui, app, &["split", ">Clip/Speed", "transition-add", "transitions-remove"]);
+            cmds::menu(ui, app, &["split", ">Clip/Speed", "transition-add", "transitions-remove", ">Clip/Sound", "captions-create"]);
             w::menu_line(ui);
             cmds::menu(ui, app, &["clip-on", "link", "unlink", "detach-audio", "nest", "unnest"]);
             w::menu_line(ui);
@@ -73,7 +73,7 @@ pub(super) fn show(app: &mut App, ui: &mut Ui) {
             {
                 commands::open_clip(app, id);
             }
-            cmds::menu(ui, app, &["rename"]);
+            cmds::menu(ui, app, &["replace-file", "rename"]);
             let now = app.sel.lead(&p).map_or(Label::None, |c| c.label);
             if let Some(l) = colours(ui, now) {
                 let ids = commands::picked(app);
@@ -148,6 +148,14 @@ fn here(app: &mut App, ui: &mut Ui, track: Option<TrackRef>) {
         commands::paste_here(app, track);
     }
     cmds::menu(ui, app, &["paste", "paste-insert"]);
+    w::menu_line(ui);
+    for (text, id) in [("Add title here", "title-add"), ("Add blur box here", "blur-box")] {
+        if MenuItem::new(text).show(ui).clicked() {
+            let at = app.ui.timeline.menu_at;
+            app.seek(at);
+            app.run(id);
+        }
+    }
 }
 
 fn transition(app: &mut App, ui: &mut Ui) {

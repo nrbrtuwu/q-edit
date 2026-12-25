@@ -113,6 +113,13 @@ impl Dialog for Ask {
     }
 }
 
+impl App {
+    /// A dialog is open and has the keyboard.
+    pub(crate) fn has_dialog(&self) -> bool {
+        !self.dialogs.0.is_empty()
+    }
+}
+
 pub(crate) fn show_dialogs(app: &mut App, ctx: &Context) {
     let depth = app.dialogs.0.len();
     let Some(mut d) = app.dialogs.0.pop() else { return };

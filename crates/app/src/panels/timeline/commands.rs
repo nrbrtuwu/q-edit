@@ -116,6 +116,10 @@ pub const CMDS: &[Cmd] = &[
             let ids = picked(app);
             app.ed.edit("Detach sound", |p| edit::detach_audio(p, &ids));
         }),
+    cmd("replace-file", "Replace file…", ("Clip", 204), Icon::Replace, &[],
+        "Shows another file in the selected clips, which keep their place and settings.",
+        |app| app.sel.clips.iter().any(|c| app.ed.project().seq().clip(c).is_some_and(|c| c.media().is_some())),
+        crate::panels::media::import::replace_file),
     cmd("speed", "Speed…", ("Clip/Speed", 300), Icon::Speed, &["Ctrl+R"],
         "Plays clips faster, slower or backwards.", moving, |app| {
             if let Some(d) = SpeedDialog::new(app) { app.open(d) }
