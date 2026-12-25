@@ -10,8 +10,9 @@ use crate::theme::{self, theme};
 use crate::widgets as w;
 use egui::{Align, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use qedit_core::{
-    ClipId, Effect, Prop, Props, TrackKind, TransitionKind, Time, edit,
+    ClipId, Effect, Props, TrackKind, TransitionKind, Time, edit,
 };
+use crate::panels::color::grade::LOOKS;
 use serde::{Deserialize, Serialize};
 pub use tiles::{Preview, effect_picture};
 
@@ -44,18 +45,6 @@ pub struct State {
     #[serde(skip)]
     picked: Option<String>,
 }
-
-/// Colour looks: the numbers they set.
-const LOOKS: &[(&str, &[(Prop, f64)])] = &[
-    ("Warm", &[(Prop::Temperature, 28.0), (Prop::Tint, 6.0), (Prop::Saturation, 8.0)]),
-    ("Cool", &[(Prop::Temperature, -30.0), (Prop::Contrast, 6.0)]),
-    ("Punchy", &[(Prop::Contrast, 25.0), (Prop::Vibrance, 35.0), (Prop::Blacks, -10.0)]),
-    ("Faded film", &[(Prop::Contrast, -18.0), (Prop::Blacks, 22.0), (Prop::Saturation, -20.0), (Prop::Grain, 18.0)]),
-    ("Noir", &[(Prop::Saturation, -100.0), (Prop::Contrast, 35.0), (Prop::Vignette, 35.0)]),
-    ("Teal and orange", &[(Prop::LiftB, 0.12), (Prop::LiftR, -0.08), (Prop::GainR, 0.1), (Prop::GainB, -0.08)]),
-    ("Bright and airy", &[(Prop::Exposure, 0.35), (Prop::Shadows, 25.0), (Prop::Contrast, -8.0)]),
-    ("Moody", &[(Prop::Exposure, -0.35), (Prop::Saturation, -18.0), (Prop::Vignette, 30.0)]),
-];
 
 /// One thing in the library.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -235,10 +224,10 @@ fn tile(app: &mut App, ui: &mut Ui, item: Item, width: f32) {
     };
     // moves while the mouse is on it
     let phase = if r.hovered() { (ui.input(|i| i.time) * 0.6).fract() as f32 } else { 0.5 };
-    match preview.and_then(|p| effect_picture(ui.ctx(), p, phase)) {
+    match preview.and_then(|p| effect_picture(app, p, phase)) {
         Some(tex) => {
             let all = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-            ui.painter().image(tex.id(), pic.shrink(2.0), all, egui::Color32::WHITE);
+            ui.painter().image(tex, pic.shrink(2.0), all, egui::Color32::WHITE);
             if r.hovered() {
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
             }
@@ -376,6 +365,6 @@ mod tests {
         assert_eq!(count(&s), 6);
         (s.search, s.show) = (String::new(), Show::Favourites);
         s.favourites.push("look:Noir".into());
-        assert_eq!(groups(&s), [("Colour looks".to_owned(), vec![Item::Look(4)])]);
+        assert_eq!(groups(&s), [("Colour looks".to_owned(), vec![Item::Look(LOOKS.iter().position(|l| l.0 == "Noir").unwrap())])]);
     }
 }
