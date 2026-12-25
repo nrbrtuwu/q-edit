@@ -26,3 +26,4 @@ packaging/dist_arm64/
 *.png.new
 *.diff.png
 packaging/stage/
+.claude/
