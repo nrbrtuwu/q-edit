@@ -47,7 +47,8 @@ with names, ranges and defaults; keyframes), `effects.rs` (table of effects), `h
 - `edit.rs`: placing (overwrite / insert), split, trims (normal, ripple, roll, slip, slide), moving, deleting (lift / ripple),
   gaps, linking, speed, copy / paste / paste attributes, freeze frame, markers, tracks, snapping points.
   Locked tracks are never changed. Ripple edits move all unlocked tracks and markers together.
-- `file.rs`: `.qedit` project files (JSON of `Project`), import of the files of versions 1.x and 2.x, templates, autosave.
+- `file.rs`: `.qedit` project files (JSON of `Project`); `legacy.rs`: import of versions 1.x and 2.x; `templates.rs`;
+  `autosave.rs`: recovery and backups; `subtitles.rs`: .srt / .vtt; `captions.rs`: words to captions, text styles.
 
 ## crates/media
 
