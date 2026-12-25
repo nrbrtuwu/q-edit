@@ -5,6 +5,7 @@ use crate::icons::Icon;
 use crate::jobs::{Jobs, Remote};
 use crate::overlay::{self, Dialog, Dialogs, Toasts};
 use crate::panels::{self, Action, Panel, UiState};
+use crate::playback::Playback;
 use crate::selection::Selection;
 use crate::settings::{self, Look, Memory, Settings};
 use crate::status::{self, Status};
@@ -29,6 +30,10 @@ pub struct App {
     /// Set it with [`App::seek`].
     pub playhead: Time,
     pub transport: Transport,
+    /// Shows and sounds what is at the playhead.
+    pub(crate) playback: Playback,
+    /// Nothing is ever heard: in tests.
+    pub(crate) quiet: bool,
     /// The panel used last.
     pub focus: Panel,
     /// Change fields freely: they take effect at once and are saved a second later.
@@ -83,6 +88,8 @@ impl App {
             sel: Selection::default(),
             playhead: Time::ZERO,
             transport: Transport::default(),
+            playback: Playback::default(),
+            quiet: !persist,
             focus: Panel::Timeline,
             ui: UiState::load(&memory.panels),
             dock: Dock::new(&memory),
@@ -130,6 +137,10 @@ impl App {
     }
     /// Runs a command if it makes sense right now; true if it did.
     pub fn run(&mut self, id: &str) -> bool {
+        if panels::source::instead(self, id) {
+            self.ctx.request_repaint();
+            return true;
+        }
         let Some(c) = commands::get(id) else {
             log::error!("no command {id}");
             return false;
@@ -192,6 +203,7 @@ impl App {
         for call in self.jobs.take_calls() {
             call(self);
         }
+        self.sync_engine();
         self.tick(&ctx);
         safety::tick(self, &ctx);
         crate::panels::media::import::take_incoming(self);
@@ -200,27 +212,42 @@ impl App {
             self.ed.cancel();
             self.drag_off = true;
         }
+        panels::viewer::keys(self, &ctx);
+        panels::source::keys(self, &ctx);
         commands::keys(self, &ctx, true);
         self.tidy();
 
         let t = theme::of(&ctx);
         let all = ui.max_rect();
         ui.painter().rect_filled(all, 0.0, t.window);
+        if self.start.is_some() {
+            self.ui.viewer.cinema.on = false;
+        }
+        let cinema = self.ui.viewer.cinema.on;
         let (bar, rest) = w::cut_top(all, theme::TOP_BAR);
         let (foot, middle) = w::cut_bottom(rest, theme::STATUS_BAR);
-        w::at(ui, bar, |ui| top::show(self, ui));
-        if self.start.is_some() {
+        if !cinema {
+            w::at(ui, bar, |ui| top::show(self, ui));
+        }
+        if cinema {
+            w::at(ui, all, |ui| panels::viewer::full::show(self, ui));
+        } else if self.start.is_some() {
             w::at(ui, middle, |ui| start::show(self, ui));
         } else {
             w::at(ui, middle, |ui| dock::show(self, ui));
         }
-        w::at(ui, foot, |ui| status::show(self, ui));
+        if !cinema {
+            w::at(ui, foot, |ui| status::show(self, ui));
+        }
+        panels::viewer::full::second(self, &ctx);
+        panels::source::tick(self, &ctx);
         files::take_dropped(self, ui);
         drag::show_tag(self, ui);
         overlay::show_toasts(self, &ctx);
         overlay::show_dialogs(self, &ctx);
         commands::keys(self, &ctx, false);
         self.tidy();
+        self.sync_engine();
         if !ctx.input(|i| i.pointer.any_down()) {
             self.drag_off = false;
         }

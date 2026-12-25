@@ -646,8 +646,10 @@ fn scopes_measure() {
     let mut s = Stage::new(320, 180);
     s.solid([128, 128, 128, 255]);
     let mut r = renderer();
-    let picture = r.render(&s.scene(0.0), &|_| None, 320, 180).clone();
     let gpu = r.gpu().clone();
+    // a texture of its own: the renderer's would be drawn over by the next test
+    let picture = qedit_render::output(&gpu, 320, 180);
+    r.render_into(&s.scene(0.0), &|_| None, 320, 180, &picture.create_view(&Default::default()));
     drop(r);
     let mut scopes = Scopes::new(&gpu);
     let mut draw = |what| {

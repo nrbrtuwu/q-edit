@@ -382,7 +382,8 @@ pub fn open_clip(app: &mut App, id: ClipId) {
         Source::Sequence { id } => open_sequence(app, *id),
         Source::Media { id, .. } => {
             app.sel.media.only(*id);
-            app.dock.show_panel(Panel::Source);
+            let at = if c.covers(app.playhead) { app.playhead } else { c.start };
+            crate::panels::source::open(app, *id, Some(c.source_time(at)));
         }
         _ => app.dock.show_panel(Panel::Inspector),
     }

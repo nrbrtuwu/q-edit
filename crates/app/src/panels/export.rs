@@ -464,25 +464,6 @@ fn any(app: &App) -> bool {
     app.start.is_none() && app.ed.project().seq().end() > Time::ZERO
 }
 
-fn save_frame(app: &mut App) {
-    let name = format!("{} {}.png", clean(&app.name()), clock(app.playhead).replace(':', "."));
-    let kinds: &[(&str, &[&str])] = &[("PNG picture", &["png"]), ("JPEG picture", &["jpg"])];
-    let (p, t) = (app.ed.project().clone(), app.playhead);
-    app.ask_save("export", "Save this picture", kinds, &name, move |app, path| {
-        let to = path.clone();
-        let work = move |_: &crate::jobs::Job| {
-            let f = Settings::default().frame(p.seq(), Time::SECOND);
-            ex::save_picture(ex::still(&p, p.active, t, &f, false)?, &to)
-        };
-        app.jobs.start("Saving a picture", work, move |app, r| match r {
-            Ok(()) => app.toasts.with(overlay::Tone::Good, "Saved the picture", "Show in folder", move |_| {
-                crate::window::show_in_folder(&path)
-            }),
-            Err(e) => app.toasts.error(format!("The picture couldn't be saved. {e}")),
-        });
-    });
-}
-
 fn copy_chapters(app: &mut App) {
     let seq = app.ed.project().seq();
     let (from, to) = app.ui.export.range.of(seq, app.sel.clips.as_slice());
@@ -512,7 +493,6 @@ pub const CMDS: &[Cmd] = &[
         help: "Starts at once, with what is chosen on the export page.",
         menu: "File",
         at: 301,
-        keys: &["Ctrl+Shift+E"],
         on: any,
         run: |app| go(app, true),
         ..Cmd::NEW
@@ -537,17 +517,6 @@ pub const CMDS: &[Cmd] = &[
         icon: Some(Icon::Save),
         on: any,
         run: |app| app.open(SavePreset { name: String::new() }),
-        ..Cmd::NEW
-    },
-    Cmd {
-        id: "export-frame",
-        name: "Save this picture…",
-        help: "Saves what is at the playhead as PNG or JPEG, in full size.",
-        menu: "File",
-        at: 320,
-        icon: Some(Icon::Camera),
-        on: any,
-        run: save_frame,
         ..Cmd::NEW
     },
     Cmd {

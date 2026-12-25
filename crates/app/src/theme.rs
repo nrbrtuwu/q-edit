@@ -14,6 +14,8 @@ use std::sync::{Arc, LazyLock};
 pub const RADIUS: CornerRadius = CornerRadius::same(4);
 /// Corner radius of popups, tiles and dialogs.
 pub const RADIUS_BIG: CornerRadius = CornerRadius::same(6);
+/// What surrounds the picture in the viewers: darker than any panel, so that nothing competes with it.
+pub const VIEWER: Color32 = Color32::from_rgb(0x0b, 0x0b, 0x0d);
 /// Points of window colour between two panels.
 pub const GAP: f32 = 2.0;
 /// Height of the bar with the menus.

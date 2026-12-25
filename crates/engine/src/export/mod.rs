@@ -16,13 +16,13 @@ use output::Job;
 use parking_lot::Mutex;
 use qedit_audio::{Mixer, Sounds};
 use qedit_core::{Fps, Project, SeqId, Source, Time, paths, subtitles};
-use qedit_media::{Encoder, PcmStore, Program, RATE, SideInput, Sound, loudness};
+use qedit_media::{Encoder, Program, RATE, SideInput, Sound, loudness};
 use qedit_render::{Pixels, Readback, Renderer};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -41,7 +41,7 @@ pub struct Task {
     pub prefer: String,
     /// Leaves the computer to other programs.
     pub background: bool,
-    /// Decoded sound to share with the player; None = the export has its own.
+    /// Where decoded sound comes from; None = the store that all players share.
     pub sounds: Option<Sounds>,
 }
 
@@ -489,10 +489,12 @@ fn write_pictures(
     })
 }
 
-/// The player's sound store, if there is one, else one for all exports.
+/// The sound store of the task, else the one that all players share.
 fn sounds(task: &Task) -> Sounds {
-    static OWN: OnceLock<PcmStore> = OnceLock::new();
-    task.sounds.clone().unwrap_or_else(|| Arc::new(|key| OWN.get_or_init(PcmStore::new).get(key)))
+    task.sounds.clone().unwrap_or_else(|| {
+        let store = crate::engine::store();
+        Arc::new(move |key| store.get(key))
+    })
 }
 
 /// Sound of a task that is mixed when it is read, in order.

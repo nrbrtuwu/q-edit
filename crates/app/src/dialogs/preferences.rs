@@ -211,6 +211,7 @@ pub fn items() -> Vec<Item> {
             "playback",
             vec![
                 ("quality", "Preview quality", pick(Quality::ALL)),
+                ("use_proxies", "Use small copies", Check),
                 ("repeat", "Loop", Check),
                 ("stop_returns", "Stop goes back", Check),
                 ("scrub_sound", "Sound while scrubbing", Check),

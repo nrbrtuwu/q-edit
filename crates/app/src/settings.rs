@@ -284,6 +284,8 @@ settings! {
         scrub_sound: bool = true;
         /// Memory for finished frames, in MB.
         cache_mb: u32 = 2048;
+        /// Play the small copies of large files, where there are some. Exports always use the originals.
+        use_proxies: bool = true;
         /// Let the graphics card decode videos when it is quicker.
         hardware_decoding: bool = true;
         /// The interface to the graphics card; used from the next start on.
