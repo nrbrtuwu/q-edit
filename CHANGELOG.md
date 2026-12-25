@@ -4,6 +4,34 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Dat
 GitHub releases. Versions 1.1.1 to 1.7.1 were put on GitHub together when the code was published.
 There is no 1.6.0 installer.
 
+## [3.0.0] - not released yet
+
+q-edit is written anew in Rust. The window and the video are drawn by the graphics card, with Vulkan or, where
+that is missing, Direct3D 12. [docs/PARITY.md](docs/PARITY.md) compares every feature of version 2.
+
+### Added
+- Workspaces for editing, colour, audio, captions and export, with panels that can be moved, closed and
+  brought back. 193 icons drawn for q-edit.
+- Keyframes for position, zoom, rotation, opacity, colours, volume and the settings of effects.
+- Colour wheels, LUT files, scopes, looks, matching one clip to another, comparing before and after.
+- 24 effects and 22 transitions, with moving previews.
+- A source viewer, slip and slide tools, clips that play backwards, sequences inside of sequences.
+- A mixer with levels and loudness, an equaliser, markers on the beat.
+- An export queue that works in the background, more formats (ProRes, DNxHR, FLAC, WebP, PNG pictures), and
+  `q-edit render` for the command line.
+- Proxies for heavy files, a media panel with folders and search, earlier versions of a project.
+- Command search (Ctrl+K), shortcuts that can be changed, and more than a hundred preferences.
+
+### Changed
+- B is the blade; the blur box is Shift+B. C crops the clip; Shift+C crops the whole frame.
+- Added media goes on the first track with room at the playhead, so nothing is overwritten.
+- Dragging on an empty part of the timeline selects clips without holding Shift.
+- Strong colour settings look slightly different from version 2.
+- Export presets you made in version 2 have to be made again.
+
+### Not tested yet
+- Real microphones, NVIDIA and Intel graphics cards, Windows on ARM, files over 4 GB.
+
 ## [2.0.1] - 2026-12-25
 
 ### Fixed
