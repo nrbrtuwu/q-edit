@@ -141,7 +141,9 @@ fn old_projects_are_converted() {
     assert!(q.audio[0].duck && q.audio[0].gain == -6.0);
     let (v, a) = (&q.video[0].clips[0], &q.audio[0].clips[0]);
     assert!(v.link.is_some() && v.link == a.link && v.flip_h && v.backdrop == Backdrop::Blur);
-    assert_eq!((v.speed, v.offset, v.props.at(Prop::Zoom, s(0.0))), (2.0, s(2.0), 150.0));
+    // cropped by a tenth: old versions enlarged the rest to the full width again
+    assert_eq!((v.speed, v.offset), (2.0, s(2.0)));
+    assert!((v.props.at(Prop::Zoom, s(0.0)) - 150.0 / 0.9).abs() < 1e-6);
     assert_eq!((a.props.at(Prop::Pan, s(0.0)), a.clean_voice), (50.0, true));
     assert_eq!(a.source, Source::Media { id: v.media().unwrap(), stream: 1 });
     let lost = &q.video[0].clips[1];

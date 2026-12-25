@@ -10,7 +10,7 @@ use crate::settings::{self, Look, Memory, Settings};
 use crate::status::{self, Status};
 use crate::transport::Transport;
 use crate::widgets::{self as w, Edit};
-use crate::{drag, files, start, theme, top};
+use crate::{drag, files, safety, start, theme, top};
 use eframe::egui_wgpu::RenderState;
 use egui::{Context, Ui};
 use qedit_core::{Editor, Project, Time};
@@ -53,12 +53,14 @@ pub struct App {
     pub art: qedit_media::Art,
     pub(crate) hwnd: Option<crate::window::Hwnd>,
     pub(crate) quitting: bool,
+    /// Automatic copies and the like.
+    pub(crate) safety: safety::Safety,
     /// Esc was pressed in a drag: the rest of it does nothing.
     drag_off: bool,
     look: Option<Look>,
     keys_for: BTreeMap<String, Vec<String>>,
     seen: u64,
-    persist: bool,
+    pub(crate) persist: bool,
     saved: (Settings, Memory),
     next_save: f64,
 }
@@ -92,6 +94,7 @@ impl App {
             },
             hwnd: None,
             quitting: false,
+            safety: Default::default(),
             drag_off: false,
             look: None,
             keys_for: settings.shortcuts.clone(),
@@ -180,6 +183,7 @@ impl App {
             call(self);
         }
         self.tick(&ctx);
+        safety::tick(self, &ctx);
         let down = ctx.input(|i| i.pointer.any_down());
         if self.ed.editing() && down && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.ed.cancel();
@@ -264,6 +268,7 @@ impl App {
     }
     /// At the very end, without waiting.
     pub(crate) fn save_all(&mut self) {
+        safety::close(self);
         if self.persist {
             self.gather();
             settings::save(&settings::settings_file(), &self.settings);

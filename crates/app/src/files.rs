@@ -7,10 +7,9 @@ use crate::icons::Icon;
 use crate::overlay::Ask;
 use crate::settings::Recent;
 use crate::widgets::{self as w, MenuItem};
-use crate::{pictures, start};
-use anyhow::Context as _;
+use crate::{pictures, safety, start};
 use egui::Ui;
-use qedit_core::{Editor, Project, Time, paths};
+use qedit_core::{Editor, MediaInfo, MediaKind, Project, Time, file, paths};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -18,14 +17,15 @@ use std::time::SystemTime;
 /// What the names of project files end with.
 pub const PROJECT: &str = "qedit";
 
-/// Reads a project file. This and [`write`] are the only places that know what one looks like inside.
-fn read(path: &Path) -> anyhow::Result<Project> {
-    let text = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-    Ok(serde_json::from_slice(&text)?)
+/// What a media file is; None if it can't be read. Old projects and templates need it.
+pub(crate) fn probe(path: &Path) -> Option<(MediaKind, MediaInfo)> {
+    qedit_media::probe(path).map_err(|e| log::warn!("{e:#}")).ok()
 }
 
-fn write(p: &Project, path: &Path) -> anyhow::Result<()> {
-    Ok(paths::write_file(path, &serde_json::to_vec(p)?)?)
+fn is_old(json: &[u8]) -> bool {
+    let json = json.strip_prefix(b"\xef\xbb\xbf").unwrap_or(json);
+    serde_json::from_slice::<serde_json::Value>(json)
+        .is_ok_and(|v| v.get("sequences").is_none() && v.get("clips").is_some())
 }
 
 /// Seconds since 1970.
@@ -117,12 +117,13 @@ impl App {
     }
     fn save_to(&mut self, f: &Path) -> bool {
         self.ed.end();
-        match write(self.ed.project(), f) {
+        match file::save(self.ed.project(), f) {
             Ok(()) => {
                 self.ed.mark_saved();
                 self.file = Some(f.to_owned());
                 self.remember_project(f);
                 pictures::forget(&self.ctx, &poster(f));
+                safety::saved(self, f);
                 true
             }
             Err(e) => {
@@ -137,29 +138,45 @@ impl App {
     /// Opens a project file; the one that is open may be saved first.
     pub fn open_project(&mut self, f: &Path) {
         let f = f.to_owned();
-        self.leave(move |app| {
-            let path = f.clone();
-            app.jobs.quietly(
-                move |_| read(&path),
-                move |app, p| match p {
-                    Ok(p) => {
-                        app.set_project(p, Some(f.clone()));
-                        app.remember_project(&f);
+        self.leave(move |app| app.load_project(f));
+    }
+    /// Reads the file and shows it, without asking about the one that is open. Projects of older versions are
+    /// converted, and saved under a new name so that the old file stays as it was.
+    pub(crate) fn load_project(&mut self, f: PathBuf) {
+        let path = f.clone();
+        self.jobs.quietly(
+            move |_| {
+                let old = std::fs::read(&path).ok().is_some_and(|b| is_old(&b));
+                file::open(&path, &probe).map(|r| (r, old))
+            },
+            move |app, r| match r {
+                Ok(((p, notes), old)) => {
+                    // a converted project has no file yet: saving must not write over the old one
+                    app.set_project(p, (!old).then(|| f.clone()));
+                    safety::opened(app, (!old).then_some(f.as_path()));
+                    app.remember_project(&f);
+                    if old {
+                        app.toasts.info(
+                            "Made with an older q-edit. Saving keeps the old file and makes a new one.",
+                        );
                     }
-                    Err(e) => {
-                        log::error!("opening: {e:#}");
-                        let name = f.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                        let gone = !f.exists();
-                        app.memory.recent.retain(|r| !(gone && r.path == f));
-                        app.toasts.error(if gone {
-                            format!("{name} isn't there any more. It may have been moved or renamed.")
-                        } else {
-                            format!("{name} couldn't be opened. It may be damaged or from a newer q-edit.")
-                        });
+                    for n in notes {
+                        app.toasts.warn(n);
                     }
-                },
-            );
-        });
+                }
+                Err(e) => {
+                    log::error!("opening: {e:#}");
+                    let name = f.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    let gone = !f.exists();
+                    app.memory.recent.retain(|r| !(gone && r.path == f));
+                    app.toasts.error(if gone {
+                        format!("{name} isn't there any more. It may have been moved or renamed.")
+                    } else {
+                        format!("{name} couldn't be opened. It may be damaged or from a newer q-edit.")
+                    });
+                }
+            },
+        );
     }
     /// Opens whatever these are: a project, or media, which the media panel then imports.
     pub fn open_files(&mut self, files: Vec<PathBuf>) {
@@ -416,9 +433,10 @@ mod tests {
         assert!(app.ed.dirty());
         assert!(app.save_to(&f) && !app.ed.dirty());
         assert_eq!((app.name(), app.memory.recent.len()), ("Árvíztűrő film".to_string(), 1));
-        assert_eq!(&read(&f).unwrap(), &**app.ed.project());
+        let (p, _) = file::open(&f, &probe).unwrap();
+        assert_eq!(p.seq().name, "Main");
         std::fs::write(&f, "{}").unwrap();
-        assert!(read(&f).is_err());
+        assert!(file::open(&f, &probe).is_err());
     }
 
     #[test]
@@ -429,5 +447,20 @@ mod tests {
         assert_eq!(ago(t - 90000), "yesterday");
         assert_eq!(ago(t - 86400 * 15), "2 weeks ago");
         assert_eq!(ago(0), "");
+    }
+}
+
+#[cfg(test)]
+mod old_projects {
+    use super::*;
+
+    /// A project written by version 2, if `QEDIT_OLD_PROJECT` names one.
+    #[test]
+    fn a_real_old_project_opens() {
+        let Some(f) = std::env::var_os("QEDIT_OLD_PROJECT") else { return };
+        let f = PathBuf::from(f);
+        assert!(is_old(&std::fs::read(&f).unwrap()));
+        let (p, notes) = file::open(&f, &probe).unwrap();
+        assert!(p.seq().clips().count() > 3 && p.media.iter().all(|m| !m.offline), "{notes:?}");
     }
 }

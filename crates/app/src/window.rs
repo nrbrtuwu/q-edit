@@ -333,6 +333,7 @@ fn open(backend: wgpu::Backends, settings: Settings, memory: Memory, files: Vec<
                 }
             }
         }
+        crate::safety::offer_recovery(&mut app);
         log::debug!("ready");
         Ok(Box::new(Window { app, title: String::new(), files: false, icons: 0.0 }) as Box<dyn eframe::App>)
     };
