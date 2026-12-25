@@ -32,6 +32,7 @@ ce.USER_DIR = TMP
 ce.CACHE_DIR = TMP / "cache"
 ce.TEMPLATES_DIR = TMP / "templates"
 ce.MODELS_DIR = TMP / "models"
+ce.RECOVERY_DIR = TMP / "recovery"
 
 
 def make_media():
@@ -227,6 +228,23 @@ class Projects(Case):
         self.app.start_project(ce.TEMPLATES_DIR / "t", (640, 360))
         self.add("wide60_two_sounds.mp4")
         self.assertEqual(self.track("v", 1), [(0, 6)])
+
+    def test_recovery_after_a_crash(self):
+        self.add("wide30.mp4")
+        self.app.autosave()
+        self.assertTrue(self.app.recovery.exists())
+        self.assertEqual(ce.lost_projects(), [])   # this window is alive: nothing is lost
+        left = ce.RECOVERY_DIR / "999-1.qedit"     # what a crashed window leaves behind
+        shutil.copy(self.app.recovery, left)
+        self.app.reset_project()
+        self.assertFalse(self.app.recovery.exists())
+        self.assertTrue(self.app.offer_recovery())
+        self.assertEqual(self.track("v", 0), [(0, 4)])
+        self.assertTrue(self.app.is_dirty())
+        self.assertFalse(left.exists())
+        self.app.project_path = str(TMP / "saved.qedit")
+        self.app.save_project()
+        self.assertFalse(self.app.recovery.exists())
 
 
 class Picture(Case):

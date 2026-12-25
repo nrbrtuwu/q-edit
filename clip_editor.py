@@ -39,6 +39,7 @@ import sys
 import threading
 import time
 import tkinter as tk
+import traceback
 import urllib.request
 import wave
 import tkinter.font as tkfont
@@ -96,6 +97,8 @@ TEMPLATES_DIR = SETTINGS_FILE.parent / "templates"   # one folder per template, 
 USER_DIR = Path(os.environ.get("APPDATA", Path.home())) / "q-edit"
 MODELS_DIR = USER_DIR / "models"
 CACHE_DIR = USER_DIR / "cache"   # caption .ass files, the caption font, the clips' audio for whisper
+RECOVERY_DIR = USER_DIR / "recovery"   # unsaved work, written while editing; see App.autosave()
+AUTOSAVE_SECS = 20
 MODEL_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/"
 WHISPER_MODELS = {"Fast": ("ggml-small-q5_1.bin", 190), "Accurate": ("ggml-large-v3-turbo-q5_0.bin", 574)}
 DTW_PRESETS = {"ggml-small-q5_1.bin": "small", "ggml-large-v3-turbo-q5_0.bin": "large.v3.turbo"}
@@ -148,6 +151,69 @@ def save_settings(s):
         tmp = SETTINGS_FILE.with_suffix(".tmp")   # replaced in one go: a crash can't cut it in half
         tmp.write_text(json.dumps(s, indent=2), encoding="utf-8")
         os.replace(tmp, SETTINGS_FILE)
+    except OSError:
+        pass
+
+
+def lock_file(path):
+    """Opens and locks a small file for as long as this process lives (Windows lets go of it
+    even after a crash). None when another running q-edit holds it."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        f = open(path, "a+b")
+    except OSError:
+        return None
+    try:
+        if os.name == "nt":
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        return None
+    return f
+
+
+def lost_projects():
+    """[(file, data)] of work that a crashed q-edit left behind, newest first. The files of
+    other q-edit windows that are still open are skipped: their lock is taken."""
+    out = []
+    for f in RECOVERY_DIR.glob("*" + PROJECT_EXT) if RECOVERY_DIR.is_dir() else []:
+        lock = lock_file(f.with_suffix(".lock"))
+        if not lock:
+            continue
+        lock.close()
+        try:
+            data = json.loads(f.read_text(encoding="utf-8"))
+            if data.get("app") == "q-edit" and data.get("clips"):
+                out.append((f, data))
+                continue
+        except (OSError, ValueError, AttributeError):
+            pass
+        forget_recovery(f)
+    return sorted(out, key=lambda x: x[1].get("recovery", {}).get("time", 0), reverse=True)
+
+
+def forget_recovery(f):
+    for p in (f, f.with_suffix(".lock")):
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+
+
+def log_error(text):
+    """Unexpected errors go to errors.log (the installed app has no console to print them to)."""
+    try:
+        USER_DIR.mkdir(parents=True, exist_ok=True)
+        log = USER_DIR / "errors.log"
+        if log.exists() and log.stat().st_size > 500_000:
+            log.unlink()
+        with open(log, "a", encoding="utf-8") as f:
+            f.write(f"--- {time.strftime('%Y-%m-%d %H:%M:%S')}  q-edit {APP_VERSION}\n{text}\n")
     except OSError:
         pass
 
@@ -1828,6 +1894,11 @@ class App:
         self.project_path = None     # the .qedit file, None while untitled
         self.saved_key = None        # project state at the last save / open (for "unsaved")
         self.title_tick = 0
+        self.recovery = RECOVERY_DIR / f"{os.getpid()}-{int(time.time())}{PROJECT_EXT}"
+        self.recovery_lock = None    # held while this window lives, once there is something to save
+        self.recovery_key = None     # what the recovery file holds
+        self.recovery_at = time.monotonic()
+        root.report_callback_exception = self.on_error
 
         self.build_ui()
         self.saved_key = self.state_key()
@@ -3783,6 +3854,8 @@ class App:
         self.title_tick += 1
         if self.title_tick % 12 == 0:   # about twice a second
             self.update_title()
+            if time.monotonic() - self.recovery_at > AUTOSAVE_SECS:
+                self.autosave()
         self.root.after(40, self.poll)
 
     # ---------- playback ----------
@@ -4823,6 +4896,80 @@ class App:
             self.status.config(text="Export failed")
             messagebox.showerror("Export failed", err or "Unknown FFmpeg error")
 
+    # ---------- crash recovery ----------
+    def on_error(self, *exc):
+        """An unexpected error in a Tk callback: logged, and the work so far is put aside."""
+        text = "".join(traceback.format_exception(*exc))
+        log_error(text)
+        if sys.stderr:
+            sys.stderr.write(text)
+        try:
+            self.autosave()
+            self.status.config(text=f"Something went wrong ({exc[0].__name__}). Your work is kept; "
+                                    f"details are in {USER_DIR / 'errors.log'}")
+        except Exception:
+            pass
+
+    def autosave(self):
+        """Unsaved work goes to a recovery file every AUTOSAVE_SECS; the next start offers it if
+        q-edit never got to close. The project file itself is only written by Save."""
+        self.recovery_at = time.monotonic()
+        key = self.state_key()
+        if key == self.saved_key or not self.clips:
+            self.clear_recovery()
+            return
+        if key == self.recovery_key:
+            return
+        data = self.project_data(Path(self.project_path).parent if self.project_path else None)
+        data["recovery"] = {"path": self.project_path, "time": time.time()}
+        try:
+            RECOVERY_DIR.mkdir(parents=True, exist_ok=True)
+            self.recovery_lock = self.recovery_lock or lock_file(self.recovery.with_suffix(".lock"))
+            tmp = self.recovery.with_suffix(".tmp")
+            tmp.write_text(json.dumps(data), encoding="utf-8")
+            os.replace(tmp, self.recovery)
+            self.recovery_key = key
+        except OSError:
+            pass   # a full disk must not get in the way of editing
+
+    def clear_recovery(self):
+        """The work is saved, or was thrown away on purpose."""
+        if self.recovery_key is not None:
+            self.recovery_key = None
+            try:
+                os.remove(self.recovery)
+            except OSError:
+                pass
+
+    def startup(self, path=None):
+        """First thing after the window is up: a file given on the command line, work that a
+        crash left behind, or else the project window."""
+        if path:
+            self.open_any(path)
+        elif not self.offer_recovery():
+            self.new_project()
+
+    def offer_recovery(self):
+        """Asks about work left by a crash. True when it was restored."""
+        for f, data in lost_projects():
+            info = data["recovery"] if isinstance(data.get("recovery"), dict) else {}
+            path = info.get("path")
+            when = time.strftime("%H:%M on %d %B", time.localtime(info.get("time") or 0))
+            if messagebox.askyesno(
+                    "Restore your work", f"q-edit closed before {Path(path).name if path else 'a project'}"
+                    f" was saved.\n\nRestore it as it was at {when}?\nNo deletes this copy."):
+                self.load_project_data(data, Path(path).parent if path else f.parent)
+                self.project_path = path
+                self.saved_key = None   # still unsaved
+                self.autosave()         # our own copy first, then the old one can go
+                if self.recovery.exists():
+                    forget_recovery(f)
+                self.update_title()
+                self.status.config(text="Restored. Save it to keep it  (Ctrl+S)")
+                return True
+            forget_recovery(f)
+        return False
+
     # ---------- projects ----------
     def project_data(self, base=None):
         """Everything needed to reopen the edit. With base, each clip also stores its path
@@ -4880,6 +5027,7 @@ class App:
         self.after_edit()
         self.redraw()
         self.saved_key = self.state_key()
+        self.clear_recovery()
 
     def save_project(self, as_new=False):
         """True when saved."""
@@ -4903,6 +5051,7 @@ class App:
             return False
         self.project_path = path
         self.saved_key = self.state_key()
+        self.clear_recovery()
         self.add_recent(path)
         self.update_title()
         self.status.config(text=f"Saved {Path(path).name}")
@@ -5176,6 +5325,10 @@ class App:
                 os.remove(self.export_part)   # half a video is no use to anyone
             except (OSError, subprocess.TimeoutExpired):
                 pass
+        self.clear_recovery()
+        if self.recovery_lock:
+            self.recovery_lock.close()
+            forget_recovery(self.recovery)
         self.root.destroy()
 
 
@@ -5201,7 +5354,8 @@ def main():
                              "and restart your terminal.")
         return
     app = App(root)
-    root.after(200, app.new_project)   # start with the project window
+    given = next((a for a in sys.argv[1:] if os.path.isfile(a)), None)   # "Open with", or a drop
+    root.after(200, lambda: app.startup(given and os.path.abspath(given)))
     root.mainloop()
 
 
