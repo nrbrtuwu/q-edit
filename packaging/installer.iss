@@ -21,6 +21,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=Output
 OutputBaseFilename=q-edit-Setup-{#AppVersion}
 SetupIconFile=..\clip_editor.ico
+ChangesAssociations=yes
 UninstallDisplayIcon={app}\{#AppExe}
 Compression=lzma2/ultra64
 SolidCompression=yes
@@ -50,6 +51,13 @@ Type: filesandordirs; Name: "{app}\__pycache__"
 Type: filesandordirs; Name: "{app}\whisper"
 Type: files; Name: "{app}\clip_editor.py"
 Type: files; Name: "{app}\installed"
+
+; double-clicking a project opens it (HKA: this user, or everyone in an install for all users)
+[Registry]
+Root: HKA; Subkey: "Software\Classes\.qedit"; ValueType: string; ValueData: "q-edit.project"; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: HKA; Subkey: "Software\Classes\q-edit.project"; ValueType: string; ValueData: "q-edit project"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\q-edit.project\DefaultIcon"; ValueType: string; ValueData: "{app}\{#AppExe},0"
+Root: HKA; Subkey: "Software\Classes\q-edit.project\shell\open\command"; ValueType: string; ValueData: """{app}\{#AppExe}"" ""%1"""
 
 [Icons]
 ; the app sets the same AppUserModelID, so its window groups with a pinned shortcut

@@ -356,6 +356,7 @@ def apply_theme(root):
                lightcolor=[("active", HOVER)], darkcolor=[("active", HOVER)],
                bordercolor=[("active", HOVER)])
     st.configure("Label.ToolText.TButton", foreground=FG, padding=(7, 3))
+    st.configure("Chip.TButton", padding=(9, 3), font=SMALL_FONT, width=0)   # small, in a panel
     st.configure("Bar.TFrame", background=BG)
     st.configure("Small.TCombobox", padding=2)
     st.configure("Small.TEntry", padding=3)
@@ -1707,7 +1708,7 @@ class ExportDialog(tk.Toplevel):
         row("Sound", self.audio_cb)
         self.abr_cb = combo(self.v["abr"], AUDIO_BR)
         row("Sound quality", self.abr_cb, ttk.Label(box, text="kbps", style="PanelMuted.TLabel"))
-        ttk.Button(box, text="Save as my preset…", style="ToolText.TButton", takefocus=False,
+        ttk.Button(box, text="Save as my preset…", style="Chip.TButton", takefocus=False,
                    command=self.save_preset).grid(row=r, column=0, columnspan=4, sticky="w", pady=(6, 0))
 
     def flip_more(self):
@@ -3277,7 +3278,7 @@ class App:
         out_entry.bind("<FocusOut>", lambda e: self.size_before and self.add_undo(self.size_before))
         self.size_before = None
         Tip(out_entry, "For example 1080x1920. Empty = as big as the crop box")
-        self.btn(self.crop_box, "Whole frame", self.uncrop, style="Label.ToolText.TButton",
+        self.btn(self.crop_box, "Whole frame", self.uncrop, style="Chip.TButton",
                  tip="Back to the whole picture").pack(side="left")
         self.btn(self.crop_box, "Done", self.toggle_crop, style="Small.Accent.TButton").pack(side="right")
 
@@ -3418,7 +3419,7 @@ class App:
         self.prog = ttk.Progressbar(st, length=160, maximum=100)
         self.prog_shown = False
         self.cap_btn = self.btn(st, "Cancel captions", self.cancel_captions,
-                                style="ToolText.TButton")   # shown while captions are made
+                                style="Chip.TButton")   # shown while captions are made
         self.status = ttk.Label(st, text=DETECTING, style="PanelMuted.TLabel")
         self.status.pack(side="left", padx=(2, 10))
         self.cap_proc = None   # None = idle, False = starting, a Popen while whisper runs
@@ -3426,7 +3427,7 @@ class App:
         self.done_box = ttk.Frame(st, style="Panel.TFrame")   # after an export
         for text, cmd in (("Play it", lambda: open_file(self.export_out)),
                           ("Show in folder", lambda: show_file(self.export_out))):
-            self.btn(self.done_box, text, cmd, style="ToolText.TButton").pack(side="left", padx=(0, 4))
+            self.btn(self.done_box, text, cmd, style="Chip.TButton").pack(side="left", padx=(0, 6))
         self.cap_found, self.cap_project = [], 0
         self.cap_gpu = None    # False once the GPU failed this session (then only the CPU)
         # preview above, timeline below; drag the bar between them to resize
@@ -4652,7 +4653,7 @@ class App:
                     r += 1
                 if title == "Look":
                     self.same_btn = self.btn(body, "Use this look for all captions", self.same_look,
-                                             style="ToolText.TButton", tip="Font, colours, size and "
+                                             style="Chip.TButton", tip="Font, colours, size and "
                                              "place of this one; new captions get it too")
                     self.same_btn.grid(row=r, column=0, columnspan=4, sticky="w", pady=(4, 0))
                     r += 1
@@ -4663,7 +4664,7 @@ class App:
                     pl.grid(row=r, column=1, columnspan=3, sticky="w", pady=(2, 0))
                     for text, y in (("Top", -CAPTION_POS), ("Middle", 0.0), ("Bottom", CAPTION_POS)):
                         self.btn(pl, text, lambda y=y: self.place_text(y),
-                                 style="ToolText.TButton").pack(side="left", padx=(0, 4))
+                                 style="Chip.TButton").pack(side="left", padx=(0, 4))
                     r += 1
                 if kind == "v" and title == "Transform":
                     ttk.Label(body, text="Flip", style="PanelMuted.TLabel").grid(row=r, column=0,
@@ -4683,17 +4684,18 @@ class App:
                                                                                   sticky="w")
                     fr = ttk.Frame(body, style="Panel.TFrame")
                     fr.grid(row=r, column=1, columnspan=3, sticky="w", pady=(2, 0))
-                    self.btn(fr, "Fit", lambda: self.fit_frame(False), style="ToolText.TButton",
+                    self.btn(fr, "Fit", lambda: self.fit_frame(False), style="Chip.TButton",
                              tip="The whole picture, in the middle").pack(side="left")
-                    self.btn(fr, "Fill", lambda: self.fit_frame(True), style="ToolText.TButton",
+                    self.btn(fr, "Fill", lambda: self.fit_frame(True), style="Chip.TButton",
                              tip="No bars: what doesn't fit is cut off").pack(side="left", padx=4)
                     var = tk.BooleanVar()
-                    ttk.Checkbutton(fr, text="Blurred background", variable=var, takefocus=False,
+                    ttk.Checkbutton(body, text="Blurred background", variable=var, takefocus=False,
                                     style="Panel.TCheckbutton",
                                     command=lambda v=var: (self.insp_set("v", "blur_bg", v.get()),
-                                                           self.insp_end())).pack(side="left", padx=4)
+                                                           self.insp_end())
+                                    ).grid(row=r + 1, column=1, columnspan=3, sticky="w", pady=(4, 0))
                     self.fields[("v", "blur_bg")] = var
-                    r += 1
+                    r += 2
                 if title == "Blur box":
                     ttk.Label(body, text="Look", style="PanelMuted.TLabel").grid(row=r, column=0,
                                                                                  sticky="w")
@@ -4719,9 +4721,9 @@ class App:
                     self.fields[("a", "clean")] = var
                     row = ttk.Frame(body, style="Panel.TFrame")
                     row.grid(row=r + 1, column=0, columnspan=4, sticky="w", pady=(4, 0))
-                    self.btn(row, "Auto volume", self.auto_volume, style="ToolText.TButton",
+                    self.btn(row, "Auto volume", self.auto_volume, style="Chip.TButton",
                              tip="Makes it as loud as other videos online").pack(side="left")
-                    self.btn(row, "Cut out pauses…", self.cut_pauses, style="ToolText.TButton",
+                    self.btn(row, "Cut out pauses…", self.cut_pauses, style="Chip.TButton",
                              tip="Removes the parts where nobody talks").pack(side="left", padx=(4, 0))
                     r += 2
                 if kind == "v" and title == "Fade":
@@ -4751,11 +4753,11 @@ class App:
                     self.fields[(kind, "keep_pitch")] = var
                     r += 1
             self.btn(body, "Reset all", lambda k=kind: self.insp_reset(k),
-                     style="ToolText.TButton").grid(row=r, column=0, columnspan=4, sticky="w",
+                     style="Chip.TButton").grid(row=r, column=0, columnspan=4, sticky="w",
                                                     pady=(12, 4))
             if kind in ("v", "a"):
                 self.btn(body, "Auto captions…", lambda: self.auto_captions(),
-                         style="ToolText.TButton").grid(row=r + 1, column=0, columnspan=4,
+                         style="Chip.TButton").grid(row=r + 1, column=0, columnspan=4,
                                                         sticky="w", pady=(0, 4))
             self.insp_body[kind] = body
         self.insp_win = self.insp_cv.create_window(0, 0, anchor="nw")
