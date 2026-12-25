@@ -905,6 +905,73 @@ class Export(Case):
         codecs, _ = REAL_DETECT()
         self.assertIn("libx264", [c[1] for c in codecs])
 
+    def dialog(self):
+        d = ce.ExportDialog(self.app)
+        d.update()
+        return d
+
+    def test_every_preset_exports(self):
+        self.add("wide60_two_sounds.mp4")
+        self.app.mark_out = 0.5
+        d = self.dialog()
+        done = []
+        ce.filedialog.asksaveasfilename = lambda **k: str(TMP / f"p{len(done)}.{k['defaultextension'][1:]}")
+        names = list(d.presets())
+        d.destroy()
+        for name in names:
+            with self.subTest(name):
+                d = self.dialog()
+                d.v["preset"].set(name)
+                d.go()
+                self.wait(lambda: self.app.export_proc is None, 60)
+                p = ce.probe(self.app.export_out)
+                self.assertAlmostEqual(p["dur"], 0.5, delta=0.1)
+                self.assertEqual((p["video"], p["audio"]), (name != "Sound only", name != "GIF"))
+                done.append(name)
+        self.assertEqual(self.boxes, [])
+        self.assertEqual(len(done), len(names))
+
+    def test_sound_and_gif_with_many_cuts(self):
+        self.cuts([(i * 0.3, 0.1) for i in range(40)])
+        for ext, codec in (("wav", None), ("m4a", None), ("gif", None)):
+            p = self.export(f"many.{ext}", container=ext)
+            self.assertAlmostEqual(p["dur"], 4.0, delta=0.1, msg=ext)
+
+    def test_own_preset(self):
+        self.add("wide30.mp4")
+        d = self.dialog()
+        ce.simpledialog.askstring = lambda *a, **k: "Mine"
+        d.v["container"].set("mkv")
+        d.v["quality"].set(33)
+        self.assertEqual(d.v["preset"].get(), "Custom")
+        d.save_preset()
+        d.v["preset"].set("Balanced")
+        d.v["preset"].set("Mine")
+        self.assertEqual((d.v["container"].get(), d.v["quality"].get()), ("mkv", 33))
+        d.delete_preset("Mine")
+        self.assertNotIn("Mine", d.presets())
+        d.destroy()
+
+    def test_dialog_warns(self):
+        self.add("wide30.mp4")
+        self.add("music.wav", drop=(0, 1))
+        self.app.mark_in = 1.0
+        d = self.dialog()
+        self.assertIn("no picture after 0:04.00", d.warn.cget("text"))
+        self.assertIn("0:01.00 – 0:10.00", d.warn.cget("text"))
+        d.v["preset"].set("TikTok, Reels, Shorts")
+        self.assertIn("not vertical", d.warn.cget("text"))
+        d.destroy()
+
+    def test_save_frame(self):
+        self.add("numbered.mp4")
+        self.app.cur = 10 / 30
+        self.app.outsize.set("200x100")
+        self.assertTrue(self.app.save_frame(str(TMP / "frame.png")))
+        with Image.open(TMP / "frame.png") as im:
+            self.assertEqual(im.size, (200, 100))
+            self.assertAlmostEqual(im.convert("L").getpixel((100, 50)), (20 + 40 - 16) * 255 / 219, delta=4)
+
 
 class Inspector(Case):
     def caption(self, text="Hello"):
