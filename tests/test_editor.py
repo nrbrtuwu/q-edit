@@ -1,8 +1,8 @@
 """Tests for q-edit: they drive the real App (its window stays invisible) with small generated
 videos, and compare what the preview shows with what FFmpeg renders.
 
-Run:  python tests/test_editor.py            all tests
-      python tests/test_editor.py -k split   only the ones with "split" in their name
+Run:  python tests/test_editor.py            all tests, several at a time
+      python tests/test_editor.py -k split   only the ones with "split" in their name, one by one
 
 Nothing of yours is touched: settings, templates, cache and recovery files go to a temp folder.
 """
@@ -125,6 +125,29 @@ class Case(unittest.TestCase):
             (c for c in self.app.clips if (c["kind"], c["track"]) == (kind, i)),
             key=lambda c: c["start"])]
 
+    def key(self, name, state=0, widget=None):
+        """A key press as Tk reports it (state: 1 Shift, 2 Caps Lock, 4 Ctrl, 0x20000 Alt)."""
+        e = tk.Event()
+        e.keysym, e.state, e.widget = name, state, widget or self.root
+        return self.app.on_key(e)
+
+    @staticmethod
+    def mouse(x, y, state=0):
+        e = tk.Event()
+        e.x, e.y, e.x_root, e.y_root, e.state = int(x), int(y), int(x), int(y), state
+        return e
+
+    def click(self, canvas, x, y, to=None, state=0):
+        """Presses at (x, y), drags to `to` and lets go, on the timeline or the preview."""
+        a = self.app
+        press, drag, release = ((a.on_tl_press, a.on_tl_drag, a.on_tl_release) if canvas is a.tl
+                                else (a.on_press, a.on_drag, a.on_release))
+        press(self.mouse(x, y, state))
+        if to:
+            drag(self.mouse((x + to[0]) // 2, (y + to[1]) // 2, state))
+            drag(self.mouse(*to, state))
+        release(self.mouse(*(to or (x, y)), state))
+
     def pick(self, *clips):
         self.app.select({c["id"] for c in clips})
         self.app.insp_focus, self.app.insp_kind = clips[0]["id"], self.app.ikind(clips[0])
@@ -239,12 +262,6 @@ class Editing(Case):
         self.app.insp_end()
         self.assertEqual(self.track("v", 0), [(0, 2), (2, 6)])
         self.assertEqual(self.track("a", 0), [(0, 2), (2, 6)])
-
-    def key(self, name, state=0):
-        """A key press as Tk reports it (state: 1 Shift, 2 Caps Lock, 4 Ctrl, 0x20000 Alt)."""
-        e = tk.Event()
-        e.keysym, e.state, e.widget = name, state, self.root
-        return self.app.on_key(e)
 
     def test_caps_lock_does_not_change_shortcuts(self):
         self.add("wide30.mp4")
@@ -573,9 +590,183 @@ class Export(Case):
         self.assertEqual(os.path.normcase(cwd), os.path.normcase(str(TMP)))
 
 
+class Inspector(Case):
+    def caption(self, text="Hello"):
+        self.app.add_text()
+        c = self.app.clips[-1]
+        c["caption"] = text
+        self.app.refresh_inspector(force=True)
+        self.pump(0.05)
+        return c
+
+    def test_undo_while_a_slider_step_is_open(self):
+        a = self.add("wide30.mp4")
+        self.pick(*a)
+        self.app.insp_set("v", "zoom", 2.0)
+        self.app.undo()          # only the zoom, not the import
+        self.assertEqual(len(self.app.clips), 2)
+        self.assertNotIn("zoom", self.app.clips[0])
+        self.app.redo()
+        self.pump(0.6)           # the slider's own timer must not clear the redo list
+        self.assertEqual(self.app.clips[0]["zoom"], 2.0)
+        self.app.undo()
+        self.assertEqual(len(self.app.redo_stack), 1)
+
+    def test_an_edit_right_after_a_slider_is_its_own_step(self):
+        a = self.add("wide30.mp4")
+        self.pick(*a)
+        self.app.insp_set("v", "zoom", 2.0)
+        self.app.cur = 1.0
+        self.app.split()
+        self.app.undo()
+        self.assertEqual((len(self.app.clips), self.app.clips[0]["zoom"]), (2, 2.0))
+        self.app.undo()
+        self.assertNotIn("zoom", self.app.clips[0])
+
+    def test_nothing_changed_is_no_undo_step(self):
+        a = self.add("wide30.mp4")
+        self.pick(*a)
+        n = len(self.app.undo_stack)
+        self.app.insp_set("v", "zoom", 1.0)
+        self.app.insp_end()
+        self.assertEqual(len(self.app.undo_stack), n)
+
+    def test_typed_value_goes_to_the_clip_it_was_typed_for(self):
+        a, b = self.add("wide30.mp4"), self.add("tall30_silent.mp4")
+        self.pick(*a)
+        self.app.refresh_inspector(force=True)
+        f = self.app.fields[("v", "zoom")]
+        f.edit()
+        f.editor.delete(0, "end")
+        f.editor.insert(0, "1.5")
+        self.app.select({b[0]["id"]})
+        self.pump(0.05)
+        self.assertEqual(ce.cp(self.app.by_id(a[0]["id"]), "zoom"), 1.5)
+        self.assertEqual(ce.cp(self.app.by_id(b[0]["id"]), "zoom"), 1.0)
+
+    def test_wheel_run_is_one_step(self):
+        a = self.add("wide30.mp4")
+        self.pick(*a)
+        self.app.refresh_inspector(force=True)
+        n, e = len(self.app.undo_stack), tk.Event()
+        e.state, e.delta = 0, 120
+        for _ in range(4):
+            self.app.fields[("v", "opacity")].set(90)
+            self.app.fields[("v", "opacity")].wheel(e)
+        self.pump(0.7)
+        self.assertEqual(len(self.app.undo_stack), n + 1)
+
+    def test_caption_box_follows_the_selection(self):
+        one, two = self.caption("one"), self.caption("two")
+        self.app.cap_text.focus_force()
+        self.pump(0.05)
+        self.app.insp_focus = one["id"]
+        self.app.select({one["id"]})
+        self.pump(0.05)
+        self.assertEqual(self.app.cap_text.get("1.0", "end-1c"), "one")
+        self.app.cap_text.insert("end", " more")
+        self.app.cap_typed()
+        self.assertEqual([c["caption"] for c in self.app.clips], ["one more", "two"])
+        self.app.undo()
+        self.pump(0.05)
+        self.assertEqual(self.app.cap_text.get("1.0", "end-1c"), "one")
+
+    def test_crop_can_be_undone(self):
+        self.add("wide30.mp4")
+        full = list(self.app.crop)
+        self.app.ratio.set("1:1")
+        self.app.pick_ratio()
+        self.assertEqual(self.app.crop, [140.0, 0.0, 360.0, 360.0])
+        self.app.undo()
+        self.assertEqual((self.app.crop, self.app.ratio.get()), (full, "Free"))
+        self.app.redo()
+        self.assertEqual((self.app.crop[2], self.app.ratio.get()), (360.0, "1:1"))
+
+    def test_crop_never_gets_empty(self):
+        self.add("wide30.mp4")
+        for anchor in ((0, 0), (640, 0), (0, 360), (640, 360), (320, 180)):
+            for to in ((-50, -50), (700, -50), (-50, 400), (700, 400), (320, 180)):
+                self.app.resize_crop(anchor, *to)
+                x, y, w, h = self.app.crop
+                self.assertGreaterEqual(min(w, h), 2)
+                self.assertTrue(x >= 0 and y >= 0 and x + w <= 640 and y + h <= 360)
+
+    def test_mute_and_track_height_can_be_undone(self):
+        self.add("wide30.mp4")
+        r = next(r for r in self.app.rows() if r[0] == "a")
+        x0, y0, x1, y1 = self.app.pill_box(r[2], r[3])
+        self.click(self.app.tl, (x0 + x1) // 2, (y0 + y1) // 2)
+        self.assertTrue(self.app.atracks[0]["muted"])
+        self.app.undo()
+        self.assertFalse(self.app.atracks[0]["muted"])
+        self.click(self.app.tl, 20, r[3], to=(20, r[3] + 30))
+        self.assertEqual(self.app.atracks[0]["h"], r[3] - r[2] + 30)
+        self.app.undo()
+        self.assertNotIn("h", self.app.atracks[0])
+
+    def test_keys_during_a_drag(self):
+        self.add("wide30.mp4")
+        y = self.app.row_of("v", 0)[2] + 10
+        x = self.app.t2x(1.0)
+        self.app.on_tl_press(self.mouse(x, y))
+        self.app.on_tl_drag(self.mouse(x + 90, y))
+        self.key("Delete")       # waits: the clip is in the mouse's hand
+        self.assertEqual(len(self.app.clips), 2)
+        self.key("Escape")       # puts it back
+        self.app.on_tl_release(self.mouse(x + 90, y))
+        self.assertEqual(self.track("v", 0), [(0, 4)])
+
+    def test_save_works_while_typing(self):
+        self.caption()
+        saved, self.app.save_project = [], self.app.save_project
+        fn = self.app.keys["Ctrl+S"]
+        self.app.keys["Ctrl+S"] = lambda: saved.append(1)
+        self.app.keys_typing.add(self.app.keys["Ctrl+S"])
+        self.key("s", 4, self.app.cap_text)
+        self.key("BackSpace", 0, self.app.cap_text)   # edits the text, not the timeline
+        self.app.keys["Ctrl+S"] = fn
+        self.assertEqual((saved, len(self.app.clips)), ([1], 1))
+
+    def test_frame_rate_comes_back_with_undo(self):
+        self.add("wide60_two_sounds.mp4")
+        self.assertEqual(self.app.pfps, 60)
+        self.app.undo()
+        self.assertEqual(self.app.pfps, 30)
+        self.app.redo()
+        self.assertEqual(self.app.pfps, 60)
+
+
+def run_all(parts=7):
+    """Runs all tests spread over several processes, which share the generated media."""
+    names = [f"{case.__name__}.{n}" for case in Case.__subclasses__()
+             for n in unittest.TestLoader().getTestCaseNames(case)]
+    env = dict(os.environ, QEDIT_TEST_MEDIA=str(TMP), PYTHONIOENCODING="utf-8")
+    t0 = time.perf_counter()
+    procs = [subprocess.Popen([sys.executable, __file__, *names[k::parts]], env=env, text=True,
+                              encoding="utf-8", stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+             for k in range(parts) if names[k::parts]]
+    bad = 0
+    for p in procs:
+        out = p.communicate()[0]
+        if p.returncode:
+            bad += 1
+            print("\n".join(x for x in out.splitlines() if not x.endswith("... ok")))
+    print(f"{len(names)} tests in {time.perf_counter() - t0:.0f} s: "
+          f"{'all passed' if not bad else 'SOME FAILED'}")
+    return bad
+
+
 if __name__ == "__main__":
-    make_media()
+    ready = os.environ.get("QEDIT_TEST_MEDIA")
+    if ready:
+        for f in Path(ready).iterdir():
+            if f.is_file():
+                shutil.copy2(f, TMP)
+    else:
+        make_media()
     try:
+        if len(sys.argv) == 1:
+            sys.exit(1 if run_all() else 0)
         unittest.main(verbosity=2, warnings="ignore")
     finally:
         shutil.rmtree(TMP, ignore_errors=True)
