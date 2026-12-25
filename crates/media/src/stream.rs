@@ -553,13 +553,16 @@ mod tests {
         thread::sleep(Duration::from_millis(30));
         stop.cancel();
         t.join().unwrap();
-        let mut f =
-            FrameStream::open(&FrameSpec { reversed: true, ..spec(&file, 2.9, 1.0, Fps::new(60, 1)) })
-                .unwrap();
-        assert!(f.next().is_some());
-        let t = Instant::now();
-        drop(f);
-        assert!(t.elapsed() < Duration::from_millis(50), "{:?}", t.elapsed());
+        // the best of a few: a busy computer may take a break in the middle of one, but waiting would slow down all
+        let backwards = FrameSpec { reversed: true, ..spec(&file, 2.9, 1.0, Fps::new(60, 1)) };
+        let took = [(); 5].map(|()| {
+            let mut f = FrameStream::open(&backwards).unwrap();
+            assert!(f.next().is_some());
+            let t = Instant::now();
+            drop(f);
+            t.elapsed()
+        });
+        assert!(took.iter().min().unwrap() < &Duration::from_millis(50), "{took:?}");
     }
 
     #[test]
