@@ -1,4 +1,5 @@
-#![allow(dead_code)]
-mod icons;
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-fn main() {}
+fn main() -> std::process::ExitCode {
+    q_edit::run()
+}
