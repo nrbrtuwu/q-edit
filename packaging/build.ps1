@@ -45,6 +45,11 @@ if (-not $iscc) { Stop-Build "Inno Setup 6 not found" }
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
 if (-not (Test-Path $vswhere)) { Stop-Build "Visual Studio or its Build Tools not found" }
 
+$tools = @{ x64 = "Microsoft.VisualStudio.Component.VC.Tools.x86.x64"; arm64 = "Microsoft.VisualStudio.Component.VC.Tools.ARM64" }[$Arch]
+if (-not (& $vswhere -latest -products * -requires $tools -property installationPath)) {
+    Stop-Build "the MSVC build tools for $Arch are not installed (Visual Studio Installer, component $tools); the CI workflow builds it too"
+}
+
 $meta = cargo metadata --format-version 1 --no-deps --manifest-path "$root\Cargo.toml" | ConvertFrom-Json
 if ($LASTEXITCODE) { Stop-Build "cargo metadata failed" }
 $version = ($meta.packages | Where-Object name -eq "q-edit").version
