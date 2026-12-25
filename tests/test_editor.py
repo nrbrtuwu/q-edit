@@ -1737,6 +1737,30 @@ class Sound(Case):
         self.add("music.wav", drop=(5, 0))
         self.assertEqual((self.app.clips[-1]["start"], self.app.clips[-1]["dur"]), (5, 10.0))
 
+    def test_fast_playback(self):
+        self.add("wide30.mp4")
+        a = self.app
+        a.mute.set(False)
+        for rate in (0.5, 2.0, 4.0):
+            a.rate = rate
+            data = b"".join(ce.run_chain(a.sound_cmds(0.0, 4.0), 1 << 16, ce.Runs().start))
+            self.assertAlmostEqual(len(data) / 4 / 48000, 4 / rate, delta=0.001)
+        a.mute.set(True)
+        a.loop.set(False)
+        a.cur = 0.0
+        self.key("l")
+        self.key("l")
+        self.key("l")
+        self.assertEqual(a.rate, 2.0)
+        self.wait(lambda: a.cur > 0.3)
+        t, at = time.perf_counter(), a.cur
+        self.pump(0.8)
+        self.assertAlmostEqual((a.cur - at) / (time.perf_counter() - t), 2.0, delta=0.5)
+        self.key("k")
+        self.assertIsNone(a.player)
+        a.loop.set(True)
+        a.mute.set(False)
+
 
 class Captions(Case):
     SRT = ("\ufeff1\r\n00:00:00,500 --> 00:00:01,500\r\nHello <i>there</i>\r\nyou\r\n\r\n"
