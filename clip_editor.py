@@ -2439,6 +2439,226 @@ class AboutDialog(tk.Toplevel):
         self.focus_set()
 
 
+def microphones(text=None):
+    """[(name, how FFmpeg opens it)] of the microphones Windows has."""
+    if text is None:
+        text = subprocess.run(["ffmpeg", "-hide_banner", "-list_devices", "true", "-f", "dshow", "-i",
+                               "dummy"], capture_output=True, creationflags=NOWIN
+                              ).stderr.decode("utf-8", "replace")
+    return [(m[1], m[2] or m[1]) for m in re.finditer(
+        r'"([^"\r\n]+)" \([^)\r\n]*audio[^)\r\n]*\)[^\r\n]*(?:\r?\n[^\r\n]*Alternative name "([^"\r\n]+)")?', text)]
+
+
+def mic_input(device):
+    return ["-f", "dshow", "-audio_buffer_size", "40", "-i", f"audio={device}"]
+
+
+class Recorder:
+    """Records a microphone into a WAV file (48 kHz mono) until stop()."""
+
+    def __init__(self, source, path):
+        self.path = path
+        self.level = 0.0       # loudest sample of the last moment, 0-1
+        self.first_at = None   # perf_counter() of the first sample
+        self.samples, self.error = 0, ""
+        self.proc = subprocess.Popen(["ffmpeg", "-v", "error", *source, "-ac", "1", "-ar", "48000", "-f",
+                                      "s16le", "-"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.PIPE, creationflags=NOWIN)
+        self.thread = threading.Thread(target=self._read, daemon=True)
+        self.thread.start()
+
+    def _read(self):
+        path = Path(self.path)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with wave.open(str(path), "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(48000)
+                rest = b""
+                while True:
+                    data = self.proc.stdout.read1(9600)
+                    if not data:
+                        break
+                    data = rest + data
+                    rest = data[len(data) // 2 * 2:]
+                    data = data[:len(data) // 2 * 2]
+                    if self.first_at is None:
+                        self.first_at = time.perf_counter() - len(data) / 96000
+                    w.writeframes(data)
+                    self.samples += len(data) // 2
+                    v = struct.unpack(f"<{len(data) // 2}h", data)
+                    self.level = max(max(v, default=0), -min(v, default=0)) / 32768
+        except (OSError, ValueError, wave.Error) as e:
+            self.error = str(e)
+        self.error = self.error or self.proc.stderr.read().decode("utf-8", "replace").strip()[-300:]
+
+    def running(self):
+        return self.thread.is_alive()
+
+    def stop(self):
+        try:
+            self.proc.stdin.write(b"q")   # FFmpeg's own way: nothing of the end gets lost
+            self.proc.stdin.close()
+            self.proc.wait(2)
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            self.proc.kill()
+        self.thread.join(2)
+
+
+class VoiceDialog(tk.Toplevel):
+    """Add > Your voice: records the microphone while the video plays, from the playhead on."""
+
+    def __init__(self, app):
+        super().__init__(app.root)
+        self.app, self.rec, self.job, self.mics = app, None, None, []
+        app.pause()
+        self.title("Record your voice")
+        self.configure(bg=BG)
+        self.transient(app.root)
+        self.resizable(False, False)
+        body = ttk.Frame(self, padding=(18, 16, 18, 14))
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text="Microphone").grid(row=0, column=0, sticky="w", padx=(0, 12))
+        self.mic = tk.StringVar(value="Looking for microphones…")
+        self.box = ttk.Combobox(body, textvariable=self.mic, state="readonly", width=38)
+        self.box.grid(row=0, column=1, sticky="ew")
+        self.hear = tk.BooleanVar(value=app.settings.get("voice_hear", False))
+        self.hear_box = ttk.Checkbutton(body, text="Play the sound of the video too (only with headphones)",
+                                        variable=self.hear, takefocus=False)
+        self.hear_box.grid(row=1, column=0, columnspan=2, sticky="w", pady=(10, 4))
+        self.meter = tk.Canvas(body, height=10, bg=FIELD, highlightthickness=0)
+        self.meter.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(8, 4))
+        self.note = ttk.Label(body, text=f"The recording starts at the playhead ({fmt_time(app.cur)}) and gets "
+                                         f"a track of its own.", style="Muted.TLabel", wraplength=430,
+                              justify="left")
+        self.note.grid(row=3, column=0, columnspan=2, sticky="w", pady=(2, 0))
+        btns = ttk.Frame(body)
+        btns.grid(row=4, column=0, columnspan=2, sticky="e", pady=(14, 0))
+        ttk.Button(btns, text="Cancel", command=self.destroy, takefocus=False).pack(side="left", padx=(0, 8))
+        self.go_btn = ttk.Button(btns, text="Record", style="Accent.TButton", command=self.toggle,
+                                 takefocus=False)
+        self.go_btn.pack(side="left")
+        self.go_btn.state(["disabled"])
+        self.bind("<Escape>", lambda e: self.destroy())
+        for key in ("<space>", "<Return>"):
+            self.bind(key, lambda e: self.toggle())
+        dark_titlebar(self)
+        center_on(self, app.root)
+        self.grab_set()
+        self.focus_set()
+        found = []
+        look = threading.Thread(target=lambda: found.extend(microphones()), daemon=True)
+        look.start()
+
+        def ready():
+            if look.is_alive():
+                self.job = self.after(80, ready)
+                return
+            self.mics = found
+            names = [m[0] for m in found]
+            last = app.settings.get("mic")
+            self.box.config(values=names)
+            self.mic.set(last if last in names else names[0] if names else "No microphone found")
+            self.go_btn.state(["!disabled"] if names else ["disabled"])
+        ready()
+
+    def toggle(self):
+        if self.rec:
+            self.finish()
+        elif self.mics and not self.go_btn.instate(["disabled"]):
+            self.go_btn.state(["disabled"])
+            self.box.state(["disabled"])
+            self.hear_box.state(["disabled"])
+            self.count(3)
+
+    def count(self, n):
+        if n:
+            self.note.config(text=f"Starting in {n}…")
+            self.job = self.after(700, lambda: self.count(n - 1))
+        else:
+            self.begin()
+
+    def begin(self):
+        app, name = self.app, self.mic.get()
+        app.settings.update(mic=name, voice_hear=self.hear.get())
+        save_settings(app.settings)
+        device = next((d for n, d in self.mics if n == name), name)
+        path = USER_DIR / "recordings" / f"Voice {time.strftime('%Y-%m-%d %H.%M.%S')}.wav"
+        self.rec = Recorder(mic_input(device), path)
+        self.at = app.on_frame(app.cur)
+        self.player = None
+        self.loop_was, self.mute_was = app.loop.get(), app.mute.get()
+        self.go_btn.config(text="Stop")
+        self.note.config(text="Waiting for the microphone…")
+        self.t0 = time.perf_counter()
+        self.tick()
+
+    def tick(self):
+        """Starts the video once the microphone runs; then shows time and loudness."""
+        self.job = self.after(50, self.tick)
+        app, rec = self.app, self.rec
+        if not rec.running() or rec.first_at is None and time.perf_counter() - self.t0 > 8:
+            self.after_cancel(self.job)
+            rec.stop()
+            error, self.rec = rec.error, None
+            self.stop_video()
+            self.destroy()
+            log_error(f"microphone: {error}")
+            messagebox.showerror("Record your voice", "The microphone could not be used.\n\nIs it plugged in, "
+                                 "and may desktop apps use it? See Windows Settings > Privacy & security > "
+                                 "Microphone.")
+            return
+        if rec.first_at is None:
+            return
+        if self.go_btn.instate(["disabled"]):
+            self.go_btn.state(["!disabled"])
+            if app.clips and self.at < app.tl_end() - 0.1:
+                app.loop.set(False)
+                app.mute.set(self.mute_was or not self.hear.get())
+                app.cur, app.rate = self.at, 1.0
+                app.play()
+                self.player = app.player
+        self.note.config(text=f"Recording   {fmt_time(rec.samples / 48000)}   ·   Space stops")
+        w, x = self.meter.winfo_width(), 0
+        if rec.level > 0.001:
+            x = w * min(max(1 + 20 * math.log10(rec.level) / 50, 0), 1)   # -50 dB to full
+        self.meter.delete("all")
+        self.meter.create_rectangle(0, 0, x, 12, outline="", fill="#ff4d4d" if rec.level > 0.97 else
+                                    "#ffc14d" if rec.level > 0.7 else "#4cc38a")
+
+    def stop_video(self):
+        self.app.pause()
+        self.app.loop.set(self.loop_was)
+        self.app.mute.set(self.mute_was)
+
+    def finish(self):
+        if self.go_btn.instate(["disabled"]):
+            return
+        rec, self.rec = self.rec, None
+        self.after_cancel(self.job)
+        rec.stop()
+        # the first sample was there before the first picture: that much is skipped
+        shown = self.player and self.player.first_at
+        early = max(shown - rec.first_at, 0.0) if shown else 0.0
+        self.stop_video()
+        self.destroy()
+        self.app.add_voice(rec.path, self.at, early)
+
+    def destroy(self):
+        if self.job:
+            self.after_cancel(self.job)
+        if self.rec:   # cancelled while recording
+            rec, self.rec = self.rec, None
+            rec.stop()
+            self.stop_video()
+            try:
+                os.remove(rec.path)
+            except OSError:
+                pass
+        super().destroy()
+
+
 class CaptionDialog(tk.Toplevel):
     """Auto captions: language, model (Fast / Accurate) and caption length."""
 
@@ -3230,7 +3450,8 @@ class App:
         menu("Add", [("Media…", "Ctrl+I", self.add_media),
                      ("Text", "T", self.add_text),
                      ("Blur box", "B", self.add_blur),
-                     ("Marker", "M", self.add_marker), None,
+                     ("Marker", "M", self.add_marker),
+                     ("Your voice…", "R", lambda: VoiceDialog(self)), None,
                      ("Video track", "", lambda: self.add_track("v")),
                      ("Audio track", "", lambda: self.add_track("a"))])
         menu("Clip", [("Split at playhead", "Ctrl+B", self.split),
@@ -3665,6 +3886,7 @@ class App:
                 ("Alt+Shift+Right", "", lambda: self.nudge(10)),
                 ("T", "Add text at the playhead", self.add_text),
                 ("B", "Add a blur box: hides a face or a name", self.add_blur),
+                ("R", "Record your voice while the video plays", lambda: VoiceDialog(self)),
                 ("Ctrl+D", "Duplicate the selected clips", self.duplicate),
                 ("Ctrl+C", "Copy", self.copy_sel),
                 ("Ctrl+X", "Cut", lambda: self.copy_sel(True)),
@@ -6949,6 +7171,30 @@ class App:
             return None
         self.remember_media(path, m)
         return m
+
+    def add_voice(self, path, at, skip):
+        """A finished recording goes on a free audio track, from its second `skip` on."""
+        path = str(path)
+        m = self.load_media(path)
+        dur = (m["dur"] or 0) - skip if m else 0
+        if dur < 0.1:
+            self.status.config(text="Nothing was recorded")
+            return
+        before = self.snapshot()
+        track = next((i for i in range(len(self.atracks)) if not self.locked("a", i) and not any(
+            c["kind"] == "a" and c["track"] == i and c["start"] < at + dur and c["start"] + c["dur"] > at
+            for c in self.clips)), len(self.atracks))
+        while len(self.atracks) <= track:
+            self.atracks.append({"muted": False})
+        self.atracks[track].setdefault("name", "Voice")
+        c = {"id": self.new_id(), "kind": "a", "track": track, "path": path, "start": at, "inp": skip,
+             "dur": dur, "link": None}
+        self.clips.append(c)
+        self.sel, self.insp_focus, self.insp_kind = {c["id"]}, c["id"], "a"
+        self.cur = at
+        self.commit(before)
+        self.status.config(text="Recorded   ·   Space plays it, Ctrl+Z takes it back   ·   “Clean up voice” on "
+                                "the right removes noise")
 
     def remember_media(self, path, m):
         """Caches a probe and reads the clip's thumbnails / waveform in the background."""

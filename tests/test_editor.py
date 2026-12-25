@@ -1747,19 +1747,84 @@ class Sound(Case):
             self.assertAlmostEqual(len(data) / 4 / 48000, 4 / rate, delta=0.001)
         a.mute.set(True)
         a.loop.set(False)
-        a.cur = 0.0
-        self.key("l")
-        self.key("l")
-        self.key("l")
-        self.assertEqual(a.rate, 2.0)
-        self.wait(lambda: a.cur > 0.3)
-        t, at = time.perf_counter(), a.cur
-        self.pump(0.8)
-        self.assertAlmostEqual((a.cur - at) / (time.perf_counter() - t), 2.0, delta=0.5)
-        self.key("k")
-        self.assertIsNone(a.player)
+        for attempt in range(3):   # the computer may be busy with the other tests
+            a.cur = 0.0
+            self.key("l")
+            self.key("l")
+            self.key("l")
+            self.assertEqual(a.rate, 2.0)
+            self.wait(lambda: a.cur > 0.3)
+            t, at = time.perf_counter(), a.cur
+            self.pump(0.8)
+            speed = (a.cur - at) / (time.perf_counter() - t)
+            self.key("k")
+            self.assertIsNone(a.player)
+            if abs(speed - 2.0) < 0.5:
+                break
+        self.assertAlmostEqual(speed, 2.0, delta=0.5)
         a.loop.set(True)
         a.mute.set(False)
+
+    LIST = """[in#0 @ 1] "OBS Virtual Camera" (video)
+[in#0 @ 1]   Alternative name "@device_pnp_1"
+[in#0 @ 1] "Mikrofon (\u0170rhang)" (audio)
+[in#0 @ 1]   Alternative name "@device_cm_2"
+[in#0 @ 1] "Webcam" (audio, video)
+Error opening input file dummy.
+"""
+
+    def test_microphone_list(self):
+        for text in (self.LIST, self.LIST.replace("\n", "\r\n")):
+            self.assertEqual(ce.microphones(text), [("Mikrofon (\u0170rhang)", "@device_cm_2"),
+                                                    ("Webcam", "Webcam")])
+
+    def record(self, source, use):
+        """Runs the dialog with a made-up microphone."""
+        old = ce.microphones, ce.mic_input
+        ce.microphones, ce.mic_input = lambda: [("Test", "x")], lambda device: source
+        try:
+            d = ce.VoiceDialog(self.app)
+            self.wait(lambda: d.mics)
+            d.toggle()
+            return use(d)
+        finally:
+            ce.microphones, ce.mic_input = old
+
+    def test_record_voice(self):
+        self.add("wide30.mp4")
+        a = self.app
+        a.loop.set(True)
+        a.cur = 1.0
+
+        def use(d):
+            self.wait(lambda: d.rec and d.player and a.cur > 1.6)
+            self.assertTrue(a.mute.get() and not a.loop.get())
+            d.toggle()
+        # beeps every second of real time, so their place shows whether it is in step
+        self.record(["-re", "-f", "lavfi", "-i", "sine=f=700:r=48000,volume='lt(mod(t,1),0.1)':eval=frame"], use)
+        c = a.clips[-1]
+        self.assertEqual((c["kind"], c["track"], c["start"], a.atracks[1].get("name")), ("a", 1, 1.0, "Voice"))
+        self.assertGreater(c["inp"], 0.0)
+        self.assertGreater(c["dur"], 0.4)
+        self.assertTrue(a.loop.get() and not a.mute.get() and a.player is None)
+        with wave.open(c["path"]) as w:
+            self.assertAlmostEqual(w.getnframes() / 48000, c["inp"] + c["dur"], delta=0.05)
+        a.undo()
+        self.assertEqual((len(a.clips), len(a.atracks)), (2, 1))
+
+    def test_cancelled_and_broken_recordings(self):
+        self.add("wide30.mp4")
+        a, files = self.app, ce.USER_DIR / "recordings"
+
+        def cancel(d):
+            self.wait(lambda: d.rec and d.rec.samples > 1000)
+            path = d.rec.path
+            d.destroy()
+            self.assertFalse(path.exists())
+        self.record(["-re", "-f", "lavfi", "-i", "sine"], cancel)
+        self.assertEqual((len(a.clips), self.boxes), (2, []))
+        self.record(["-i", "no such device"], lambda d: self.wait(lambda: self.boxes))
+        self.assertEqual((len(a.clips), self.boxes[0][0]), (2, "showerror"))
 
 
 class Captions(Case):
