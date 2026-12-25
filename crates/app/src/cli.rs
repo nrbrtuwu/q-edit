@@ -138,6 +138,18 @@ fn pick<'a>(p: &'a Project, a: &Args) -> Result<&'a Sequence, Wrong> {
     }
 }
 
+/// The answer to a first argument that only asks something; no window is needed for it.
+pub fn about(arg: &str) -> Option<String> {
+    match arg {
+        "--version" | "-V" => Some(format!("q-edit {}", crate::VERSION)),
+        "--help" | "-h" | "/?" => Some(format!(
+            "q-edit {}\n\n  q-edit [project or media files]   opens them\n\n{HELP}",
+            crate::VERSION
+        )),
+        _ => None,
+    }
+}
+
 /// Does what the arguments after "render" say; the program's exit code.
 pub fn render(args: &[String]) -> u8 {
     let a = match read(args) {
@@ -310,6 +322,20 @@ mod tests {
 
     fn args(text: &str) -> Vec<String> {
         text.split(' ').map(String::from).collect()
+    }
+
+    #[test]
+    fn questions_need_no_window() {
+        assert!(about("--help").unwrap().contains("render"));
+        assert!(about("--version").unwrap().contains(crate::VERSION));
+        assert!(about("film.qedit").is_none());
+    }
+
+    #[test]
+    fn questions_need_no_window() {
+        assert!(about("--help").unwrap().contains("render"));
+        assert!(about("--version").unwrap().contains(crate::VERSION));
+        assert!(about("film.qedit").is_none());
     }
 
     #[test]
