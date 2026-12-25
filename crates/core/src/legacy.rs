@@ -220,6 +220,41 @@ fn picture(clip: &mut Clip, v: &Value) {
     }
 }
 
+/// Old versions fitted what was left after cropping into the frame and centred that; now cropping only
+/// hides. Zoom and position are changed so that what stays visible is where and as large as it was.
+fn uncrop(clip: &mut Clip, size: (u32, u32), frame: (u32, u32)) {
+    let part = |p| clip.props.at(p, Time::ZERO) / 100.0;
+    let (l, r) = (part(Prop::CropL), part(Prop::CropR));
+    let (t, b) = (part(Prop::CropT), part(Prop::CropB));
+    if size.0 == 0 || size.1 == 0 || l + r + t + b <= 0.0 {
+        return;
+    }
+    let (iw, ih) = (f64::from(size.0), f64::from(size.1));
+    let fit = |w: f64, h: f64| (f64::from(frame.0) / w).min(f64::from(frame.1) / h);
+    let whole = fit(iw, ih);
+    let left = fit(iw * (1.0 - l - r).max(0.02), ih * (1.0 - t - b).max(0.02));
+    let zoom = part(Prop::Zoom) * left / whole;
+    // the middle of what is visible, seen from the middle of the whole picture (y down, not turned);
+    // the old version cropped first and flipped afterwards
+    let l_r = if clip.flip_h { r - l } else { l - r };
+    let t_b = if clip.flip_v { b - t } else { t - b };
+    let (x, y) = (l_r / 2.0 * iw * whole * zoom, t_b / 2.0 * ih * whole * zoom);
+    let (sin, cos) = clip.props.at(Prop::Rotation, Time::ZERO).to_radians().sin_cos();
+    let (px, py) = (clip.props.at(Prop::PosX, Time::ZERO), clip.props.at(Prop::PosY, Time::ZERO));
+    clip.props.set(Prop::PosX, Time::ZERO, px - (cos * x - sin * y));
+    clip.props.set(Prop::PosY, Time::ZERO, py + (sin * x + cos * y));
+    clip.props.set(Prop::Zoom, Time::ZERO, zoom * 100.0);
+    // the sides are now the ones seen on screen
+    if clip.flip_h {
+        clip.props.set(Prop::CropL, Time::ZERO, r * 100.0);
+        clip.props.set(Prop::CropR, Time::ZERO, l * 100.0);
+    }
+    if clip.flip_v {
+        clip.props.set(Prop::CropT, Time::ZERO, b * 100.0);
+        clip.props.set(Prop::CropB, Time::ZERO, t * 100.0);
+    }
+}
+
 fn sound(clip: &mut Clip, v: &Value) {
     clip.props.set(Prop::Gain, Time::ZERO, num(v, "volume", 0.0));
     clip.props.set(Prop::Pan, Time::ZERO, num(v, "pan", 0.0) * 100.0);
@@ -353,7 +388,13 @@ pub fn convert(data: &Value, base: &Path, probe: &Probe) -> (Project, Vec<String
     };
     let mut video = tracks("vtracks", "hidden", TrackKind::Video);
     let mut audio = tracks("atracks", "muted", TrackKind::Audio);
-    for (kind, i, clip) in placed {
+    for (kind, i, mut clip) in placed {
+        if let Source::Media { id, .. } = clip.source
+            && kind == TrackKind::Video
+            && let Some(m) = p.media(id)
+        {
+            uncrop(&mut clip, (m.info.width, m.info.height), (w, h));
+        }
         let list = if kind == TrackKind::Video { &mut video } else { &mut audio };
         list[i].clips.push(clip);
     }
@@ -408,4 +449,28 @@ pub fn convert(data: &Value, base: &Path, probe: &Probe) -> (Project, Vec<String
         notes.push("Export settings were not taken over; pick them again when you export.".into());
     }
     (p, notes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cropped_clips_stay_as_large_and_where_they_were() {
+        // the right half of a wide picture, in a wide frame: old versions showed it 1:1 in the middle
+        let data = serde_json::json!({"frame": [1920, 1080], "clips": [{"id": 1, "kind": "v",
+            "track": 0, "path": "x.mp4", "rel": "x.mp4", "start": 0.0, "inp": 0.0, "dur": 1.0, "crop_l": 50.0,
+            "flip_h": true, "pos_x": 10.0, "pos_y": 5.0}]});
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("x.mp4"), "x").unwrap();
+        let info = MediaInfo { width: 1920, height: 1080, ..MediaInfo::default() };
+        let (p, _) = convert(&data, dir.path(), &|_| Some((MediaKind::Video, info.clone())));
+        let mut all = p.seq().clips();
+        let c = all.next().unwrap().1;
+        let get = |prop| c.props.at(prop, Time::ZERO);
+        // flipped: the source's left half is gone on the right of the screen
+        assert_eq!((get(Prop::CropL), get(Prop::CropR)), (0.0, 50.0));
+        // the half is 960 wide at 100 %, fitted alone it was also 960: zoom stays, the middle moves
+        assert_eq!((get(Prop::Zoom), get(Prop::PosX), get(Prop::PosY)), (100.0, 490.0, 5.0));
+    }
 }
