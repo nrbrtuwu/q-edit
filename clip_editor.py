@@ -373,11 +373,12 @@ def parse_time(text, now=0.0):
 def probe(path):
     """Returns {"dur", "fps", "audio", "astreams" (how many audio streams), "video", "size" (as
     shown: turned upright, square pixels), "vdur" (length of the picture, 0 = not known),
-    "alpha" (may be see-through), "hdr"}."""
+    "alpha" (may be see-through), "hdr", "matrix" (how its colours are stored),
+    "vfr" (varying frame rate)}."""
     r = subprocess.run(
         ["ffprobe", "-v", "error", "-show_entries",
          "format=duration:stream=codec_type,avg_frame_rate,r_frame_rate,width,height,duration,"
-         "pix_fmt,color_transfer,sample_aspect_ratio:stream_disposition=attached_pic:"
+         "pix_fmt,color_space,color_transfer,sample_aspect_ratio:stream_disposition=attached_pic:"
          "stream_tags=rotate:stream_side_data=rotation",
          "-of", "json", path],
         capture_output=True, text=True, encoding="utf-8", errors="replace", creationflags=NOWIN)
@@ -393,6 +394,7 @@ def probe(path):
             return 0.0
     dur, vdur = num(info.get("format", {}).get("duration")), 0.0
     fps, astreams, got_video, size, alpha, hdr = 30.0, 0, False, None, False, False
+    matrix, vfr = "auto", False
     for s in info.get("streams", []):
         if s.get("codec_type") == "audio":   # OBS & co. record game, mic, ... as separate streams
             astreams += 1
@@ -405,6 +407,8 @@ def probe(path):
             hdr = s.get("color_transfer") in ("smpte2084", "arib-std-b67")
             if s.get("width") and s.get("height"):
                 w, h = int(s["width"]), int(s["height"])
+                if s.get("color_space", "unknown") == "unknown" and "yuv" in (s.get("pix_fmt") or ""):
+                    matrix = "bt709" if h >= 720 else "smpte170m"   # not noted: what players assume
                 n, _, d = (s.get("sample_aspect_ratio") or "1:1").partition(":")
                 sar = num(n) / num(d) if num(n) and num(d) else 1.0
                 size = (round(w * sar), h)
@@ -417,19 +421,16 @@ def probe(path):
                         size = size[::-1]
                 except (TypeError, ValueError):
                     pass
+            rates = []
             for key in ("avg_frame_rate", "r_frame_rate"):
                 n, _, d = (s.get(key) or "0/0").partition("/")
-                try:
-                    v = float(n) / float(d or 1)
-                except (ValueError, ZeroDivisionError):
-                    continue
-                if 1 < v <= 240:
-                    fps = v
-                    break
+                rates.append(num(n) / num(d) if num(d) else 0.0)
+            fps = next((v for v in rates if 1 < v <= 240), 30.0)
+            vfr = rates[1] > 0 and rates[0] < rates[1] * 0.995
     if dur <= 0 and (got_video or astreams):   # browser recordings don't store their length
         dur = measure_length(path)
     return {"dur": dur, "fps": fps, "audio": astreams > 0, "astreams": astreams, "video": got_video,
-            "size": size, "vdur": vdur, "alpha": alpha, "hdr": hdr}
+            "size": size, "vdur": vdur, "alpha": alpha, "hdr": hdr, "matrix": matrix, "vfr": vfr}
 
 
 def measure_length(path):
@@ -444,6 +445,12 @@ def measure_length(path):
 # phones film in HDR by default; without this it looks grey and washed out next to normal video
 HDR_TO_SDR = ("zscale=t=linear:npl=203,format=gbrpf32le,zscale=p=bt709,tonemap=mobius:desat=0,"
               "zscale=t=bt709:m=bt709:r=tv,format=yuv420p")
+
+
+# everything is mixed and exported as BT.709, which is what players expect of HD video
+BT709 = "colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv"
+BT709_OUT = ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+             "-color_range", "tv"]
 
 
 def open_picture(path):
@@ -553,11 +560,15 @@ def astreams(m):
     return m.get("astreams", 1 if m.get("audio") else 0)
 
 
+# a folder of files would otherwise start one FFmpeg for each at the same moment
+MEDIA_JOBS = threading.Semaphore(3)
+
+
 def extract_peaks(path, stream=0):
     """Waveform of one audio stream: loudest sample per 1/PEAKS_PER_SEC s, 0-255."""
     rate = 8000
     raw = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-map", f"0:a:{stream}", "-ac", "1",
-                          "-ar", str(rate), "-f", "s16le", "-"],
+                          "-af", f"aresample={rate}:async=1:first_pts=0", "-f", "s16le", "-"],
                          capture_output=True, creationflags=BGWIN).stdout
     a = array("h")
     a.frombytes(raw[:len(raw) // 2 * 2])
@@ -991,8 +1002,8 @@ DETECTING = "Detecting encoders..."
 def detect_encoders():
     """Returns (usable video codecs, opus encoder name or None)."""
     try:
-        out = subprocess.run(["ffmpeg", "-hide_banner", "-encoders"], capture_output=True,
-                             text=True, creationflags=NOWIN).stdout
+        out = subprocess.run(["ffmpeg", "-hide_banner", "-encoders"], capture_output=True, text=True,
+                             encoding="utf-8", errors="replace", creationflags=NOWIN).stdout
     except OSError:
         return [], None
     names = {m.group(2) for m in re.finditer(r"^\s*([VA])[\w.]{5}\s+(\S+)", out, re.M)}
@@ -1002,7 +1013,7 @@ def detect_encoders():
         pix = "nv12" if c[2] == "qsv" else "yuv420p"
         try:
             r = subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
-                                "color=black:s=320x240:d=0.2", "-frames:v", "3", "-pix_fmt", pix,
+                                "color=black:s=640x360:d=0.2", "-frames:v", "3", "-pix_fmt", pix,
                                 "-c:v", c[1], "-f", "null", "-"],
                                capture_output=True, creationflags=NOWIN, timeout=25)
             return r.returncode == 0
@@ -1060,7 +1071,7 @@ def video_args(codec, speed, mode, quality, kbps, container):
         elif fam == "nvenc":
             a += ["-rc", "vbr"]
 
-    a += ["-pix_fmt", "nv12" if fam == "qsv" else "yuv420p"]
+    a += ["-pix_fmt", "nv12" if fam == "qsv" else "yuv420p"] + BT709_OUT
     if kind == "hevc" and container in ("mp4", "mov"):
         a += ["-tag:v", "hvc1"]
     if enc == "libx265":
@@ -1418,7 +1429,9 @@ class ExportDialog(tk.Toplevel):
             "codec": codec[1], "speed": SPEEDS.index(self.v["speed"].get()),
             "mode": self.v["mode"].get(), "quality": round(self.v["quality"].get()),
             "target": self.v["target"].get(), "fps": self.v["fps"].get(),
-            "audio": self.v["audio"].get(), "abr": self.v["abr"].get(),
+            # a project without sound can only pick "No audio": not a choice to remember
+            "audio": self.v["audio"].get() if self.app.any_audio()
+            else self.app.exp_settings.get("audio", "AAC"), "abr": self.v["abr"].get(),
         }
         ext = settings["container"]
         first = Path(min(self.app.clips, key=lambda c: c["start"])["path"])
@@ -1449,6 +1462,17 @@ def center_on(win, parent):
     x = parent.winfo_rootx() + (parent.winfo_width() - win.winfo_width()) // 2
     y = parent.winfo_rooty() + (parent.winfo_height() - win.winfo_height()) // 3
     win.geometry(f"+{max(x, 0)}+{max(y, 0)}")
+
+
+def clean_cache():
+    """Removes the files old renders left behind."""
+    for pattern in ("cap_*.ass", "captions_*.wav", "graph_*.txt", "export_*"):
+        for f in CACHE_DIR.glob(pattern):
+            try:
+                if time.time() - f.stat().st_mtime > 86400:
+                    f.unlink()
+            except OSError:
+                pass
 
 
 def list_templates():
@@ -3948,15 +3972,18 @@ class App:
 
         def source(c, s, e):
             """(input number, seconds to skip at its start). A video and its linked sound share one
-            input. Reading starts 0.1 s early: compressed sound needs a moment to be right."""
+            input. Reading starts a bit early: compressed sound needs a moment to be right, and
+            the picture at the cut may be from a frame well before it (varying frame rate)."""
             if self.media[c["path"]]["image"]:
                 key, opts, skip = (c["path"], None, s, e), [], 0.0
             else:
                 m, k = self.media[c["path"]], spd(c)
                 at = min(c["inp"] + (s - c["start"]) * k, max(m["dur"] - 0.05, 0.0))
-                skip = min(at, 0.1)
-                opts = ["-ss", f"{at - skip:.6f}", "-t", f"{skip + (e - s) * k + 0.02:.6f}"]
-                key = (c["path"], opts[1], opts[3], s, e)
+                skip = min(at, 10.0 if m.get("vfr") else 0.1)
+                opts = ["-t", f"{skip + (e - s) * k + 0.02:.6f}"]
+                if at > skip:   # "-ss 0" would drop sound that starts before the picture
+                    opts += ["-ss", f"{at - skip:.6f}"]
+                key = (c["path"], *opts, s, e)
             if key not in seen:
                 seen[key] = len(seen)
                 inputs.extend(opts + ["-i", c["path"]])
@@ -3972,7 +3999,7 @@ class App:
         vout = aout = None
         if video:
             parts.append(f"color=c=black:s={W}x{H}:r={fps},trim=end_frame={max(1, frame(t1))},"
-                         f"format=yuv420p[base]")
+                         f"format=yuv420p,setparams={BT709}[base]")
             vout, n = "[base]", 0
             for ti, tr in enumerate(self.vtracks):
                 if tr["hidden"]:
@@ -4108,13 +4135,15 @@ class App:
             x, y = self.vw / 2 + cp(c, "pos_x"), self.vh / 2 - cp(c, "pos_y")
             z = cp(c, "zoom") * 100
             base = (f"\\fn{full}\\b0\\an5\\pos({x:.1f},{y:.1f})"
-                    f"\\fscx{z:.1f}\\fscy{z:.1f}")
+                    f"\\fscx{z:.1f}\\fscy{z:.1f}\\bord{bord * z / 100:.2f}")
             if cp(c, "rotation"):
                 base += f"\\frz{-cp(c, 'rotation'):.2f}"   # libass turns counterclockwise
             if cp(c, "opacity") < 100:
                 base += f"\\alpha&H{round(255 * (1 - cp(c, 'opacity') / 100)):02X}&"
             fi, fo = fades(c)
-            rows = [[w.replace("{", "(").replace("}", ")") for w in line.split(" ")]
+            # "\\n" in a text would become a line break; an invisible joiner in between stops that
+            rows = [[w.replace("{", "(").replace("}", ")").replace("\\", "\\\u2060")
+                     for w in line.split(" ")]
                     for line in caption_lines(c["caption"], self.vw, self.vh, face)]
             # spoken-word highlight: one event per word, from its start to the next one's
             spans = [(s, e, None)]
@@ -4175,10 +4204,11 @@ class App:
         setting needs it, to keep playback fast. A file that ends early holds its last frame."""
         m, f = self.media[c["path"]], []
         if not m["image"]:
-            if skip > 0.002:   # the first frames are only there to be skipped (see graph())
-                f.append(f"trim=start={skip - 0.002:.6f}")
-            f.append(f"setpts=(PTS-STARTPTS)/{spd(c):.6f}")
-            f.append(f"fps={fps},tpad=stop_mode=clone:stop=-1,trim=end_frame={count}")
+            # counted from where the clip starts, not from the first frame that was read: fps then
+            # begins with the last frame before that point, also in a screen recording, which has
+            # frames only when something moves
+            f.append(f"setpts=(PTS-{skip:.6f}/TB)/{spd(c):.6f}")
+            f.append(f"fps={fps}:start_time=0,tpad=stop_mode=clone:stop=-1,trim=end_frame={count}")
             if m.get("hdr"):
                 f.append(HDR_TO_SDR)
         cl, cr, ct, cb = (cp(c, k) / 100 for k in ("crop_l", "crop_r", "crop_t", "crop_b"))
@@ -4190,17 +4220,21 @@ class App:
         if cp(c, "flip_v"):
             f.append("vflip")
         w, h = self.fit_size(c, W, H)
-        f.append(f"scale={w}:{h},setsar=1")
         rot, op = math.radians(cp(c, "rotation")), cp(c, "opacity") / 100
         fi, fo = fades(c)
-        if rot or op < 1 or fi or fo:
+        rgba, to709 = rot or op < 1 or fi or fo, ":out_color_matrix=bt709:out_range=tv"
+        f.append(f"scale={w}:{h}:in_color_matrix={m.get('matrix', 'auto')}"
+                 f"{'' if rgba else to709},setsar=1")
+        if rgba:
             f.append("format=rgba")
         if rot:
             f.append(f"rotate=a={rot:.5f}:c=none:ow=rotw({rot:.5f}):oh=roth({rot:.5f})")
         if op < 1:
             f.append(f"colorchannelmixer=aa={op:.3f}")
         if m["image"]:   # decoded and scaled once, then repeated
-            f.append(f"format={'rgba' if fi or fo else 'yuva420p' if alpha else 'yuv420p'}")
+            if not (fi or fo):
+                f.append((f"scale={to709[1:]}," if rgba else "") +
+                         f"format={'yuva420p' if alpha else 'yuv420p'}")
             f.append(f"loop=loop=-1:size=1:start=0,trim=end_frame={count}")
         if fi or fo:   # fades run on clip time (fade can't start before 0)
             f.append(f"settb={tb},setpts=N+{round((s - c['start']) * float(Fraction(fps)))}")
@@ -4208,6 +4242,8 @@ class App:
             f.append(f"fade=t=in:st=0:d={fi:.3f}:alpha=1")
         if fo:
             f.append(f"fade=t=out:st={c['dur'] - fo:.3f}:d={fo:.3f}:alpha=1")
+        if rgba:
+            f.append(f"scale={to709[1:]}")
         f.append("format=yuva420p" if alpha else "format=yuv420p")
         return ",".join(f)
 
@@ -4338,7 +4374,8 @@ class App:
             if key not in self.src_pending and key not in self.src_cache:
                 self.src_pending.add(key)
                 m = self.media[c["path"]]
-                todo.append((key, m["image"], f"{HDR_TO_SDR}," if m.get("hdr") else ""))
+                todo.append((key, m["image"], f"{HDR_TO_SDR}," if m.get("hdr") else
+                             f"scale=in_color_matrix={m.get('matrix', 'auto')},format=gbrp,"))
         if not todo:
             return
         bw, bh = W * 2, H * 2
@@ -4703,10 +4740,11 @@ class App:
         self.media[path] = m
 
         def work():
-            if m["video"]:
-                self.q.put(("thumbs", path, extract_thumbs(path, m)))
-            for k in range(astreams(m)):   # waveforms are keyed (path, audio stream)
-                self.q.put(("peaks", (path, k), extract_peaks(path, k)))
+            with MEDIA_JOBS:
+                if m["video"]:
+                    self.q.put(("thumbs", path, extract_thumbs(path, m)))
+                for k in range(astreams(m)):   # waveforms are keyed (path, audio stream)
+                    self.q.put(("peaks", (path, k), extract_peaks(path, k)))
         threading.Thread(target=work, daemon=True).start()
 
     def add_media(self, paths=None, drop=None):
@@ -5503,7 +5541,7 @@ class App:
         if container in ("mp4", "mov"):
             encode += ["-movflags", "+faststart"]
         plan = {"out": out, "length": length, "sound": None, "pictures": None}
-        windows = self.windows(rs, re, fps, "va", 50, 50)
+        windows = self.windows(rs, re, fps, "v", 24, 24)
         if len(windows) == 1:
             inputs, parts, vout, aout, _ = self.graph(rs, re, W, H, fps, audio=audio != "none")
             parts.append(f"{vout}{finish}[out]")
@@ -5536,6 +5574,7 @@ class App:
         part = Path(out)
         part = part.with_name(f"{part.stem}.exporting{part.suffix}")
         plan = self.export_plan(str(part), settings, codec, kbps)
+        self.export_args = (out, settings, codec, kbps)
         self.export_out, self.export_part = out, str(part)
         self.cancelled = False
         self.prog["value"] = 0
@@ -5601,6 +5640,14 @@ class App:
     def finish_export(self, ok, err):
         self.export_proc = None
         self.export_btn.config(text="Export")
+        out, settings, codec, kbps = self.export_args
+        if ok and settings["mode"] == "size" and kbps > 100:   # some encoders overshoot by a lot
+            target = float(settings["target"].replace(",", ".")) * 1048576
+            size = os.path.getsize(self.export_part)
+            if size > target * 1.005:
+                self.start_export(out, settings, codec, max(100, int(kbps * target / size * 0.95)))
+                self.status.config(text="A little too big, exporting once more...")
+                return
         if ok:
             try:
                 os.replace(self.export_part, self.export_out)
@@ -6071,6 +6118,7 @@ class App:
 
 
 def main():
+    threading.Thread(target=clean_cache, daemon=True).start()
     if os.name == "nt":
         try:
             import ctypes
