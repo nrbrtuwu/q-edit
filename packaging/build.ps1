@@ -54,8 +54,16 @@ $meta = cargo metadata --format-version 1 --no-deps --manifest-path "$root\Cargo
 if ($LASTEXITCODE) { Stop-Build "cargo metadata failed" }
 $version = ($meta.packages | Where-Object name -eq "q-edit").version
 Write-Host "Building q-edit $version for $Arch with $($ffmpeg.Name)"
+# Rust writes the folders of the source files into the program, for its error messages. Those of this PC, with the
+# name of its user, are nobody's business. This replaces the flags of .cargo\config.toml, so they are repeated.
+$cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { "$env:USERPROFILE\.cargo" }
+$flags = "-C", "target-feature=+crt-static", "--remap-path-prefix=$cargoHome=cargo",
+    "--remap-path-prefix=$root=q-edit", "--remap-path-prefix=$($meta.target_directory)=target"
+$env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]0x1f
 cargo build --release --locked -p q-edit --target $target --manifest-path "$root\Cargo.toml"
-if ($LASTEXITCODE) { Stop-Build "cargo build failed" }
+$built = $LASTEXITCODE
+Remove-Item Env:CARGO_ENCODED_RUSTFLAGS
+if ($built) { Stop-Build "cargo build failed" }
 $exe = "$($meta.target_directory)\$target\release\q-edit.exe"
 
 $stage = "$here\stage\$Arch"
