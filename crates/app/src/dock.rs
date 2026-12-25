@@ -47,17 +47,15 @@ const WORKSPACES: &[(&str, Plan)] = &[
         "Color",
         Plan::Column(&[
             (
-                0.64,
+                0.42,
                 Plan::Row(&[
-                    (
-                        0.27,
-                        Plan::Column(&[(0.62, Plan::Tabs(&[Scopes])), (0.38, Plan::Tabs(&[Effects, Media]))]),
-                    ),
+                    (0.27, Plan::Tabs(&[Scopes])),
                     (0.47, Plan::Tabs(&[Viewer, Source])),
-                    (0.26, Plan::Tabs(&[Inspector, History])),
+                    (0.26, Plan::Tabs(&[Inspector, Effects, Media, History])),
                 ]),
             ),
-            (0.36, TIMELINE),
+            (0.42, Plan::Tabs(&[Color])),
+            (0.16, Plan::Tabs(&[Timeline])),
         ]),
     ),
     (
@@ -248,6 +246,7 @@ fn friends(p: Panel) -> &'static [Panel] {
         }
         Viewer | Source => &[Viewer, Source],
         Inspector | History | Scopes => &[Inspector, History, Scopes, Media],
+        Color => &[Timeline, Inspector],
         Timeline => &[Meters, Mixer],
         Mixer | Meters => &[Mixer, Meters, Inspector],
         Queue => &[Media, Inspector, Viewer],
