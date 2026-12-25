@@ -67,7 +67,8 @@ fn integrated(readings: &[f32]) -> Option<f32> {
 /// Forgets peaks, the clip light and the integrated loudness.
 pub(crate) fn reset(app: &mut App) {
     let s = &mut app.ui.meters;
-    (s.heard.clear(), s.peak = 0.0, s.clipped = false);
+    s.heard.clear();
+    (s.peak, s.clipped) = (0.0, false);
     if let Some(m) = &mut s.feed {
         m.reset_clip();
     }

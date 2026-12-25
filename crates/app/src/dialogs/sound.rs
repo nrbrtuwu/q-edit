@@ -138,12 +138,15 @@ pub fn cut_pauses(p: &mut Project, id: ClipId, ranges: &[(Time, Time)]) {
     }
 }
 
+/// Filled by the thread that reads the sound.
+type Read = Arc<Mutex<Option<Result<Vec<u8>, String>>>>;
+
 /// The dialog of "Cut pauses": the waveform with what would go, and the settings.
 pub struct Pauses {
     clip: ClipId,
     start: Time,
     /// Loudness of the clip, 100 a second; None while it is read.
-    levels: Arc<Mutex<Option<Result<Vec<u8>, String>>>>,
+    levels: Read,
     options: PauseOptions,
     suggested: bool,
 }
@@ -238,7 +241,7 @@ impl Dialog for Pauses {
         for (name, value, min, max, step, decimals) in [
             ("Quieter than (dB)", &mut o.quieter_than, -48.0, -6.0, 1.0, 0),
             ("Longer than (seconds)", &mut o.longer_than, 0.1, 5.0, 0.05, 2),
-            ("Keep around speech (seconds)", &mut o.keep, 0.0, 1.0, 0.01, 2),
+            ("Margin (seconds)", &mut o.keep, 0.0, 1.0, 0.01, 2),
         ] {
             let meta = qedit_core::Meta { step, decimals, ..w::number(*value, min, max) };
             w::row(ui, name, |ui| w::slider(ui, value, &meta));
