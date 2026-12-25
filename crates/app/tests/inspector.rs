@@ -25,6 +25,22 @@ fn prop(s: &mut Stage, clip: usize, p: Prop) -> (f64, bool) {
 }
 
 #[test]
+fn captions_open_with_their_text() {
+    let mut s = open(|app| video_clips(app, 1));
+    assert!(s.has("Anchor X") && !s.has("Text"), "a video has no text page");
+    let id = s.app().ed.project().seq().video[2].clips[0].id;
+    s.app().sel.set_clips([id]);
+    s.run();
+    assert!(!s.has("Anchor X"), "the text comes first");
+    s.click("Video");
+    assert!(s.has("Anchor X"));
+    let next = s.app().ed.project().seq().video[2].clips[1].id;
+    s.app().sel.set_clips([next]);
+    s.run();
+    assert!(s.has("Anchor X"), "who wants the place of captions keeps that page");
+}
+
+#[test]
 fn reset_and_keyframe_go_to_all_selected_clips() {
     let mut s = open(|app| video_clips(app, 2));
     s.app().ed.edit("Zoom", |p| p.seq_mut().video[0].clips[1].props.set(Prop::Zoom, Time::ZERO, 150.0));

@@ -1,5 +1,5 @@
 //! The window as people use it: menus, dialogs, keys, panels, drops. Without a screen or graphics card.
-use egui::{DragAndDrop, Event, Key, Modifiers, PointerButton, pos2};
+use egui::{DragAndDrop, Event, Key, Modifiers, PointerButton, pos2, vec2};
 use egui_kittest::kittest::Queryable;
 use q_edit::drag::Drag;
 use q_edit::settings::Variant;
@@ -173,4 +173,35 @@ fn themes_and_scale_change_at_once() {
         assert_eq!(ctx.zoom_factor(), 1.25);
     }
     assert!(commands::get("play").is_some());
+}
+
+#[test]
+fn a_click_beside_the_search_closes_it_but_no_settings() {
+    let mut s = stage();
+    s.app().run("search");
+    s.run();
+    let click = |s: &mut Stage| {
+        s.hover(40.0, 700.0);
+        s.button((40.0, 700.0), true);
+        s.button((40.0, 700.0), false);
+        s.run();
+    };
+    click(&mut s);
+    assert!(!s.app().dialogs.any(), "closed");
+    s.app().run("project-settings");
+    s.run();
+    click(&mut s);
+    assert!(s.app().dialogs.any(), "still there");
+}
+
+#[test]
+fn tabs_without_room_become_icons_and_the_old_name_of_a_workspace_works() {
+    let mut s = Stage::sized(vec2(1280.0, 720.0), 1.0, |app| app.set_project(testing::sample(), None));
+    s.app().dock.show_workspace("Color");
+    s.run();
+    assert_eq!(s.app().dock.workspace(), "Colour");
+    let (history, inspector) = (s.find("History"), s.find("Inspector"));
+    assert!(history.0 - inspector.0 < 200.0, "all four are there: {history:?}");
+    s.click("History");
+    assert!(s.app().dock.is_visible(Panel::History));
 }
