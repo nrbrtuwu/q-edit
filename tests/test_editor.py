@@ -271,6 +271,23 @@ class Picture(Case):
         self.app.pause()
         self.assertIsNone(self.app.player)
 
+    def test_scrubbing_updates_the_picture(self):
+        self.add("wide60_two_sounds.mp4")
+        self.wait(lambda: self.app.frame is not None and not self.app.still_busy)
+        self.app.tdrag = {"mode": "scrub"}
+        seen = []
+        end = time.perf_counter() + 1.5
+        t = 0.0
+        while time.perf_counter() < end:   # the mouse never rests
+            t += 0.02
+            self.app.seek(t)
+            self.root.update()
+            if not seen or self.app.frame is not seen[-1]:
+                seen.append(self.app.frame)
+            time.sleep(0.01)
+        self.app.tdrag = None
+        self.assertGreater(len(seen), 3)
+
 
 class Export(Case):
     def test_export(self):
