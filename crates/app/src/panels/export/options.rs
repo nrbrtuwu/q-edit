@@ -6,7 +6,7 @@ use crate::widgets::{self as w, Btn, NumberField, Section};
 use egui::Ui;
 use qedit_core::{Fps, Meta, Unit, clock};
 use qedit_engine::export::{self as ex, Captions, Format, FrameRate, Goal, Range, Size};
-use qedit_media::{AUDIO_KBPS, Effort, encoders};
+use qedit_media::{AUDIO_KBPS, Effort, VideoCodec, encoders};
 
 /// A box to choose from, with names made on the spot. What is set is always in it.
 fn pick<T: PartialEq + Clone>(ui: &mut Ui, value: &mut T, mut items: Vec<(T, String)>, other: &str) {
@@ -63,7 +63,8 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, now: &Plan, alone: bool) {
         Section::new("File").show(ui, |ui| {
             w::row(ui, "Format", |ui| w::combo(ui, &mut s.format, Format::ALL));
             if s.format.video().len() > 1 && more {
-                let codecs = s.format.video().iter().map(|c| (*c, c.name().to_owned())).collect();
+                let here = |c: &&VideoCodec| !ready || encoders().iter().any(|e| e.codec == **c);
+                let codecs = s.format.video().iter().filter(here).map(|c| (*c, c.name().to_owned())).collect();
                 w::row(ui, "Codec", |ui| pick(ui, &mut s.codec, codecs, "Another"));
             }
         });
@@ -109,6 +110,9 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, now: &Plan, alone: bool) {
         }
     });
     s.fix();
+    if ready {
+        s.use_what_is_here(encoders());
+    }
     let e = &mut app.ui.export;
     if e.settings.format != s.format && matches!(s.format, Format::Gif | Format::Webp) {
         let usual = ex::Settings::for_format(s.format);
