@@ -55,7 +55,7 @@ except ImportError:
 NOWIN = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 # background work (thumbnails, waveforms) yields the CPU to the UI and playback
 BGWIN = NOWIN | (subprocess.BELOW_NORMAL_PRIORITY_CLASS if os.name == "nt" else 0)
-# project resolutions offered in the Projects window and Timeline > Project resolution
+# project resolutions offered in the Projects window and in File > Project settings
 RESOLUTIONS = ["1920x1080   16:9 Full HD", "1080x1920   9:16 vertical (TikTok, Reels, Shorts)",
                "3840x2160   16:9 4K", "2560x1440   16:9 1440p", "1280x720   16:9 HD",
                "1080x1080   1:1 square", "1080x1350   4:5 portrait", "1440x1080   4:3"]
@@ -282,7 +282,7 @@ ICON = {k: chr(int(v, 16)) for k, v in dict(
     open="E8E5", add="E710", image="EB9F", video="E714", music="E8D6", cut="E8C6",
     delete="E74D", ripple="E750", undo="E7A7", redo="E7A6", zin="E8A3", zout="E71F", fit="E9A6",
     export="E898", vol="E767", mute="E74F", link="E71B", loop="E8EE", play="E768", pause="E769",
-    prev="E892", lock="E72E", next="E893", cancel="E711", eye="E7B3", hide="ED1A", text="E8D2").items()}
+    prev="E892", lock="E72E", crop="E7A8", captions="E7F0", folder="E8B7", next="E893", cancel="E711", eye="E7B3", hide="ED1A", text="E8D2").items()}
 ICON_FONT = "Segoe MDL2 Assets"  # replaced by Segoe Fluent Icons in apply_theme when installed
 
 
@@ -346,6 +346,13 @@ def apply_theme(root):
     for sty in ("Tool.TButton", "ToolOn.TButton", "Bar.TButton", "ToolText.TButton",
                 "ToolTextOn.TButton", "PlayTool.TButton"):
         st.configure(sty, width=0)
+    for sty, fg in (("Quiet.TButton", MUTED), ("QuietOn.TButton", ACCENT_H)):   # text in the menu bar
+        st.configure(sty, background=BG, foreground=fg, bordercolor=BG, lightcolor=BG, darkcolor=BG,
+                     padding=(8, 3), width=0)
+        st.map(sty, background=[("pressed", BORDER), ("active", HOVER)], foreground=[("active", FG)],
+               lightcolor=[("active", HOVER)], darkcolor=[("active", HOVER)],
+               bordercolor=[("active", HOVER)])
+    st.configure("Label.ToolText.TButton", foreground=FG, padding=(7, 3))
     st.configure("Bar.TFrame", background=BG)
     st.configure("Small.TCombobox", padding=2)
     st.configure("Small.TEntry", padding=3)
@@ -373,17 +380,71 @@ def apply_theme(root):
         st.map(sty, background=[("active", ACCENT_H)])
     st.configure("Horizontal.TProgressbar", background=ACCENT, troughcolor=FIELD, bordercolor=PANEL,
                  lightcolor=ACCENT, darkcolor=ACCENT, thickness=8)
+    tick_boxes(root, st)
     for sty, bg in (("TCheckbutton", BG), ("Panel.TCheckbutton", PANEL),
                     ("TRadiobutton", BG), ("Panel.TRadiobutton", PANEL)):
-        st.configure(sty, background=bg, foreground=FG, indicatorbackground=FIELD,
-                     indicatorforeground="white", upperbordercolor=BORDER, lowerbordercolor=BORDER)
-        st.map(sty, background=[("active", bg)],
-               indicatorbackground=[("selected", ACCENT), ("active", HOVER)])
+        st.configure(sty, background=bg, foreground=FG, padding=(0, 2))
+        st.map(sty, background=[("active", bg)], foreground=[("disabled", MUTED)])
     st.configure("TSeparator", background=BORDER)
-    for sty in ("Horizontal.TScrollbar", "Vertical.TScrollbar"):
-        st.configure(sty, background=FIELD, troughcolor=PANEL, bordercolor=PANEL,
-                     lightcolor=FIELD, darkcolor=FIELD, arrowcolor=FG)
-        st.map(sty, background=[("active", HOVER)])
+    # scrollbars without arrows; they disappear while everything fits (Tk disables them then)
+    for way, sticky in (("Horizontal", "we"), ("Vertical", "ns")):
+        st.layout(f"{way}.TScrollbar", [(f"{way}.Scrollbar.trough", {"sticky": sticky, "children": [
+            (f"{way}.Scrollbar.thumb", {"expand": "1", "sticky": "nswe"})]})])
+        for sty, bg in ((f"{way}.TScrollbar", BG), (f"Panel.{way}.TScrollbar", PANEL)):
+            st.configure(sty, background=BORDER, troughcolor=bg, bordercolor=bg, lightcolor=BORDER,
+                         darkcolor=BORDER, gripcount=0, arrowsize=11, width=11)
+            st.map(sty, **{k: [("disabled", bg), ("pressed", MUTED), ("active", "#4c4c5c")]
+                           for k in ("background", "lightcolor", "darkcolor")})
+
+
+def tick_boxes(root, st):
+    """Check boxes and radio buttons drawn by us: the theme's own are a few pixels big on a sharp
+    screen."""
+    px = round(16 * root.winfo_fpixels("1i") / 96)
+    big = 4   # drawn larger, then made smaller: smooth edges
+    root.tick_images = []
+
+    def draw(round_, on, edge, fill):
+        n, w = px * big, max(1, round(px / 12)) * big
+        im = Image.new("RGBA", (n + round(px * 0.45) * big, n))   # with the gap before the text
+        d = ImageDraw.Draw(im)
+        box = (big // 2, big // 2, n - big // 2 - 1, n - big // 2 - 1)
+        if round_:
+            d.ellipse(box, fill=fill, outline=edge, width=w)
+            if on:
+                d.ellipse([n * 0.31, n * 0.31, n * 0.69 - 1, n * 0.69 - 1], fill=on)
+        else:
+            d.rounded_rectangle(box, n * 0.2, fill=fill, outline=edge, width=w)
+            if on:
+                d.line([(n * 0.25, n * 0.52), (n * 0.43, n * 0.70), (n * 0.76, n * 0.32)], fill=on,
+                       width=round(n * 0.12), joint="curve")
+        ph = ImageTk.PhotoImage(im.resize((im.width // big, px), Image.LANCZOS), master=root)
+        root.tick_images.append(ph)   # Tk itself doesn't keep them
+        return ph
+
+    for name, round_ in (("Checkbutton", False), ("Radiobutton", True)):
+        st.element_create(f"q.{name}", "image", draw(round_, None, "#5a5a6a", FIELD),
+                          ("disabled", "selected", draw(round_, MUTED, BORDER, PANEL)),
+                          ("disabled", draw(round_, None, BORDER, PANEL)),
+                          ("selected", "active", draw(round_, "white", ACCENT_H, ACCENT_H)),
+                          ("selected", draw(round_, "white", ACCENT, ACCENT)),
+                          ("active", draw(round_, None, ACCENT, HOVER)))
+        st.layout(f"T{name}", [(f"{name}.padding", {"sticky": "nswe", "children": [
+            (f"q.{name}", {"side": "left", "sticky": ""}),
+            (f"{name}.label", {"side": "left", "sticky": "nswe"})]})])
+
+
+def icon_picture(master, icon, color=FG):
+    """An icon as a picture, to stand in a button next to its label; None without the icon font."""
+    name = "SegoeIcons.ttf" if ICON_FONT == "Segoe Fluent Icons" else "segmdl2.ttf"
+    px = round(15 * master.winfo_fpixels("1i") / 96)
+    try:
+        font = ImageFont.truetype(str(Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts" / name), px)
+    except OSError:
+        return None
+    im = Image.new("RGBA", (px + 2, px + 2))
+    ImageDraw.Draw(im).text((im.width / 2, im.height / 2), ICON[icon], font=font, fill=color, anchor="mm")
+    return ImageTk.PhotoImage(im, master=master)
 
 
 def dark_titlebar(win):
@@ -1801,7 +1862,7 @@ class ExportDialog(tk.Toplevel):
         if any(app.offline(c) for c in app.clips):
             warn.append("Some files are missing (red clips); they are left out.")
         if self.v["preset"].get().startswith("TikTok") and ow >= oh:
-            warn.append("The picture is not vertical. Timeline > Project settings makes it 1080 x 1920.")
+            warn.append("The picture is not vertical. File > Project settings makes it 1080 x 1920.")
         if gif and re - rs > 30:
             warn.append("A GIF this long gets very big.")
         if warn:
@@ -2303,7 +2364,7 @@ def quiet_parts(level, limit, least, pad, rate=PEAKS_PER_SEC):
 
 
 class PausesDialog(tk.Toplevel):
-    """Edit > Cut out pauses: marks what would go in red on the timeline while it is open."""
+    """Clip > Cut out pauses: marks what would go in red on the timeline while it is open."""
 
     def __init__(self, app, clips):
         super().__init__(app.root)
@@ -2413,7 +2474,7 @@ class PausesDialog(tk.Toplevel):
 
 
 class CaptionsWindow(tk.Toplevel):
-    """Edit > Edit all captions: every caption as a line of text, with find and replace."""
+    """Captions > Edit all captions: every caption as a line of text, with find and replace."""
 
     def __init__(self, app):
         super().__init__(app.root)
@@ -2793,7 +2854,14 @@ class Tip:
         self.win.attributes("-topmost", True)
         tk.Label(self.win, text=self.text, bg="#0b0b0e", fg=FG, font=SMALL_FONT, padx=7, pady=3,
                  highlightthickness=1, highlightbackground=BORDER).pack()
-        self.win.geometry(f"+{self.w.winfo_rootx()}+{self.w.winfo_rooty() + self.w.winfo_height() + 4}")
+        self.win.update_idletasks()
+        x, y = self.w.winfo_rootx(), self.w.winfo_rooty() + self.w.winfo_height() + 4
+        if y + self.win.winfo_reqheight() > self.w.winfo_vrooty() + self.w.winfo_vrootheight():
+            y = self.w.winfo_rooty() - self.win.winfo_reqheight() - 4
+        # not past the window's right edge, where the screen may end
+        top = self.w.winfo_toplevel()
+        x = max(min(x, top.winfo_rootx() + top.winfo_width() - self.win.winfo_reqwidth()), top.winfo_rootx())
+        self.win.geometry(f"+{x}+{y}")
 
     def hide(self):
         if self.job:
@@ -2818,7 +2886,6 @@ class App:
                 root.iconbitmap(default=str(ICON_FILE))
             except tk.TclError:
                 pass
-        root.geometry("1180x880")
         root.minsize(820, 600)
         apply_theme(root)
 
@@ -2878,6 +2945,7 @@ class App:
         root.report_callback_exception = self.on_error
 
         self.build_ui()
+        self.open_window()
         self.saved_key = self.state_key()
         self.update_title()
         dark_titlebar(root)
@@ -2897,6 +2965,39 @@ class App:
         b = self.btn(parent, ICON[icon], cmd, style="Tool.TButton", tip=tip)
         b.pack(side="left", padx=(pad, 0))
         return b
+
+    def tool_text(self, parent, icon, text, cmd, tip):
+        """Toolbar button with an icon and a label."""
+        pic = icon_picture(self.root, icon)
+        b = self.btn(parent, text, cmd, style="Label.ToolText.TButton", tip=tip)
+        b.pack(side="left")
+        if pic:
+            b.picture = pic   # Tk doesn't keep it
+            b.config(image=pic, compound="left")
+            b.config(text=" " + text)
+        return b, bool(pic)
+
+    def fit_toolbar(self, tb, width):
+        """Leaves things out when the toolbar would not fit in the window: first the labels, then
+        In / Out / Clear, which have keys too, then the volume."""
+        if width == self.tb_width:
+            return
+        self.tb_width = width
+        for labels, marks, volume in ((True, True, True), (False, True, True), (False, False, True),
+                                      (False, False, False)):
+            for b, icon in self.labelled:
+                if icon:
+                    b.config(compound="left" if labels else "image")
+            if marks and not self.marks_box.winfo_manager():
+                self.marks_box.pack(side="left", after=self.redo_btn)
+            elif not marks:
+                self.marks_box.pack_forget()
+            if volume and not self.vol_cv.winfo_manager():
+                self.vol_cv.pack(side="right", padx=(0, 4), after=self.right_sep)
+            elif not volume:
+                self.vol_cv.pack_forget()
+            if sum(w.winfo_reqwidth() + 5 for w in tb.winfo_children() if w.winfo_manager()) <= width:
+                break
 
     def toggle(self, parent, var, text, tip, icons=None, command=None):
         """Flat button bound to a BooleanVar; highlighted while on. icons = (on, off) glyphs."""
@@ -2951,10 +3052,10 @@ class App:
                                   ("Save as…", "Ctrl+Shift+S", lambda: self.save_project(True)),
                                   ("Save as template…", "", self.save_as_template), None,
                                   ("Import media…", "Ctrl+I", self.add_media),
-                                  ("Find missing files…", "", self.find_missing), None,
-                                  ("Export captions (.srt)…", "", self.export_subtitles),
-                                  ("Save frame as picture…", "Ctrl+Shift+E", self.save_frame),
-                                  ("Export…", "Ctrl+E", self.export), None,
+                                  ("Find missing files…", "", self.find_missing),
+                                  ("Project settings…", "", self.change_settings), None,
+                                  ("Export…", "Ctrl+E", self.export),
+                                  ("Save frame as picture…", "Ctrl+Shift+E", self.save_frame), None,
                                   ("Exit", "Alt+F4", self.on_close)])
         self.recent_menu = tk.Menu(file_menu, tearoff=0, bg=FIELD, fg=FG, activebackground=ACCENT,
                                    activeforeground="white", bd=0, relief="flat", font=UI_FONT,
@@ -2965,66 +3066,134 @@ class App:
                       ("Copy", "Ctrl+C", self.copy_sel),
                       ("Paste at playhead", "Ctrl+V", self.paste),
                       ("Paste and make room", "Ctrl+Shift+V", lambda: self.paste(insert=True)),
-                      ("Paste only the settings", "Ctrl+Alt+V", self.paste_settings), None,
-                      ("Add text", "T", self.add_text),
-                      ("Add blur box", "B", self.add_blur),
-                      ("Auto captions…", "", self.auto_captions),
-                      ("Edit all captions…", "", self.edit_captions), None,
-                      ("Add / remove a transition", "Ctrl+T", self.add_transition),
-                      ("Freeze frame", "Shift+F", self.freeze_frame),
-                      ("Cut out pauses…", "", self.cut_pauses),
-                      ("Auto volume", "", self.auto_volume),
-                      ("Cut out the marked part", "Ctrl+Shift+X", self.cut_marked),
-                      ("Keep only the marked part", "", lambda: self.cut_marked(True)), None,
-                      ("Split at playhead", "Ctrl+B", self.split),
-                      ("Trim start to playhead", "Q", lambda: self.trim_to_playhead("left")),
-                      ("Trim end to playhead", "W", lambda: self.trim_to_playhead("right")),
-                      ("Duplicate", "Ctrl+D", self.duplicate),
+                      ("Paste only the settings", "Ctrl+Alt+V", self.paste_settings),
+                      ("Duplicate", "Ctrl+D", self.duplicate), None,
                       ("Delete", "Del", self.delete_sel),
-                      ("Ripple delete", "Shift+Del", lambda: self.delete_sel(True)),
-                      ("Link / unlink clips", "", self.toggle_link), None,
+                      ("Delete and close the gap", "Shift+Del", lambda: self.delete_sel(True)), None,
                       ("Select all", "Ctrl+A", lambda: self.select(c["id"] for c in self.clips)),
                       ("Select from playhead on", "Ctrl+Shift+A", self.select_after),
-                      ("Deselect", "Esc", lambda: self.select(set())), None,
+                      ("Deselect", "Esc", self.escape), None,
+                      ("check", "Snapping", "N", self.snap),
+                      ("check", "Closing a gap moves all tracks", "", self.ripple_all, self.save_ripple)])
+        menu("Add", [("Media…", "Ctrl+I", self.add_media),
+                     ("Text", "T", self.add_text),
+                     ("Blur box", "B", self.add_blur),
+                     ("Marker", "M", self.add_marker), None,
+                     ("Video track", "", lambda: self.add_track("v")),
+                     ("Audio track", "", lambda: self.add_track("a"))])
+        menu("Clip", [("Split at playhead", "Ctrl+B", self.split),
+                      ("Trim start to playhead", "Q", lambda: self.trim_to_playhead("left")),
+                      ("Trim end to playhead", "W", lambda: self.trim_to_playhead("right")),
+                      ("Link / unlink", "", self.toggle_link), None,
+                      ("Add / remove a transition", "Ctrl+T", self.add_transition),
+                      ("Freeze frame", "Shift+F", self.freeze_frame), None,
+                      ("Auto volume", "", self.auto_volume),
+                      ("Cut out pauses…", "", self.cut_pauses), None,
                       ("Mark in", "I", self.set_start), ("Mark out", "O", self.set_end),
-                      ("Clear marks", "", self.clear_marks)])
-        menu("Timeline", [("Add video track", "", lambda: self.add_track("v")),
-                          ("Add audio track", "", lambda: self.add_track("a")), None,
-                          ("Zoom in", "+", lambda: self.zoom(1.5)),
-                          ("Zoom out", "−", lambda: self.zoom(1 / 1.5)),
-                          ("Zoom to fit", "Shift+Z", self.zoom_fit),
-                          ("Zoom to the selection", "Z", self.zoom_sel), None,
-                          ("Set a marker", "M", self.add_marker),
-                          ("Copy markers as chapters", "", self.copy_chapters), None,
-                          ("Project settings…", "", self.change_settings), None,
-                          ("check", "Snapping", "N", self.snap),
-                          ("check", "Ripple all tracks", "", self.ripple_all, self.save_ripple),
-                          ("check", "Loop playback", "", self.loop),
-                          ("check", "Mute preview", "", self.mute, self.restart_if_playing)])
+                      ("Clear marks", "", self.clear_marks),
+                      ("Cut out the marked part", "Ctrl+Shift+X", self.cut_marked),
+                      ("Keep only the marked part", "", lambda: self.cut_marked(True))])
+        menu("Captions", [("Auto captions…", "", self.auto_captions),
+                          ("Edit all captions…", "", self.edit_captions), None,
+                          ("Import captions (.srt, .vtt)…", "", lambda: self.add_media(
+                              filedialog.askopenfilenames(initialdir=self.last_dir, filetypes=[
+                                  ("Captions", " ".join("*" + e for e in sorted(SUB_EXT)))]) or [])),
+                          ("Export captions (.srt)…", "", self.export_subtitles), None,
+                          ("Copy markers as chapters", "", self.copy_chapters)])
+        self.view_menu = menu("View", [("Zoom in", "+", lambda: self.zoom(1.5)),
+                                       ("Zoom out", "−", lambda: self.zoom(1 / 1.5)),
+                                       ("Zoom to fit", "Shift+Z", self.zoom_fit),
+                                       ("Zoom to the selection", "Z", self.zoom_sel), None,
+                                       ("check", "Loop playback", "", self.loop),
+                                       ("check", "Mute preview", "", self.mute, self.restart_if_playing)])
         menu("Help", [("Keyboard shortcuts", "F1", self.show_shortcuts)])
 
         self.export_btn = self.btn(bar, "Export", self.export, style="Small.Accent.TButton",
                                    tip="Export video  (Ctrl+E)")
         self.export_btn.pack(side="right")
-        self.outsize = tk.StringVar()
-        self.outsize.trace_add("write", lambda *a: self.on_outsize())
-        out_entry = ttk.Entry(bar, textvariable=self.outsize, width=10, style="Small.TEntry")
-        out_entry.pack(side="right", padx=(4, 14))
-        out_entry.bind("<Return>", lambda e: self.root.focus_set())
-        out_entry.bind("<FocusIn>", lambda e: setattr(self, "size_before", self.snapshot()))
-        out_entry.bind("<FocusOut>", lambda e: self.size_before and self.add_undo(self.size_before))
-        self.size_before = None
-        Tip(out_entry, "Output size, e.g. 1080x1920. Blank = crop size")
-        ttk.Label(bar, text="Size", style="Muted.TLabel").pack(side="right")
+        self.format_btn = self.btn(bar, "", self.change_settings, style="Quiet.TButton",
+                                   tip="Resolution and frame rate of the project")
+        self.format_btn.pack(side="right", padx=(0, 10))
+        self.crop_btn = self.btn(bar, "Crop", self.toggle_crop, style="Quiet.TButton",
+                                 tip="Crop the whole video, or give it another shape  (C)")
+        self.crop_btn.pack(side="right", padx=(0, 2))
+        bar.bind("<Configure>", lambda e: self.show_format())
+        # shown while cropping
+        self.crop_box = ttk.Frame(self.root, style="Panel.TFrame", padding=(12, 4))
+        self.menu_bar = bar
         self.ratio = tk.StringVar(value="Free")
         self.ratio_was = "Free"
         self.ratio.trace_add("write", lambda *a: self.root.after_idle(
             lambda: setattr(self, "ratio_was", self.ratio.get())))
-        cb = ttk.Combobox(bar, textvariable=self.ratio, values=list(RATIOS), width=5,
+        ttk.Label(self.crop_box, text="Shape", style="PanelMuted.TLabel").pack(side="left")
+        cb = ttk.Combobox(self.crop_box, textvariable=self.ratio, values=list(RATIOS), width=5,
                           state="readonly", takefocus=False, style="Small.TCombobox")
-        cb.pack(side="right", padx=(4, 12))
+        cb.pack(side="left", padx=(6, 12))
         cb.bind("<<ComboboxSelected>>", lambda e: self.pick_ratio())
-        ttk.Label(bar, text="Crop", style="Muted.TLabel").pack(side="right")
+        ttk.Label(self.crop_box, text="Output size", style="PanelMuted.TLabel").pack(side="left")
+        self.outsize = tk.StringVar()
+        self.outsize.trace_add("write", lambda *a: self.on_outsize())
+        out_entry = ttk.Entry(self.crop_box, textvariable=self.outsize, width=10, style="Small.TEntry")
+        out_entry.pack(side="left", padx=(6, 10))
+        out_entry.bind("<Return>", lambda e: self.root.focus_set())
+        out_entry.bind("<FocusIn>", lambda e: setattr(self, "size_before", self.snapshot()))
+        out_entry.bind("<FocusOut>", lambda e: self.size_before and self.add_undo(self.size_before))
+        self.size_before = None
+        Tip(out_entry, "For example 1080x1920. Empty = as big as the crop box")
+        self.btn(self.crop_box, "Whole frame", self.uncrop, style="Label.ToolText.TButton",
+                 tip="Back to the whole picture").pack(side="left")
+        self.btn(self.crop_box, "Done", self.toggle_crop, style="Small.Accent.TButton").pack(side="right")
+
+    def cropped(self):
+        """True when the export is not simply the whole project frame."""
+        return bool(self.vw) and (tuple(round(v) for v in self.crop) != (0, 0, self.vw, self.vh)
+                                  or self.output_dims() != (self.vw, self.vh))
+
+    def toggle_crop(self):
+        """C: the crop box can be moved and resized only while this is on, so it never gets in the
+        way of the clips."""
+        if not self.crop_on and not self.vw:
+            return
+        self.pause()
+        self.crop_on = not self.crop_on
+        if self.crop_on:
+            self.crop_box.pack(fill="x", padx=6, pady=(0, 4), after=self.menu_bar)
+            self.status.config(text="Drag the box or its corners   ·   C or Esc when you are done")
+        else:
+            self.root.focus_set()
+            self.crop_box.pack_forget()
+            self.status.config(text="")
+        self.redraw()
+        self.show_format()
+
+    def uncrop(self):
+        before = self.snapshot()
+        self.root.focus_set()
+        self.ratio.set("Free")
+        self.outsize.set("")
+        self.crop = [0, 0, self.vw, self.vh]
+        self.redraw()
+        self.show_format()
+        self.add_undo(before)
+
+    def show_format(self):
+        """Project resolution and crop, on their buttons in the menu bar."""
+        text = f"{self.vw} x {self.vh}   ·   {round(self.pfps, 2):g} fps" if self.vw else ""
+        if self.menu_bar.winfo_width() < 900 * self.root.winfo_fpixels("1i") / 96:
+            text = ""   # too narrow; it can be changed in the File menu
+        if text != self.format_btn.cget("text"):
+            self.format_btn.config(text=text)
+        w, h = self.output_dims() if self.vw else (0, 0)
+        text = f"Crop  {w} x {h}" if self.cropped() else "Crop"
+        style = "QuietOn.TButton" if self.crop_on or self.cropped() else "Quiet.TButton"
+        if (text, style) != (self.crop_btn.cget("text"), str(self.crop_btn.cget("style"))):
+            self.crop_btn.config(text=text, style=style)
+
+    def escape(self):
+        if self.crop_on:
+            self.toggle_crop()
+        else:
+            self.select(set())
 
     def save_ripple(self):
         self.settings["ripple_all"] = self.ripple_all.get()
@@ -3034,6 +3203,7 @@ class App:
         ShortcutsDialog(self)
 
     def build_ui(self):
+        self.crop_on = False   # cropping: the box in the preview can be dragged
         self.snap = tk.BooleanVar(value=True)
         self.loop = tk.BooleanVar(value=True)
         self.mute = tk.BooleanVar(value=False)
@@ -3044,11 +3214,11 @@ class App:
         st = ttk.Frame(self.root, style="Panel.TFrame", padding=(10, 4))
         st.pack(side="bottom", fill="x", padx=6, pady=(4, 6))
         self.prog = ttk.Progressbar(st, length=160, maximum=100)
-        self.prog.pack(side="left")
+        self.prog_shown = False
         self.cap_btn = self.btn(st, "Cancel captions", self.cancel_captions,
                                 style="ToolText.TButton")   # shown while captions are made
         self.status = ttk.Label(st, text=DETECTING, style="PanelMuted.TLabel")
-        self.status.pack(side="left", padx=10)
+        self.status.pack(side="left", padx=(2, 10))
         self.cap_proc = None   # None = idle, False = starting, a Popen while whisper runs
         self.cap_cancel = False
         self.done_box = ttk.Frame(st, style="Panel.TFrame")   # after an export
@@ -3075,11 +3245,14 @@ class App:
         self.cv.bind("<B1-Motion>", self.on_drag)
         self.cv.bind("<ButtonRelease-1>", self.on_release)
         self.cv.bind("<Motion>", self.on_hover)
+        self.empty_hover = False
+        self.cv.bind("<Leave>", lambda e: self.empty_hover and (
+            setattr(self, "empty_hover", False), self.redraw()))
 
         panel = ttk.Frame(self.paned, style="Panel.TFrame", padding=(6, 4, 6, 6))
         self.paned.add(panel, minsize=170, stretch="never")
-        self.root.after(100, lambda: self.paned.sash_place(
-            0, 0, max(120, self.paned.winfo_height() - panel.winfo_reqheight() - 40)))
+        self.tl_panel, self.placed = panel, False
+        self.paned.bind("<Configure>", self.place_panes)
 
         # one toolbar row: transport, edit tools, track tools, view toggles
         tb = ttk.Frame(panel, style="Panel.TFrame")
@@ -3095,23 +3268,29 @@ class App:
         self.time_lbl.bind("<Button-1>", lambda e: self.type_time())
         Tip(self.time_lbl, "Click to type a time to go to  (G)")
         self.sep(tb)
-        for text, cmd, tip in (("In", self.set_start, "Mark in  (I)"),
-                               ("Out", self.set_end, "Mark out  (O)"),
-                               ("Clear", self.clear_marks, "Clear in / out marks")):
-            self.btn(tb, text, cmd, style="ToolText.TButton", tip=tip).pack(side="left", padx=(0, 2))
+        self.labelled = [   # (button, its label); only the icons when the window is narrow
+            self.tool_text(tb, "add", "Import", self.add_media, "Import videos, pictures or sound  (Ctrl+I)"),
+            self.tool_text(tb, "text", "Text", self.add_text, "Add text at the playhead  (T)"),
+            self.tool_text(tb, "captions", "Captions", self.auto_captions,
+                           "Turn speech into captions")]
         self.sep(tb)
         self.tool(tb, "cut", self.split, "Split at playhead  (Ctrl+B)")
         self.tool(tb, "delete", self.delete_sel, "Delete  (Del)")
-        self.tool(tb, "ripple", lambda: self.delete_sel(True), "Ripple delete, closes the gap  (Shift+Del)")
-        self.tool(tb, "link", self.toggle_link, "Link / unlink selected clips")
+        self.tool(tb, "ripple", lambda: self.delete_sel(True), "Delete and close the gap  (Shift+Del)")
+        self.tool(tb, "link", self.toggle_link, "Link / unlink picture and sound")
         self.sep(tb)
         self.tool(tb, "undo", self.undo, "Undo  (Ctrl+Z)")
-        self.tool(tb, "redo", self.redo, "Redo  (Ctrl+Y)")
-        self.sep(tb)
-        self.tool(tb, "video", lambda: self.add_track("v"), "Add video track")
-        self.tool(tb, "music", lambda: self.add_track("a"), "Add audio track")
-        self.tool(tb, "add", self.add_media, "Import media  (Ctrl+I)")
-        self.tool(tb, "text", self.add_text, "Add text at the playhead  (T)")
+        self.redo_btn = self.tool(tb, "redo", self.redo, "Redo  (Ctrl+Y)")
+        self.marks_box = ttk.Frame(tb, style="Panel.TFrame")
+        self.marks_box.pack(side="left")
+        self.sep(self.marks_box)
+        for text, cmd, tip in (("In", self.set_start, "Mark in: export and loop from here  (I)"),
+                               ("Out", self.set_end, "Mark out: export and loop to here  (O)"),
+                               ("Clear", self.clear_marks, "Clear the in and out marks")):
+            self.btn(self.marks_box, text, cmd, style="ToolText.TButton", tip=tip).pack(
+                side="left", padx=(0, 2))
+        self.tb_width = 0
+        tb.bind("<Configure>", lambda e: self.fit_toolbar(tb, e.width))
 
         for w in (self.btn(tb, ICON["fit"], self.zoom_fit, style="Tool.TButton",
                            tip="Zoom to fit  (Shift+Z)"),
@@ -3120,7 +3299,8 @@ class App:
                   self.btn(tb, ICON["zout"], lambda: self.zoom(1 / 1.5), style="Tool.TButton",
                            tip="Zoom out  (−)")):
             w.pack(side="right")
-        ttk.Separator(tb, orient="vertical").pack(side="right", fill="y", padx=8, pady=3)
+        self.right_sep = ttk.Separator(tb, orient="vertical")
+        self.right_sep.pack(side="right", fill="y", padx=8, pady=3)
         self.pvol = tk.DoubleVar(value=self.settings.get("preview_volume", 100))
         self.vol_cv = tk.Canvas(tb, width=64, height=24, bg=PANEL, highlightthickness=0,
                                 cursor="hand2")
@@ -3139,9 +3319,11 @@ class App:
         self.range_lbl = ttk.Label(tb, text="", style="PanelMuted.TLabel", font=SMALL_FONT)
         self.range_lbl.pack(side="right", padx=(0, 8))
 
-        self.hs = ttk.Scrollbar(panel, orient="horizontal", command=self.on_hscroll)
+        self.hs = ttk.Scrollbar(panel, orient="horizontal", command=self.on_hscroll,
+                                style="Panel.Horizontal.TScrollbar")
         self.hs.pack(side="bottom", fill="x", pady=(2, 0))
-        self.vs = ttk.Scrollbar(panel, orient="vertical", command=self.on_vscroll)
+        self.vs = ttk.Scrollbar(panel, orient="vertical", command=self.on_vscroll,
+                                style="Panel.Vertical.TScrollbar")
         self.vs.pack(side="right", fill="y", padx=(2, 0))
         self.tl = tk.Canvas(panel, height=self.rows()[-1][3] + 40, bg=LANE, highlightthickness=0)
         self.tl.pack(fill="both", expand=True)
@@ -3167,6 +3349,62 @@ class App:
         self.root.bind_class("TCombobox", "<<ComboboxSelected>>", self.on_picked)
         self.update_range()
         self.setup_dnd()
+
+    def open_window(self):
+        """Size and place of the window: as it was left, when that is still on a screen."""
+        root, sw, sh = self.root, self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+        w, h = min(1500, int(sw * 0.86)), min(1000, int(sh * 0.86))
+        x, y = (sw - w) // 2, (sh - h) // 3
+        saved = self.settings.get("window")
+        saved = saved if isinstance(saved, dict) else {}
+        try:
+            w1, h1, x1, y1 = (int(v) for v in saved["place"])
+            get = ctypes.windll.user32.GetSystemMetrics   # all screens together
+            left, top, wide, high = (get(n) for n in (76, 77, 78, 79))
+            if w1 >= 820 and h1 >= 600 and left - 50 <= x1 <= left + wide - 200 and \
+                    top - 20 <= y1 <= top + high - 200:
+                w, h, x, y = min(w1, wide), min(h1, high), x1, y1
+        except (KeyError, TypeError, ValueError, AttributeError):
+            pass
+        root.geometry(f"{w}x{h}+{x}+{y}")
+        if saved.get("maximized"):
+            root.state("zoomed")
+
+    def place_panes(self, e=None):
+        """Once the window has its size: the preview gets most of it, or what the user gave it."""
+        if self.placed or self.paned.winfo_height() < 300 or not self.root.winfo_ismapped():
+            return
+        if abs(self.hpane.winfo_width() - self.paned.winfo_width()) > 4:   # not laid out yet
+            self.root.after(20, self.place_panes)
+            return
+        self.placed = True
+        saved = self.settings.get("window")
+        saved = saved if isinstance(saved, dict) else {}
+        h, w = self.paned.winfo_height(), self.paned.winfo_width()
+
+        def share(key, usual, low, high):
+            v = saved.get(key)
+            return min(max(v if isinstance(v, (int, float)) else usual, low), high)
+
+        def place():
+            self.paned.sash_place(0, 0, round(h * share("split", 0.6, 0.2, 0.85)))
+            self.hpane.sash_place(0, round(w * share("side", 1 - 390 / max(w, 1), 0.3, 0.85)), 0)
+        self.root.after_idle(place)
+
+    def keep_window(self):
+        """Remembers the window for next time (called when it closes)."""
+        root = self.root
+        big = root.state() == "zoomed"
+        old = self.settings.get("window")
+        now = {"maximized": big, "place": [root.winfo_width(), root.winfo_height(), root.winfo_x(),
+                                           root.winfo_y()]}
+        if big or root.state() == "iconic":
+            now["place"] = (old if isinstance(old, dict) else {}).get("place")
+        if self.placed:
+            now["split"] = round(self.paned.sash_coord(0)[1] / max(self.paned.winfo_height(), 1), 3)
+            now["side"] = round(self.hpane.sash_coord(0)[0] / max(self.hpane.winfo_width(), 1), 3)
+        self.settings["window"] = now
+        save_settings(self.settings)
 
     def shortcuts(self):
         """[(group, [(keys, what they do, function)])]: the key bindings and the help window. Keys
@@ -3218,7 +3456,8 @@ class App:
                 ("Shift+drag", "On empty timeline: a box around clips", None),
                 ("Ctrl+A", "Select everything", lambda: self.select(c["id"] for c in self.clips)),
                 ("Ctrl+Shift+A", "Select everything from the playhead on", self.select_after),
-                ("Esc", "Deselect", lambda: self.select(set()))]),
+                ("C", "Crop the whole video, or stop cropping", self.toggle_crop),
+                ("Esc", "Deselect; stop cropping", self.escape)]),
             ("Timeline", [
                 ("+ / -", "Zoom in / out", None),
                 ("+", "", lambda: self.zoom(1.5)), ("-", "", lambda: self.zoom(1 / 1.5)),
@@ -3290,28 +3529,35 @@ class App:
     def redraw(self):
         cv = self.cv
         cv.delete("all")
-        if not self.vw:
-            cx, cy = cv.winfo_width() // 2, cv.winfo_height() // 2
-            cv.create_text(cx, cy - 12, text="Open a video to start", fill=FG,
-                           font=("Segoe UI Semibold", 15))
-            cv.create_text(cx, cy + 16, text="Add media puts more videos, images or audio on the "
-                                             "timeline. Drag clips onto V2 to layer them.",
-                           fill=MUTED, font=UI_FONT)
-            return
-        self.layout()
-
+        if self.vw:
+            self.layout()
         if not self.clips:
-            cv.create_rectangle(self.ox, self.oy, self.ox + self.dw, self.oy + self.dh,
-                                fill="#000000", outline="")
-            cv.create_text(self.ox + self.dw / 2, self.oy + self.dh / 2,
-                           text=f"{self.vw} x {self.vh}\nDrop or import media", fill=MUTED,
-                           font=UI_FONT, justify="center")
+            if self.vw:
+                box = self.ox, self.oy, self.ox + self.dw, self.oy + self.dh
+            else:
+                box = 0, 0, cv.winfo_width(), cv.winfo_height()
+            cv.create_rectangle(*box, fill="#000000", outline="")
+            cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+            w = min(max(box[2] - box[0], cv.winfo_width() * 0.6) - 24, 460) / 2
+            over = "white" if self.empty_hover else FG
+            cv.create_rectangle(cx - w, cy - 74, cx + w, cy + 74, dash=(6, 4), fill="#000000",
+                                outline=ACCENT if self.empty_hover else BORDER)
+            cv.create_text(cx, cy - 34, text=ICON["add"], fill=ACCENT, font=(ICON_FONT, 20))
+            cv.create_text(cx, cy + 8, text="Drop videos, pictures or music here", fill=over,
+                           font=("Segoe UI Semibold", 12), width=2 * w - 16, justify="center")
+            cv.create_text(cx, cy + 40, text="or click to choose files", fill=MUTED, font=UI_FONT)
         elif self.frame is not None:
-            key = (self.frame, self.dw, self.dh)   # the picture itself: an id can be used again
+            key = (self.frame, self.dw, self.dh, self.crop_on, *(round(v) for v in self.crop))
+            # compared by the picture itself: an id can be used again
             if self.photo_key is None or key[0] is not self.photo_key[0] or key[1:] != self.photo_key[1:]:
                 img = self.frame
                 if img.size != (self.dw, self.dh):
                     img = img.resize((self.dw, self.dh), Image.BILINEAR)
+                x, y, w, h = (round(v * self.s) for v in self.crop)
+                if w < self.dw - 1 or h < self.dh - 1:   # what is cropped away
+                    dark = img.point([round(v * (0.35 if self.crop_on else 0.15)) for v in range(256)] * 3)
+                    dark.paste(img.crop((x, y, x + w, y + h)), (x, y))
+                    img = dark
                 self.frame_photo = ImageTk.PhotoImage(img)
                 self.photo_key = key
             cv.create_image(self.ox, self.oy, image=self.frame_photo, anchor="nw")
@@ -3319,12 +3565,8 @@ class App:
         x, y, w, h = self.crop
         x1, y1 = self.to_cv(x, y)
         x2, y2 = self.to_cv(x + w, y + h)
-        L, T, R, B = self.ox, self.oy, self.ox + self.dw, self.oy + self.dh
-        for r in ((L, T, R, y1), (L, y2, R, B), (L, y1, x1, y2), (x2, y1, R, y2)):
-            if r[2] > r[0] and r[3] > r[1]:
-                cv.create_rectangle(*r, fill="black", stipple="gray50", outline="")
 
-        tgt = self.preview_target()
+        tgt = None if self.crop_on else self.preview_target()
         if tgt:   # on-screen transform box of the selected clip (drag inside / corners)
             pts = self.clip_corners(tgt)
             cv.create_polygon(*[v for p in pts for v in p], outline="#ffffff", fill="", width=1,
@@ -3335,6 +3577,8 @@ class App:
             cx, cy = self.to_cv(*self.clip_geom(tgt)[:2])
             cv.create_line(cx - 7, cy, cx + 8, cy, fill="#ffffff")
             cv.create_line(cx, cy - 7, cx, cy + 8, fill="#ffffff")
+        if not self.crop_on:
+            return
         cv.create_rectangle(x1, y1, x2, y2, outline=ACCENT, width=2)
         for hx, hy in ((x1, y1), (x2, y1), (x1, y2), (x2, y2)):
             cv.create_rectangle(hx - HANDLE, hy - HANDLE, hx + HANDLE, hy + HANDLE,
@@ -3614,7 +3858,7 @@ class App:
                 m[0] += d if m[0] >= t - 1e-3 else 0.0
 
     def freeze_frame(self, seconds=2.0):
-        """Edit > Freeze frame: the picture at the playhead stands still for a while."""
+        """Clip > Freeze frame: the picture at the playhead stands still for a while."""
         c = next((c for c in self.under_playhead() if self.is_video(c) and not self.offline(c)), None)
         if not c:
             self.status.config(text="Put the playhead inside a video first")
@@ -3661,7 +3905,7 @@ class App:
         return [(k, i) for k in "va" for i in range(len(self.tracks(k))) if not self.locked(k, i)]
 
     def cut_marked(self, keep=False):
-        """Edit > Cut out the marked part: everything between the in and out marks goes, on all
+        """Clip > Cut out the marked part: everything between the in and out marks goes, on all
         tracks; with keep, everything else does."""
         s, e = self.render_range()
         end = self.tl_end()
@@ -3721,7 +3965,7 @@ class App:
                            ("   ·   some were too quiet to measure" if done and len(done) < count else ""))
 
     def cut_pauses(self):
-        """Edit > Cut out pauses: finds the quiet parts of the selected sound."""
+        """Clip > Cut out pauses: finds the quiet parts of the selected sound."""
         clips = self.sounds_of([c for c in self.clips if c["id"] in self.sel])
         if not clips:
             messagebox.showinfo("Cut out pauses", "Select a clip with sound first.")
@@ -4074,7 +4318,7 @@ class App:
                           ("slow_zoom", "Slow zoom", -60, 60, 1, "{:+.0f}%", True)])],
         "c": [("Caption", []),
               ("Look", [("outline", "Outline", 0, 300, 1, "{:.0f}%", True),
-                        ("box", "Background", 0, 100, 0.5, "{:.0f}%", True)]),
+                        ("box", "Box behind", 0, 100, 0.5, "{:.0f}%", True)]),
               ("Transform", [("zoom", "Size", 0.2, 4.0, 0.005, "{:.3f}", True),
                              ("pos_x", "Position X", -10000, 10000, 1, "{:.0f}", False),
                              ("pos_y", "Position Y", -10000, 10000, 1, "{:.0f}", False),
@@ -4096,7 +4340,7 @@ class App:
 
     def build_inspector(self):
         box = ttk.Frame(self.hpane, style="Panel.TFrame", padding=(12, 8, 4, 8))
-        self.hpane.add(box, minsize=280, width=380, stretch="never")
+        self.hpane.add(box, minsize=330, width=390, stretch="never")
         self.insp_kind = "v"          # tab shown: "v" (video / image), "a" or "c" (caption)
         self.insp_focus = None        # id of the clip last clicked
         self.insp_before = self.insp_job = self.insp_sig = self.insp_shown = None
@@ -4117,7 +4361,8 @@ class App:
         wrap = ttk.Frame(box, style="Panel.TFrame")
         wrap.pack(fill="both", expand=True)
         self.insp_cv = tk.Canvas(wrap, bg=PANEL, highlightthickness=0, width=300)
-        sb = ttk.Scrollbar(wrap, orient="vertical", command=self.insp_cv.yview)
+        sb = ttk.Scrollbar(wrap, orient="vertical", command=self.insp_cv.yview,
+                           style="Panel.Vertical.TScrollbar")
         self.insp_cv.configure(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y")
         self.insp_cv.pack(side="left", fill="both", expand=True)
@@ -4180,7 +4425,7 @@ class App:
                     cols = ttk.Frame(body, style="Panel.TFrame")
                     cols.grid(row=r, column=1, columnspan=3, sticky="w", pady=2)
                     for key, text in (("text_color", "Text"), ("outline_color", "Outline"),
-                                      ("box_color", "Background")):
+                                      ("box_color", "Box")):
                         sw = Swatch(cols, f"{text} colour", lambda v, k=key: self.pick_look(k, v))
                         sw.pack(side="left")
                         ttk.Label(cols, text=text, style="PanelMuted.TLabel", font=SMALL_FONT).pack(
@@ -4717,6 +4962,12 @@ class App:
                       rows[len(self.vtracks) - 1][3] - 1, fill=MUTED)
 
         where = {r[:2]: r[2:] for r in rows}
+        if not self.clips and not self.drop:
+            for (kind, i), text in ((("v", 0), "Videos, pictures and text go here"),
+                                    (("a", 0), "Sound and music go here")):
+                y0, y1 = where[kind, i]
+                c.create_text(HEAD_W + 14, (y0 + y1) / 2, anchor="w", text=text, fill="#5f5f6e",
+                              font=UI_FONT)
         for cl in self.clips:
             x0, x1 = self.t2x(cl["start"]), self.t2x(cl["start"] + cl["dur"])
             if x1 < HEAD_W or x0 > w:
@@ -4857,8 +5108,8 @@ class App:
                     c.tag_lower(c.create_rectangle(*c.bbox(i), fill=BG, outline=""), i)
         c.create_rectangle(0, 0, HEAD_W, RULER_H, fill=HEAD_BG, outline="")
         c.create_line(0, RULER_H - 1, w, RULER_H - 1, fill=BORDER)
-        c.create_text(10, RULER_H // 2, anchor="w", text=fmt_time(self.cur), fill=FG,
-                      font=("Consolas", 10), tags="tc")
+        c.create_text(10, RULER_H // 2, anchor="w", text="+  Track", fill=MUTED,
+                      font=SMALL_FONT)
         self.draw_playhead()
         self.update_scrollbar()
 
@@ -4956,7 +5207,6 @@ class App:
     def draw_playhead(self):
         c = self.tl
         c.delete("ph")
-        c.itemconfig("tc", text=fmt_time(self.cur))
         x = self.t2x(self.cur)
         if not self.clips or x < HEAD_W:
             return
@@ -5072,6 +5322,14 @@ class App:
             self.hover = hover
             self.draw_timeline_soon()
 
+    def track_adder(self, e):
+        menu = tk.Menu(self.root, tearoff=0, bg=FIELD, fg=FG, activebackground=ACCENT,
+                       activeforeground="white", bd=0, font=UI_FONT)
+        menu.add_command(label="Add a video track  (for layers, text, pictures)",
+                         command=lambda: self.add_track("v"))
+        menu.add_command(label="Add an audio track", command=lambda: self.add_track("a"))
+        menu.tk_popup(e.x_root, e.y_root)
+
     def on_tl_press(self, e):
         SlideField.finish()
         self.root.focus_set()
@@ -5080,6 +5338,9 @@ class App:
         if r:
             self.tdrag = {"mode": "height", "kind": r[0], "i": r[1], "y": e.y,
                           "h0": r[3] - r[2], "before": self.snapshot()}
+            return
+        if e.y < RULER_H and e.x < HEAD_W:
+            self.track_adder(e)
             return
         if not self.clips:
             return
@@ -5525,7 +5786,7 @@ class App:
                     if cp(c, "hide") == "Blur":   # 4:4:4: colours are blurred as far as brightness
                         how = f"format=yuv444p,avgblur={size}:{on},avgblur={size}:{on}"
                     else:
-                        how = (f"scale={max(1, round(w / size))}:{max(1, round(h / size))}:flags=area,"
+                        how = (f"format=yuv444p,scale={max(1, round(w / size))}:{max(1, round(h / size))}:flags=area,"
                                f"scale={w}:{h}:flags=neighbor")
                     t = f"{ti}_{k}"
                     parts += [f"{vout}split[ba{t}][bb{t}]",
@@ -5623,12 +5884,15 @@ class App:
         return out
 
     def fit_size(self, c, W, H):
-        """Size of a clip's picture (after its cropping) in a W x H render: fit, times its zoom."""
+        """Size of a clip's picture (after its cropping) in a W x H render: fit, times its zoom.
+        Worked out in the project's own size, so a clip that fills the frame also fills a small
+        preview, whose shape is a pixel off."""
         iw, ih = (self.media.get(c["path"]) or {}).get("size") or (self.vw or W, self.vh or H)
         iw *= max(1 - (cp(c, "crop_l") + cp(c, "crop_r")) / 100, 0.02)
         ih *= max(1 - (cp(c, "crop_t") + cp(c, "crop_b")) / 100, 0.02)
-        r = min(W / iw, H / ih) * cp(c, "zoom")
-        return max(2, round(iw * r / 2) * 2), max(2, round(ih * r / 2) * 2)
+        vw, vh = (self.vw, self.vh) if self.vw else (W, H)
+        r = min(vw / iw, vh / ih) * cp(c, "zoom")
+        return max(2, round(iw * r * W / vw / 2) * 2), max(2, round(ih * r * H / vh / 2) * 2)
 
     def see_through(self, c):
         """True when something under the clip can show through its picture."""
@@ -6087,7 +6351,7 @@ class App:
         elif kind == "cap":
             self.status.config(text=msg[1])
             if msg[2] is not None:
-                self.prog["value"] = msg[2] * 100
+                self.progress(msg[2])
         elif kind == "volumes":
             if msg[1] == self.project_no:
                 self.set_volumes(msg[2], msg[3])
@@ -6096,7 +6360,7 @@ class App:
         elif kind == "capdone":
             self.finish_captions(msg[1], msg[2])
         elif kind == "progress":
-            self.prog["value"] = msg[1] * 100
+            self.progress(msg[1])
             self.export_done = done = msg[1]
             text, gone = f"Exporting...  {done:.0%}", time.monotonic() - self.export_t0
             if done > 0.02 and gone > 3:
@@ -6738,20 +7002,23 @@ class App:
         return abs(x) <= w / 2 and abs(y) <= h / 2
 
     def hit(self, ex, ey):
-        """What a click on the preview grabs: the selected clip's corners (scale), the crop
-        corners, the topmost clip's picture under the mouse (move), or the crop box's edge
-        (move the crop)."""
+        """What a click on the preview grabs. While cropping: the crop box's corners (resize) or the
+        box itself (move). Else the selected clip's corners (scale) or the topmost clip's picture
+        under the mouse (move)."""
+        if self.crop_on:
+            x, y, w, h = self.crop
+            for sx, sy, ax, ay in ((x, y, x + w, y + h), (x + w, y, x, y + h),
+                                   (x, y + h, x + w, y), (x + w, y + h, x, y)):
+                px, py = self.to_cv(sx, sy)
+                if abs(ex - px) <= HANDLE + 5 and abs(ey - py) <= HANDLE + 5:
+                    return "resize", (ax, ay)
+            (x1, y1), (x2, y2) = self.to_cv(x, y), self.to_cv(x + w, y + h)
+            return ("move" if x1 - 5 <= ex <= x2 + 5 and y1 - 5 <= ey <= y2 + 5 else None), None
         tgt = self.preview_target()
         if tgt:
             for px, py in self.clip_corners(tgt):
                 if abs(ex - px) <= HANDLE + 3 and abs(ey - py) <= HANDLE + 3:
                     return "scale", tgt
-        x, y, w, h = self.crop
-        for sx, sy, ax, ay in ((x, y, x + w, y + h), (x + w, y, x, y + h),
-                               (x, y + h, x + w, y), (x + w, y + h, x, y)):
-            px, py = self.to_cv(sx, sy)
-            if abs(ex - px) <= HANDLE + 3 and abs(ey - py) <= HANDLE + 3:
-                return "resize", (ax, ay)
         # the topmost clip under the mouse, even when another one is selected: a selected clip
         # underneath (often the full-frame video) must not swallow clicks on what's on top
         if not self.player and self.clips:
@@ -6759,14 +7026,15 @@ class App:
             for c in reversed(self.visible_layers(t)):
                 if self.in_clip(c, ex, ey):
                     return "clip", c
-        x1, y1 = self.to_cv(x, y)
-        x2, y2 = self.to_cv(x + w, y + h)
-        if ((abs(ex - x1) <= 5 or abs(ex - x2) <= 5) and y1 - 5 <= ey <= y2 + 5) or \
-                ((abs(ey - y1) <= 5 or abs(ey - y2) <= 5) and x1 - 5 <= ex <= x2 + 5):
-            return "move", None
         return None, None
 
     def on_hover(self, e):
+        if not self.clips and not self.crop_on:
+            self.cv.config(cursor="hand2")
+            if not self.empty_hover:
+                self.empty_hover = True
+                self.redraw()
+            return
         if not self.vw or self.drag:
             return
         kind, _ = self.hit(e.x, e.y)
@@ -6776,6 +7044,9 @@ class App:
     def on_press(self, e):
         SlideField.finish()
         self.root.focus_set()
+        if not self.clips and not self.crop_on:
+            self.add_media()
+            return
         if not self.vw:
             return
         kind, obj = self.hit(e.x, e.y)
@@ -7002,10 +7273,21 @@ class App:
         self.cap_found, self.cap_project = [], self.project_no
         self.cap_proc = False   # running (a Popen while whisper works)
         self.cap_cancel = False
-        self.cap_btn.pack(side="left", padx=(0, 10))
-        self.prog["value"] = 0
+        self.cap_btn.pack(side="left", padx=(0, 10), before=self.status)
+        self.progress(0)
         threading.Thread(target=self.run_captions, args=(jobs, lang, model, max_chars),
                          daemon=True).start()
+
+    def progress(self, part):
+        """The bar in the status bar: part 0-1 done, None = nothing is running (hidden)."""
+        if part is not None:
+            self.prog["value"] = part * 100
+        if (part is not None) != self.prog_shown:
+            self.prog_shown = part is not None
+            if self.prog_shown:
+                self.prog.pack(side="left", before=self.status, padx=(0, 10))
+            else:
+                self.prog.pack_forget()
 
     def cancel_captions(self):
         self.cap_cancel = True
@@ -7258,12 +7540,12 @@ class App:
         return sorted([c for c in caps if "words" in c] or caps, key=lambda c: (c["start"], c["track"]))
 
     def export_subtitles(self, path=None):
-        """File > Export captions: an .srt for YouTube and other players, from the in mark on."""
+        """Captions > Export captions: an .srt for YouTube and other players, from the in mark on."""
         rs, re = self.render_range()
         caps = [(max(c["start"], rs) - rs, min(c["start"] + c["dur"], re) - rs, shown_text(c))
                 for c in self.caption_list() if c["start"] < re and c["start"] + c["dur"] > rs]
         if not caps:
-            messagebox.showinfo("Export captions", "There are no captions. Make some with Edit > Auto "
+            messagebox.showinfo("Export captions", "There are no captions. Make some with Captions > Auto "
                                                    "captions, or import an .srt file.")
             return False
         path = path or filedialog.asksaveasfilename(
@@ -7311,7 +7593,7 @@ class App:
                 "start": start, "inp": 0.0, "dur": dur, "link": None}
 
     def add_blur(self, at=None, track=None):
-        """Edit > Add blur box: hides a part of the picture, for as long as the video under it."""
+        """Add > Blur box: hides a part of the picture, for as long as the video under it."""
         t = self.cur if at is None else at
         under = [c["start"] + c["dur"] - t for c in self.clips if self.ikind(c) == "v"
                  and c["start"] <= t < c["start"] + c["dur"]]
@@ -7353,7 +7635,7 @@ class App:
         n = self.add_captions(found) if ok or err else 0   # also what was done before a failure
         self.cap_proc = None
         self.cap_btn.pack_forget()
-        self.prog["value"] = 100 if ok else 0
+        self.progress(None)
         if ok:
             self.status.config(text=f"{n} captions made   ·   click one to fix its text or change its "
                                     f"look" if n else "No speech was found")
@@ -7536,7 +7818,7 @@ class App:
         self.export_args = (out, settings, codec, kbps)
         self.export_out, self.export_part = out, str(part)
         self.cancelled = False
-        self.prog["value"] = 0
+        self.progress(0)
         self.export_btn.config(text="Cancel export")
         self.export_t0, self.export_done = time.monotonic(), 0.0
         self.done_box.pack_forget()
@@ -7631,18 +7913,16 @@ class App:
                 os.remove(self.export_part)
             except OSError:
                 pass
+        self.progress(None)
         if ok:
-            self.prog["value"] = 100
             size = os.path.getsize(self.export_out) / 1048576
             self.show_done(f"Done!  {Path(self.export_out).name}   ·   {size:.1f} MB   ·   took "
                            f"{fmt_time(time.monotonic() - self.export_t0)[:-3]}")
             self.root.bell()
             flash_window(self.root)
         elif self.cancelled:
-            self.prog["value"] = 0
             self.status.config(text="Export cancelled")
         else:
-            self.prog["value"] = 0
             self.status.config(text="Export failed")
             messagebox.showerror("Export failed", err or "Unknown FFmpeg error")
 
@@ -7745,6 +8025,7 @@ class App:
         return self.state_key() != self.saved_key
 
     def update_title(self):
+        self.show_format()
         name = Path(self.project_path).stem if self.project_path else "Untitled"
         title = f"{name}{' *' if self.is_dirty() else ''}  -  q-edit"
         if self.export_done is not None:   # readable in the taskbar while minimized
@@ -8080,7 +8361,7 @@ class App:
         self.redraw()
 
     def change_settings(self):
-        """Timeline > Project settings: resolution and frame rate."""
+        """File > Project settings: resolution and frame rate."""
         got = ask_settings(self.root, (self.vw, self.vh) if self.vw else size_of(RESOLUTIONS[0]),
                            self.pfps if self.fps_fixed else None)
         if got:
@@ -8128,6 +8409,7 @@ class App:
                 os.remove(self.export_part)   # half a video is no use to anyone
             except (OSError, subprocess.TimeoutExpired):
                 pass
+        self.keep_window()
         self.cancel_captions()   # whisper would go on without a window
         self.clear_recovery()
         if self.recovery_lock:
