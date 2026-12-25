@@ -245,10 +245,9 @@ fn grid<T: Copy + PartialEq>(
             } else if pressed && shift {
                 picked.range(ids, ids[i]);
                 out.changed = true;
-            } else if (pressed && !was) || (r.secondary_clicked() && !was) {
-                picked.only(ids[i]);
-                out.changed = true;
-            } else if r.clicked() && was && !ctrl && !shift && picked.len() > 1 {
+            } else if ((pressed || r.secondary_clicked()) && !was)
+                || (r.clicked() && was && !ctrl && !shift && picked.len() > 1)
+            {
                 picked.only(ids[i]);
                 out.changed = true;
             }

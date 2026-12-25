@@ -16,8 +16,12 @@ use std::path::PathBuf;
 
 /// The window of q-edit, drawn into memory.
 ///
-/// Only one thread at a time has any, since software renderers don't like company.
-pub struct Stage(Harness<'static, Option<App>>, #[expect(dead_code)] ReentrantMutexGuard<'static, ()>);
+/// Without picture() it needs no graphics card. With it, one thread at a time has its turn, as software renderers don't
+/// like company.
+pub struct Stage {
+    harness: Harness<'static, Option<App>>,
+    alone: Option<ReentrantMutexGuard<'static, ()>>,
+}
 
 static ONE: ReentrantMutex<()> = ReentrantMutex::new(());
 
@@ -28,10 +32,8 @@ impl Stage {
     }
     /// With another size and scale (pixels per point).
     pub fn sized(size: Vec2, scale: f32, setup: impl FnOnce(&mut App) + 'static) -> Stage {
-        let alone = ONE.lock();
         let mut setup = Some(setup);
-        let builder =
-            Harness::builder().with_size(size).with_pixels_per_point(scale).with_max_steps(12).wgpu();
+        let builder = Harness::builder().with_size(size).with_pixels_per_point(scale).with_max_steps(12);
         let harness = builder.build_ui_state(
             move |ui, app: &mut Option<App>| {
                 let app = app.get_or_insert_with(|| {
@@ -48,48 +50,66 @@ impl Stage {
             },
             None,
         );
-        let mut s = Stage(harness, alone);
+        let mut s = Stage { harness, alone: None };
         s.run();
         s
     }
     pub fn app(&mut self) -> &mut App {
-        self.0.state_mut().as_mut().expect("made in the first frame")
+        self.harness.state_mut().as_mut().expect("made in the first frame")
     }
     /// Frames until nothing moves any more, or a few if something always does.
     pub fn run(&mut self) {
-        self.0.run_ok();
+        self.harness.run_ok();
     }
     /// The harness, for everything this doesn't have.
     pub fn harness(&mut self) -> &mut Harness<'static, Option<App>> {
-        &mut self.0
+        &mut self.harness
     }
     /// Clicks on the first thing called this.
     pub fn click(&mut self, name: &str) {
-        let found = self.0.query_all_by_label(name).next().map(|n| n.rect().center());
-        let at = found.unwrap_or_else(|| panic!("nothing is called {name:?}"));
-        self.hover(at.x, at.y);
-        for pressed in [true, false] {
-            let (button, modifiers) = (egui::PointerButton::Primary, Modifiers::NONE);
-            self.0.event(egui::Event::PointerButton { pos: at, button, pressed, modifiers });
-            self.0.step();
-        }
+        let at = self.find(name);
+        self.hover(at.0, at.1);
+        self.button(at, true);
+        self.button(at, false);
         self.run();
+    }
+    /// Presses the left button at a place and lets it go at another one, in steps.
+    pub fn drag(&mut self, from: (f32, f32), to: (f32, f32)) {
+        self.hover(from.0, from.1);
+        self.button(from, true);
+        for i in 1..=8 {
+            let at = |a: f32, b: f32| a + (b - a) * i as f32 / 8.0;
+            self.hover(at(from.0, to.0), at(from.1, to.1));
+        }
+        self.button(to, false);
+        self.run();
+    }
+    /// The left button goes down or up.
+    pub fn button(&mut self, at: (f32, f32), pressed: bool) {
+        let (pos, button) = (egui::pos2(at.0, at.1), egui::PointerButton::Primary);
+        self.harness.event(egui::Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE });
+        self.harness.step();
+    }
+    /// The middle of the first thing called this.
+    pub fn find(&mut self, name: &str) -> (f32, f32) {
+        let found = self.harness.query_all_by_label(name).next().map(|n| n.rect().center());
+        found.map(|p| (p.x, p.y)).unwrap_or_else(|| panic!("nothing is called {name:?}"))
     }
     /// Whether something with this name is there.
     pub fn has(&mut self, name: &str) -> bool {
-        self.0.query_all_by_label(name).next().is_some()
+        self.harness.query_all_by_label(name).next().is_some()
     }
     pub fn hover(&mut self, x: f32, y: f32) {
-        self.0.hover_at(egui::pos2(x, y));
-        self.0.step();
+        self.harness.hover_at(egui::pos2(x, y));
+        self.harness.step();
     }
     /// Presses keys and lets them go.
     pub fn key(&mut self, m: Modifiers, key: Key) {
-        self.0.key_press_modifiers(m, key);
+        self.harness.key_press_modifiers(m, key);
         self.run();
     }
     pub fn type_text(&mut self, text: &str) {
-        self.0.event(egui::Event::Text(text.to_owned()));
+        self.harness.event(egui::Event::Text(text.to_owned()));
         self.run();
     }
     /// Renders the window to target/pictures/<name>.png (or the folder in QEDIT_PICTURES).
@@ -100,7 +120,8 @@ impl Stage {
         );
         std::fs::create_dir_all(&dir).expect("a folder for the pictures");
         let file = dir.join(format!("{name}.png"));
-        self.0.render().expect("a picture").save(&file).expect("a file for the picture");
+        self.alone.get_or_insert_with(|| ONE.lock());
+        self.harness.render().expect("a picture").save(&file).expect("a file for the picture");
         file
     }
 }
@@ -124,46 +145,69 @@ pub fn response() -> Response {
     out.expect("one frame ran")
 }
 
-fn media(p: &mut Project, name: &str, kind: MediaKind, secs: f64, sound: bool) -> MediaId {
+/// Where the demo footage of tools/make_demo.py is: the folder in QEDIT_DEMO. Without it the files of the sample
+/// project are missing, which most tests don't mind.
+pub fn demo() -> PathBuf {
+    std::env::var_os("QEDIT_DEMO").map_or_else(|| "C:/Demo".into(), PathBuf::from)
+}
+
+fn media(
+    p: &mut Project,
+    name: &str,
+    kind: MediaKind,
+    secs: f64,
+    (width, height): (u32, u32),
+    fps: u32,
+) -> MediaId {
     let id = MediaId(p.new_id());
+    let sound = AudioStream { rate: 48000, channels: 2, ..Default::default() };
     let info = MediaInfo {
         dur: Time::from_secs(secs),
-        width: if kind == MediaKind::Audio { 0 } else { 1920 },
-        height: if kind == MediaKind::Audio { 0 } else { 1080 },
-        fps: (kind == MediaKind::Video).then(|| Fps::new(30, 1)),
-        codec: if kind == MediaKind::Image { "png".into() } else { "h264".into() },
-        audio: if sound { vec![AudioStream::default()] } else { vec![] },
+        width,
+        height,
+        fps: (fps > 0).then(|| Fps::new(fps, 1)),
+        codec: if fps > 0 { "h264".into() } else { String::new() },
+        audio: if kind == MediaKind::Image { vec![] } else { vec![sound] },
         ..Default::default()
     };
+    let path = demo().join(name);
+    let name = path.file_stem().unwrap_or_default().to_string_lossy().replace('_', " ");
+    let (rel, bin, label, proxy) = (None, None, Label::None, None);
     p.media.push(Media {
         id,
-        path: format!("C:/Media/{name}").into(),
-        rel: None,
-        name: name.into(),
+        path,
+        rel,
+        name,
         kind,
         info,
-        bin: None,
-        label: Label::None,
+        bin,
+        label,
         mark_in: None,
         mark_out: None,
-        proxy: None,
+        proxy,
         offline: false,
     });
     id
 }
 
-/// A project with a bit of everything: videos with their sound, a picture, titles, captions, music, a transition,
-/// markers. Its files don't exist.
+/// A project with a bit of everything, made of the demo footage: videos with their sound, pictures, titles, captions,
+/// a voice, music, transitions, markers.
 pub fn sample() -> Project {
-    let mut p = Project::new(1920, 1080, Fps::new(30, 1), 3, 2);
+    let mut p = Project::new(1920, 1080, Fps::new(30, 1), 3, 3);
     let s = Time::from_secs;
-    let coast = media(&mut p, "Coast road.mp4", MediaKind::Video, 24.0, true);
-    let harbour = media(&mut p, "Harbour at dawn.mp4", MediaKind::Video, 18.0, true);
-    let cafe = media(&mut p, "Café interview.mp4", MediaKind::Video, 41.0, true);
-    let map = media(&mut p, "Map.png", MediaKind::Image, 0.0, false);
-    let music = media(&mut p, "Morning theme.wav", MediaKind::Audio, 95.0, true);
+    let (wide, video) = ((1920, 1080), MediaKind::Video);
+    let dawn = media(&mut p, "dawn_mountains.mp4", video, 12.0, wide, 30);
+    let ocean = media(&mut p, "sunset_ocean.mp4", video, 10.0, wide, 60);
+    let forest = media(&mut p, "forest_fog.mp4", video, 10.0, (1080, 1920), 30);
+    let city = media(&mut p, "city_night.mp4", video, 9.0, wide, 30);
+    let lights = media(&mut p, "northern_lights.mp4", video, 11.0, wide, 30);
+    let clouds = media(&mut p, "above_clouds.mp4", video, 8.0, wide, 30);
+    let dunes = media(&mut p, "dunes.png", MediaKind::Image, 0.0, (1920, 1280), 0);
+    let logo = media(&mut p, "logo.png", MediaKind::Image, 0.0, (800, 800), 0);
+    let music = media(&mut p, "music.wav", MediaKind::Audio, 30.0, (0, 0), 0);
+    let voice = media(&mut p, "voice_travel.wav", MediaKind::Audio, 20.0, (0, 0), 0);
     let mut start = Time::ZERO;
-    for (m, dur) in [(coast, 7.5), (harbour, 5.0), (cafe, 11.0), (coast, 6.5)] {
+    for (m, dur) in [(dawn, 6.0), (ocean, 5.0), (forest, 4.5), (city, 5.0), (lights, 5.5), (clouds, 4.0)] {
         let link = Some(LinkId(p.new_id()));
         for kind in [TrackKind::Video, TrackKind::Audio] {
             let id = ClipId(p.new_id());
@@ -172,32 +216,34 @@ pub fn sample() -> Project {
         }
         start += s(dur);
     }
-    let id = ClipId(p.new_id());
-    p.seq_mut().video[1].clips.push(Clip::new(id, Source::Media { id: map, stream: 0 }, s(8.5), s(3.5)));
-    for (text, at, dur) in [("Along the coast", 1.0, 4.0), ("Harbour, 6 am", 14.0, 3.5)] {
+    for (track, m, at, dur) in [(1, dunes, 8.0, 2.5), (1, logo, 24.0, 6.0)] {
         let id = ClipId(p.new_id());
-        let text = Text { text: text.into(), ..Default::default() };
+        p.seq_mut().video[track].clips.push(Clip::new(id, Source::Media { id: m, stream: 0 }, s(at), s(dur)));
+    }
+    for (track, m, at, dur) in [(1, voice, 1.0, 20.0), (2, music, 0.0, 30.0)] {
+        let id = ClipId(p.new_id());
+        p.seq_mut().audio[track].clips.push(Clip::new(id, Source::Media { id: m, stream: 0 }, s(at), s(dur)));
+    }
+    for (text, at, dur, caption) in [
+        ("Every journey starts with a little curiosity.", 1.0, 3.0, true),
+        ("We woke before sunrise", 4.2, 1.8, true),
+        ("and watched the mountains turn gold.", 6.0, 2.2, true),
+        ("Later the road led us down to the sea,", 8.8, 2.4, true),
+        ("through quiet forests,", 11.3, 1.5, true),
+        ("Wander", 25.0, 4.5, false),
+    ] {
+        let id = ClipId(p.new_id());
+        let text = Text { text: text.into(), caption, ..Default::default() };
         p.seq_mut().video[2].clips.push(Clip::new(id, Source::Text(Box::new(text)), s(at), s(dur)));
     }
-    let id = ClipId(p.new_id());
-    p.seq_mut().audio[1].clips.push(Clip::new(
-        id,
-        Source::Media { id: music, stream: 0 },
-        Time::ZERO,
-        s(30.0),
-    ));
     let dissolve = Transition { kind: TransitionKind::Dissolve, dur: s(0.5), ease: Ease::InOut };
     p.seq_mut().video[0].clips[1].trans_in = Some(dissolve);
-    for (t, name) in [(5.0, "Voice starts"), (12.5, "Interview")] {
+    p.seq_mut().video[0].clips[4].trans_in = Some(dissolve);
+    for (t, name, label) in
+        [(6.0, "Sea", Label::Blue), (15.5, "City", Label::Purple), (25.0, "Title", Label::Green)]
+    {
         let id = MarkerId(p.new_id());
-        let marker = Marker {
-            id,
-            t: s(t),
-            dur: Time::ZERO,
-            name: name.into(),
-            note: String::new(),
-            label: Label::Blue,
-        };
+        let marker = Marker { id, t: s(t), dur: Time::ZERO, name: name.into(), note: String::new(), label };
         p.seq_mut().markers.push(marker);
     }
     p

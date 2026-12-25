@@ -278,7 +278,8 @@ impl<'a> NumberField<'a> {
             None => d.remove::<Typing>(typing_id),
         });
         let enabled = ui.is_enabled();
-        r.widget_info(|| egui::WidgetInfo::slider(enabled, *self.value, self.name));
+        let name = name_of(ui, self.name);
+        r.widget_info(|| egui::WidgetInfo::slider(enabled, *self.value, &name));
         let changed = *self.value != before;
         if changed {
             r.mark_changed();
@@ -365,7 +366,8 @@ pub fn slider_bar(ui: &mut Ui, value: &mut f64, m: &Meta, width: f32) -> Edit {
         focus_ring(ui, &r, rect.shrink2(vec2(0.0, 3.0)), theme::RADIUS);
     }
     let enabled = ui.is_enabled();
-    r.widget_info(|| egui::WidgetInfo::slider(enabled, *value, m.name));
+    let name = name_of(ui, m.name);
+    r.widget_info(|| egui::WidgetInfo::slider(enabled, *value, &name));
     let changed = *value != before;
     if changed {
         r.mark_changed();

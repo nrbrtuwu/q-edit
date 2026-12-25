@@ -21,7 +21,18 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 pub fn header(_app: &mut App, _ui: &mut Ui) {}
 
 /// Commands of this panel.
-pub const CMDS: &[Cmd] = &[];
+pub const CMDS: &[Cmd] = &[Cmd {
+    id: "export",
+    name: "Export…",
+    help: "Makes a video file of the timeline.",
+    menu: "File",
+    at: 300,
+    icon: Some(Icon::Export),
+    keys: &["Ctrl+E"],
+    on: |app| app.ed.project().seq().end() > qedit_core::Time::ZERO,
+    run: |app| app.dock.show_workspace("Export"),
+    ..Cmd::NEW
+}];
 
 /// Whether one of the common commands makes sense while this panel is the active one.
 pub fn can(_app: &App, _what: Action) -> bool {

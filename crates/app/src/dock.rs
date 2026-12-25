@@ -312,7 +312,17 @@ pub(crate) fn show(app: &mut App, ui: &mut Ui) {
         app.dock.note();
         if app.dock.open.is_empty() {
             let text = "Open panels from the View menu, or reset the workspace.";
-            crate::commands::empty(ui, app, Icon::Layout, "All panels are closed", text, "workspace-reset");
+            let all = ui.max_rect();
+            w::at(ui, all, |ui| {
+                crate::commands::empty(
+                    ui,
+                    app,
+                    Icon::Layout,
+                    "All panels are closed",
+                    text,
+                    "workspace-reset",
+                );
+            });
         }
     }
     if changed && let Ok(v) = serde_json::to_value(&app.dock.tree) {

@@ -381,7 +381,9 @@ impl<'a> Row<'a> {
         let layout = Layout::left_to_right(Align::Center);
         let mut child = ui.new_child(UiBuilder::new().max_rect(place).layout(layout));
         child.spacing_mut().item_spacing.x = 6.0;
+        set_row_label(&child, self.label);
         let out = control(&mut child);
+        set_row_label(ui, "");
         ui.advance_cursor_after_rect(label.union(child.min_rect()).with_max_x(full.right()));
         (r, out)
     }

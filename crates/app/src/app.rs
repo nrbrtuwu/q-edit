@@ -231,13 +231,25 @@ impl App {
         if self.settings != self.saved.0 {
             self.saved.0 = self.settings.clone();
             let s = self.settings.clone();
-            self.jobs.quietly(move |_| Ok(settings::save(&settings::settings_file(), &s)), |_, _| {});
+            self.jobs.quietly(
+                move |_| {
+                    settings::save(&settings::settings_file(), &s);
+                    Ok(())
+                },
+                |_, _| {},
+            );
             changed = true;
         }
         if self.memory != self.saved.1 {
             self.saved.1 = self.memory.clone();
             let m = self.memory.clone();
-            self.jobs.quietly(move |_| Ok(settings::save(&settings::memory_file(), &m)), |_, _| {});
+            self.jobs.quietly(
+                move |_| {
+                    settings::save(&settings::memory_file(), &m);
+                    Ok(())
+                },
+                |_, _| {},
+            );
             changed = true;
         }
         if changed || ctx.input(|i| i.pointer.any_released() || !i.events.is_empty()) {
@@ -270,7 +282,10 @@ macro_rules! acts {
     };
 }
 
-const fn act(c: Cmd, f: (fn(&App) -> bool, fn(&mut App))) -> Cmd {
+type On = fn(&App) -> bool;
+type Run = fn(&mut App);
+
+const fn act(c: Cmd, f: (On, Run)) -> Cmd {
     Cmd { on: f.0, run: f.1, ..c }
 }
 

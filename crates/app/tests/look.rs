@@ -9,7 +9,7 @@ use qedit_core::{Color, Meta, Prop, Time, Unit};
 use std::borrow::Cow;
 
 fn sample(app: &mut App) {
-    app.set_project(testing::sample(), Some("C:/Videos/Coast film.qedit".into()));
+    app.set_project(testing::sample(), Some("C:/Videos/Wander.qedit".into()));
     app.seek(Time::from_secs(6.0));
     app.status.card = "AMD Radeon RX 9060 XT".into();
     app.status.backend = "Vulkan".into();
@@ -18,6 +18,17 @@ fn sample(app: &mut App) {
         app.ed.edit(name, |p| p.seq_mut().video[0].clips[0].speed = speed);
     }
     app.ed.undo();
+}
+
+/// A frame of the demo footage as the poster of a project.
+fn poster(video: &str, to: &std::path::Path) {
+    let from = testing::demo().join(format!("{video}.mp4"));
+    if from.exists() {
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        let args = ["-v", "error", "-y", "-ss", "4", "-i"];
+        let mut c = std::process::Command::new("ffmpeg");
+        c.args(args).arg(from).args(["-frames:v", "1", "-vf", "scale=480:-2"]).arg(to).status().unwrap();
+    }
 }
 
 #[test]
@@ -39,14 +50,22 @@ fn workspaces() {
 #[ignore = "makes pictures to look at"]
 fn start_and_overlays() {
     let mut s = Stage::new(|app| {
-        for (i, name) in
-            ["Coast film", "Interview with a very long name that has to be cut", "Trailer"].iter().enumerate()
-        {
-            let path = format!("C:/Videos/Summer/{name}.qedit").into();
-            let opened = q_edit::files::now() - [400, 90_000, 2_000_000][i];
+        let videos = [
+            ("Wander", "dawn_mountains", 400),
+            ("Interview with a very long name that has to be cut", "city_night", 9_000),
+            ("Trailer", "northern_lights", 90_000),
+            ("Upright", "forest_fog", 700_000),
+            ("Without a picture", "", 5_000_000),
+        ];
+        for (name, video, age) in videos {
+            let path: std::path::PathBuf = format!("C:/Videos/Summer/{name}.qedit").into();
+            poster(video, &q_edit::files::poster(&path));
+            let opened = q_edit::files::now() - age;
             app.memory.recent.push(q_edit::settings::Recent { path, opened });
         }
     });
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    s.run();
     s.picture("start");
     let mut s = Stage::new(|_| {});
     s.picture("start-first");
@@ -70,7 +89,7 @@ fn start_and_overlays() {
         |_| {},
     );
     app.jobs.start(
-        "Export Coast film.mp4",
+        "Export Wander.mp4",
         |job| {
             job.progress(0.42);
             while !job.cancelled() {

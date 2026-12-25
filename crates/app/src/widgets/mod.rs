@@ -124,9 +124,15 @@ pub fn text_in(
         Align::Center => rect.center().x - g.size().x / 2.0,
         Align::Max => rect.right() - g.size().x,
     };
-    let (cut, y) = (g.elided, rect.center().y - g.size().y / 2.0);
+    let (cut, y) = (g.elided, middle(p, rect, g.size().y));
     p.galley(pos2(x, y), g, color);
     cut
+}
+
+/// Where a line of text of this height starts so that its capitals are in the middle of the rectangle, on a whole pixel.
+pub fn middle(p: &Painter, rect: Rect, height: f32) -> f32 {
+    let ppp = p.pixels_per_point();
+    ((rect.center().y - height * 0.548) * ppp).round() / ppp
 }
 
 /// Width of a line of text.
@@ -221,4 +227,18 @@ pub(crate) fn well(ui: &Ui, rect: Rect, r: &Response, t: &Theme, active: bool) {
         theme::mix(t.line, t.faint, fade(ui, r.id.with("line"), r.hovered()) * 0.7)
     };
     ui.painter().rect(rect, theme::RADIUS, t.input, Stroke::new(1.0, line), StrokeKind::Inside);
+}
+
+const ROW_LABEL: &str = "row label";
+
+/// The name of a control: its own, or the label of the row it is in.
+pub(crate) fn name_of(ui: &Ui, own: &str) -> String {
+    if !own.is_empty() {
+        return own.to_owned();
+    }
+    ui.data(|d| d.get_temp::<String>(Id::unique(ROW_LABEL))).unwrap_or_default()
+}
+
+pub(crate) fn set_row_label(ui: &Ui, label: &str) {
+    ui.data_mut(|d| d.insert_temp(Id::unique(ROW_LABEL), label.to_owned()));
 }

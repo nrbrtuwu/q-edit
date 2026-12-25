@@ -12,6 +12,9 @@ pub struct Shortcuts {
     filter: String,
 }
 
+/// A title, then names with their keys.
+type Group = (&'static str, Vec<(String, String)>);
+
 impl Dialog for Shortcuts {
     fn title(&self) -> Cow<'static, str> {
         "Shortcuts".into()
@@ -27,7 +30,7 @@ impl Dialog for Shortcuts {
         }
         let filter = self.filter.to_lowercase();
         // one group per menu, plus those that are in no menu
-        let mut groups: Vec<(&str, Vec<(String, String)>)> = vec![];
+        let mut groups: Vec<Group> = vec![];
         for menu in commands::MENUS.iter().copied().chain([""]) {
             let mut all: Vec<_> = (commands::all().iter())
                 .filter(|c| c.menu.split('/').next() == Some(menu))
@@ -48,9 +51,9 @@ impl Dialog for Shortcuts {
         ScrollArea::vertical().max_height(height).auto_shrink([false, false]).show(ui, |ui| {
             const COLS: usize = 3;
             let width = (ui.available_width() - 2.0 * 28.0) / COLS as f32;
-            let lines = |g: &(&str, Vec<_>)| g.1.len() as f32 + 1.8;
+            let lines = |g: &Group| g.1.len() as f32 + 1.8;
             let limit = groups.iter().map(lines).sum::<f32>() / COLS as f32;
-            let mut columns: Vec<Vec<&(&str, Vec<(String, String)>)>> = vec![vec![]; COLS];
+            let mut columns: Vec<Vec<&Group>> = vec![vec![]; COLS];
             let (mut col, mut sum) = (0, 0.0);
             for g in &groups {
                 if sum > 0.0 && sum + lines(g) / 2.0 > limit && col + 1 < COLS {

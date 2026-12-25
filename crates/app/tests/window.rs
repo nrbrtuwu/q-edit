@@ -1,0 +1,155 @@
+//! The window as people use it: menus, dialogs, keys, panels, drops. Without a screen or graphics card.
+use egui::{DragAndDrop, Event, Key, Modifiers, PointerButton, pos2};
+use q_edit::drag::Drag;
+use q_edit::settings::Variant;
+use q_edit::{Panel, commands, dock, testing, testing::Stage};
+use qedit_core::Time;
+
+fn stage() -> Stage {
+    Stage::new(|app| app.set_project(testing::sample(), None))
+}
+
+#[test]
+fn all_workspaces_menus_and_dialogs_open() {
+    let mut s = stage();
+    for name in dock::workspaces(s.app()) {
+        s.click(&name);
+        assert_eq!(s.app().dock.workspace(), name);
+        assert!(s.app().dock.is_visible(Panel::Timeline) || name == "Export");
+    }
+    s.app().dock.show_workspace("Edit");
+    s.run();
+    for (menu, item) in
+        [("File", "Save"), ("Playback", "Loop"), ("View", "Maximize panel"), ("Help", "Shortcuts")]
+    {
+        s.click(menu);
+        assert!(s.has(item), "{menu} shows {item}");
+        s.key(Modifiers::NONE, Key::Escape);
+        assert!(!s.has(item), "Esc closes {menu}");
+    }
+    for (id, title) in [
+        ("shortcuts", "Shortcuts"),
+        ("about", "About q-edit"),
+        ("new", "New project"),
+        ("project-settings", "Project settings"),
+        ("go-time", "Go to time"),
+        ("workspace-save", "Save workspace"),
+        ("search", ""),
+    ] {
+        assert!(s.app().run(id), "{id}");
+        s.run();
+        assert!(s.app().dialogs.any(), "{title}");
+        s.key(Modifiers::NONE, Key::Escape);
+        assert!(!s.app().dialogs.any(), "Esc closes {title}");
+    }
+}
+
+#[test]
+fn every_panel_can_be_opened_closed_and_maximised() {
+    let mut s = stage();
+    for p in Panel::ALL {
+        s.app().dock.show_panel(*p);
+        s.run();
+        assert!(s.app().dock.is_visible(*p), "{p:?}");
+        s.key(Modifiers::NONE, Key::Backtick);
+        assert_eq!(s.app().dock.maximized(), Some(*p));
+        s.key(Modifiers::NONE, Key::Backtick);
+        assert_eq!(s.app().dock.maximized(), None);
+        s.app().dock.close_panel(*p);
+        s.run();
+        assert!(!s.app().dock.is_open(*p), "{p:?}");
+    }
+    s.click("Reset workspace");
+    assert!(s.app().dock.is_visible(Panel::Viewer));
+}
+
+#[test]
+fn a_tab_can_be_dragged_to_another_place() {
+    let mut s = stage();
+    let (tab, there) = (s.find("Titles"), s.find("Inspector"));
+    s.drag(tab, (there.0 + 40.0, there.1));
+    assert!(s.app().dock.is_open(Panel::Titles));
+    assert!(s.find("Titles").0 > 1200.0, "{:?}", s.find("Titles"));
+    assert!(!s.app().memory.layouts.is_empty(), "the change is kept");
+    s.app().run("workspace-reset");
+    s.run();
+    assert_eq!(s.find("Titles"), tab);
+}
+
+#[test]
+fn keys_do_what_they_should() {
+    let mut s = stage();
+    let none = Modifiers::NONE;
+    s.app().ed.edit("Rename", |p| p.seq_mut().name = "One".into());
+    s.key(Modifiers::COMMAND, Key::Z);
+    assert_eq!(s.app().ed.steps().1, 0);
+    s.key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
+    assert_eq!(s.app().ed.steps().1, 1);
+    s.key(none, Key::ArrowRight);
+    assert_eq!(s.app().playhead, Time::SECOND);
+    s.key(none, Key::Space);
+    assert!(s.app().transport.playing());
+    s.key(none, Key::K);
+    assert!(!s.app().transport.playing());
+    // while a dialog is open they belong to it
+    let at = s.app().playhead;
+    s.key(Modifiers::COMMAND, Key::K);
+    s.type_text("go to end");
+    s.key(none, Key::ArrowRight);
+    assert_eq!(s.app().playhead, at);
+    s.key(none, Key::Enter);
+    assert!(!s.app().dialogs.any());
+    assert_eq!(s.app().playhead, Time::from_secs(30.0));
+    // own keys count at once
+    s.app().settings.shortcuts.insert("play".into(), vec!["P".into()]);
+    s.run();
+    s.key(none, Key::Space);
+    assert!(!s.app().transport.playing());
+    assert_eq!(s.app().keys.label("play"), "P");
+}
+
+#[test]
+fn files_from_explorer_reach_the_program() {
+    let mut s = stage();
+    let ctx = s.app().ctx.clone();
+    DragAndDrop::set_payload(&ctx, Drag::Files(vec!["C:/Demo/new.mp4".into()]));
+    s.hover(800.0, 300.0);
+    let (pos, button, modifiers) = (pos2(800.0, 300.0), PointerButton::Primary, Modifiers::NONE);
+    s.harness().event(Event::PointerButton { pos, button, pressed: false, modifiers });
+    s.run();
+    assert_eq!(s.app().incoming, [std::path::PathBuf::from("C:/Demo/new.mp4")]);
+    assert!(!DragAndDrop::has_any_payload(&ctx));
+}
+
+#[test]
+fn a_new_project_starts_from_the_start_screen() {
+    let mut s = Stage::new(|_| {});
+    s.click("Tall");
+    s.click("Create project");
+    let p = s.app().ed.project().clone();
+    assert_eq!((p.seq().width, p.seq().height), (1080, 1920));
+    assert!(s.app().dock.is_visible(Panel::Timeline));
+    // nothing to lose: closing asks nothing, but after a change it does
+    assert!(!s.app().asks_before_leaving());
+    s.app().ed.edit("Rename", |p| p.seq_mut().name = "One".into());
+    s.app().run("close");
+    s.run();
+    assert!(s.app().dialogs.any());
+    s.click("Don't save");
+    assert!(s.has("Create project"));
+}
+
+#[test]
+fn themes_and_scale_change_at_once() {
+    let mut s = stage();
+    for (theme, _) in Variant::ALL {
+        s.app().settings.look.theme = *theme;
+        s.app().settings.look.scale = 1.25;
+        s.run();
+        let ctx = s.app().ctx.clone();
+        let t = q_edit::theme::of(&ctx);
+        assert_eq!(*t, q_edit::theme::Theme::new(&s.app().settings.look));
+        assert_eq!(ctx.zoom_factor(), 1.25);
+    }
+    assert!(commands::get("play").is_some());
+}

@@ -26,7 +26,7 @@ pub fn check(ui: &mut Ui, on: &mut bool, text: &str) -> Response {
         ui.painter().line(vec![c(3.4, 7.2), c(6.0, 9.8), c(10.6, 4.6)], line);
     }
     focus_ring(ui, &r, b, radius);
-    let y = rect.center().y - g.size().y / 2.0;
+    let y = middle(ui.painter(), rect, g.size().y);
     ui.painter().galley(pos2(rect.left() + 16.0 + gap, y), g, t.text);
     r
 }
@@ -221,8 +221,9 @@ impl<'a> Combo<'a> {
         let t = theme(ui);
         let width = self.width.unwrap_or_else(|| ui.available_width().min(220.0)).max(40.0);
         let (rect, r) = ui.allocate_exact_size(vec2(width, t.row), Sense::click());
+        let name = name_of(ui, self.name);
         r.widget_info(|| {
-            let mut info = egui::WidgetInfo::labeled(egui::Role::ComboBox, ui.is_enabled(), self.name);
+            let mut info = egui::WidgetInfo::labeled(egui::Role::ComboBox, ui.is_enabled(), &name);
             info.current_text_value = Some(self.current.to_owned());
             info
         });

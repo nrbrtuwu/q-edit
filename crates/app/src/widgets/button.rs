@@ -141,7 +141,7 @@ impl<'a> Btn<'a> {
                 icon_at(p, i, at, text);
                 x += icon_room;
             }
-            let (w, y) = (g.size().x, rect.center().y - g.size().y / 2.0);
+            let (w, y) = (g.size().x, middle(p, rect, g.size().y));
             p.galley(pos2(x, y), g, text);
             if self.arrow {
                 let at = Rect::from_center_size(pos2(x + w + 11.0, rect.center().y + 0.5), vec2(12.0, 12.0));
