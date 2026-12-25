@@ -272,6 +272,23 @@ class Export(Case):
         self.assertAlmostEqual(info["dur"], 2.0, delta=0.1)
         self.assertAlmostEqual(info["fps"], 60, places=0)
 
+    def test_cancel_keeps_the_old_file(self):
+        self.add("wide60_two_sounds.mp4")
+        out = TMP / "keep.mp4"
+        out.write_bytes(b"the old export")
+        s = dict(container="mp4", codec="libx264", speed=2, mode="quality", quality=100,
+                 fps="Source", audio="AAC", abr="128")
+        self.app.start_export(str(out), s, ce.CODECS[0], 0)
+        self.app.export()   # the button is "Cancel export" now
+        self.wait(lambda: self.app.export_proc is None)
+        self.assertEqual(out.read_bytes(), b"the old export")
+        self.assertEqual(list(TMP.glob("*.exporting*")), [])
+
+    def test_never_exports_over_a_source(self):
+        self.add("wide30.mp4")
+        self.assertTrue(self.app.uses_file(media("wide30.mp4").upper()))
+        self.assertFalse(self.app.uses_file(media("new.mp4")))
+
 
 if __name__ == "__main__":
     make_media()

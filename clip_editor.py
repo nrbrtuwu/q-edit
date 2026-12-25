@@ -145,7 +145,9 @@ def load_settings():
 def save_settings(s):
     try:
         SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
-        SETTINGS_FILE.write_text(json.dumps(s, indent=2), encoding="utf-8")
+        tmp = SETTINGS_FILE.with_suffix(".tmp")   # replaced in one go: a crash can't cut it in half
+        tmp.write_text(json.dumps(s, indent=2), encoding="utf-8")
+        os.replace(tmp, SETTINGS_FILE)
     except OSError:
         pass
 
@@ -1219,11 +1221,17 @@ class ExportDialog(tk.Toplevel):
         first = Path(min(self.app.clips, key=lambda c: c["start"])["path"])
         out = filedialog.asksaveasfilename(
             parent=self, defaultextension=f".{ext}",
-            initialdir=self.app.last_dir or str(first.parent),
-            initialfile=f"{first.stem}_edited.{ext}",
+            initialdir=self.app.export_dir() or str(first.parent),
+            initialfile=f"{self.app.export_name(first.stem)}.{ext}",
             filetypes=[(ext.upper(), f"*.{ext}")])
         if not out:
             return
+        if self.app.uses_file(out):
+            messagebox.showerror("Export", f"{Path(out).name} is one of the files on the timeline. "
+                                           f"Exporting over it would destroy it, so pick another "
+                                           f"name.", parent=self)
+            return
+        self.app.settings["export_dir"] = str(Path(out).parent)
         self.app.exp_settings = settings
         self.app.settings["export"] = settings
         self.app.settings.pop("tiktok_after", None)
@@ -1811,7 +1819,7 @@ class App:
         self.player = None
         self.resume = False
         self.export_proc = None
-        self.export_out = None
+        self.export_out = self.export_part = None   # the target, and the file being written
         self.cancelled = False
         self.codecs, self.opus_enc = [c for c in CODECS if c[1] == "libx264"], "libopus"
         self.settings = load_settings()
@@ -4698,6 +4706,25 @@ class App:
         self.pause()
         ExportDialog(self)
 
+    def export_dir(self):
+        """The folder of the last export, while it still exists."""
+        d = self.settings.get("export_dir")
+        return d if d and os.path.isdir(d) else self.last_dir
+
+    def export_name(self, stem):
+        """The name offered for an export: the project's, else the first clip's."""
+        return Path(self.project_path).stem if self.project_path else f"{stem}_edited"
+
+    def uses_file(self, path):
+        """True when a clip on the timeline (or in the undo history's media) is this very file."""
+        for p in {c["path"] for c in self.clips} | set(self.media):
+            try:
+                if os.path.samefile(p, path):
+                    return True
+            except OSError:
+                continue
+        return False
+
     def build_cmd(self, out, settings, codec, kbps):
         x, y, w, h = self.crop
         cw, ch = max(2, int(w) // 2 * 2), max(2, int(h) // 2 * 2)
@@ -4730,8 +4757,12 @@ class App:
         return cmd, length
 
     def start_export(self, out, settings, codec, kbps):
-        cmd, length = self.build_cmd(out, settings, codec, kbps)
-        self.export_out = out
+        # written next to the target under another name and moved there when it is complete, so
+        # a cancelled or failed export never costs the file that was there before
+        part = Path(out)
+        part = part.with_name(f"{part.stem}.exporting{part.suffix}")
+        cmd, length = self.build_cmd(str(part), settings, codec, kbps)
+        self.export_out, self.export_part = out, str(part)
         self.cancelled = False
         self.prog["value"] = 0
         self.export_btn.config(text="Cancel export")
@@ -4762,16 +4793,31 @@ class App:
         self.export_proc = None
         self.export_btn.config(text="Export")
         if ok:
+            try:
+                os.replace(self.export_part, self.export_out)
+            except OSError:   # the old file is open somewhere, e.g. in a player
+                keep = Path(self.export_out)
+                n = 2
+                while keep.with_name(f"{keep.stem} ({n}){keep.suffix}").exists():
+                    n += 1
+                keep = keep.with_name(f"{keep.stem} ({n}){keep.suffix}")
+                try:
+                    os.replace(self.export_part, keep)
+                    self.export_out = str(keep)
+                except OSError as e:
+                    ok, err = False, f"The finished file could not be saved:\n{e}"
+        if not ok:
+            try:
+                os.remove(self.export_part)
+            except OSError:
+                pass
+        if ok:
             self.prog["value"] = 100
             size = os.path.getsize(self.export_out) / 1048576
             self.status.config(text=f"Done!  Saved {Path(self.export_out).name}  ({size:.1f} MB)")
         elif self.cancelled:
             self.prog["value"] = 0
             self.status.config(text="Export cancelled")
-            try:
-                os.remove(self.export_out)
-            except OSError:
-                pass
         else:
             self.prog["value"] = 0
             self.status.config(text="Export failed")
@@ -5126,7 +5172,9 @@ class App:
                 return
             try:
                 self.export_proc.kill()
-            except OSError:
+                self.export_proc.wait(5)
+                os.remove(self.export_part)   # half a video is no use to anyone
+            except (OSError, subprocess.TimeoutExpired):
                 pass
         self.root.destroy()
 
