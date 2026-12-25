@@ -1,11 +1,13 @@
 //! The dialogs. A new one is a struct that implements [`crate::Dialog`], opened with `app.open(..)`.
 mod about;
+mod media;
 pub mod preferences;
 mod project;
 mod search;
 mod shortcuts;
 
 pub use about::About;
+pub use media::{Missing, Properties, SaveTemplate, Templates, clean_up, collect_files};
 pub use project::{FrameForm, GoTo, NewProject, ProjectSettings};
 pub use search::Search;
 pub use shortcuts::Shortcuts;

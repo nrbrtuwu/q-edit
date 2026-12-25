@@ -64,6 +64,7 @@ impl App {
     /// Shows this project instead of the one that is open, which is gone: see [`App::leave`].
     pub fn set_project(&mut self, p: Project, file: Option<PathBuf>) {
         self.pause();
+        self.opened += 1;
         self.ed = Editor::new(p);
         self.file = file;
         self.start = None;
@@ -162,6 +163,9 @@ impl App {
                     }
                     for n in notes {
                         app.toasts.warn(n);
+                    }
+                    if app.ed.project().media.iter().any(|m| m.offline) {
+                        app.open(crate::dialogs::Missing);
                     }
                 }
                 Err(e) => {
@@ -399,6 +403,58 @@ pub const CMDS: &[Cmd] = &[
             let d = ProjectSettings::new(app.ed.project());
             app.open(d);
         },
+        ..Cmd::NEW
+    },
+    Cmd {
+        id: "find-missing",
+        name: "Find missing files…",
+        menu: "File",
+        at: 410,
+        icon: Some(Icon::Search),
+        on: |app| app.start.is_none() && app.ed.project().media.iter().any(|m| m.offline),
+        run: |app| app.open(crate::dialogs::Missing),
+        ..Cmd::NEW
+    },
+    Cmd {
+        id: "collect-files",
+        name: "Collect files…",
+        help: "Copies the project and every file it uses into one folder.",
+        menu: "File",
+        at: 411,
+        on: |app| app.start.is_none() && !app.ed.project().media.is_empty(),
+        run: crate::dialogs::collect_files,
+        ..Cmd::NEW
+    },
+    Cmd {
+        id: "clean-up",
+        name: "Remove unused media…",
+        menu: "File",
+        at: 412,
+        icon: Some(Icon::Trash),
+        on: |app| app.start.is_none() && !app.ed.project().media.is_empty(),
+        run: crate::dialogs::clean_up,
+        ..Cmd::NEW
+    },
+    Cmd {
+        id: "template-save",
+        name: "Save as template…",
+        help: "Keeps logos, titles and music to start other projects with.",
+        menu: "File",
+        at: 420,
+        on: is_open,
+        run: |app| {
+            let d = crate::dialogs::SaveTemplate::new(app);
+            app.open(d);
+        },
+        ..Cmd::NEW
+    },
+    Cmd {
+        id: "templates",
+        name: "Templates…",
+        help: "Starts a project from a template.",
+        menu: "File",
+        at: 421,
+        run: |app| app.open(crate::dialogs::Templates::new()),
         ..Cmd::NEW
     },
     Cmd {

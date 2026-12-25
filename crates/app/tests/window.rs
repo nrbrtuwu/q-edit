@@ -112,13 +112,24 @@ fn keys_do_what_they_should() {
 fn files_from_explorer_reach_the_program() {
     let mut s = stage();
     let ctx = s.app().ctx.clone();
-    DragAndDrop::set_payload(&ctx, Drag::Files(vec!["C:/Demo/new.mp4".into()]));
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("new.png");
+    image::RgbImage::new(16, 16).save(&file).unwrap();
+    DragAndDrop::set_payload(&ctx, Drag::Files(vec![file.clone()]));
     s.hover(800.0, 300.0);
     let (pos, button, modifiers) = (pos2(800.0, 300.0), PointerButton::Primary, Modifiers::NONE);
     s.harness().event(Event::PointerButton { pos, button, pressed: false, modifiers });
     s.run();
-    assert_eq!(s.app().incoming, [std::path::PathBuf::from("C:/Demo/new.mp4")]);
     assert!(!DragAndDrop::has_any_payload(&ctx));
+    // the media panel takes it and imports it in the background
+    for _ in 0..300 {
+        s.run();
+        if s.app().ed.project().media.iter().any(|m| m.path == file) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("the file was not imported");
 }
 
 #[test]
