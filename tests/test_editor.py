@@ -294,9 +294,9 @@ class Editing(Case):
 
     def test_trim_to_playhead_takes_captions_along(self):
         self.add("wide30.mp4", "wide30.mp4")
-        self.app.add_captions({"path": media("wide30.mp4")}, [
+        self.app.add_captions([(None, [
             (0.2, 0.8, "gone", [(0.2, 0.8, "gone")]), (1.5, 2.0, "stays", [(1.5, 2.0, "stays")]),
-            (5.0, 6.0, "later", [(5.0, 6.0, "later")])])
+            (5.0, 6.0, "later", [(5.0, 6.0, "later")])])])
         self.app.sel = set()
         self.app.cur = 1.0
         self.key("q")
@@ -1050,6 +1050,113 @@ class Inspector(Case):
         self.assertEqual(self.app.pfps, 30)
         self.app.redo()
         self.assertEqual(self.app.pfps, 60)
+
+
+class Captions(Case):
+    SRT = ("\ufeff1\r\n00:00:00,500 --> 00:00:01,500\r\nHello <i>there</i>\r\nyou\r\n\r\n"
+           "2\r\n00:00:01,500 --> 00:00:03,000\r\n{\\an8}\u0150rült &amp; j\u00f3\r\n")
+
+    def captions(self, n=3):
+        self.app.add_captions([(None, [(i, i + 0.9, f"line {i}", [(i, i + 0.4, "line"),
+                                                                  (i + 0.4, i + 0.9, str(i))])
+                                       for i in range(n)])])
+        return self.app.caption_list()
+
+    def test_every_look_matches_the_export(self):
+        self.add("white.mp4")
+        self.app.add_text()
+        c = self.app.clips[-1]
+        c["words"] = []
+        for name, look in ce.TEXT_STYLES.items():
+            for k in ce.TEXT_LOOK:
+                c.pop(k, None)
+            c.update(look, caption="Some words\nhere", rotation=10.0, opacity=80.0, fade_in=2.0)
+            with self.subTest(name):
+                self.assertSamePicture(1.0, limit=5.0)
+
+    def test_subtitle_files(self):
+        srt = TMP / "t.srt"
+        srt.write_bytes(self.SRT.encode("utf-8"))
+        self.add("wide30.mp4", "t.srt")
+        caps = self.app.caption_list()
+        self.assertEqual([(round(c["start"], 2), round(c["dur"], 2), c["caption"]) for c in caps],
+                         [(0.5, 1.0, "Hello there\nyou"), (1.5, 1.5, "\u0150rült & jó")])
+        self.app.mark_in = 1.0
+        self.assertTrue(self.app.export_subtitles(str(TMP / "o.srt")))
+        self.assertEqual(ce.parse_subtitles(TMP / "o.srt"),
+                         [(0.0, 0.5, "Hello there\nyou"), (0.5, 2.0, "\u0150rült & jó")])
+        srt.write_bytes("WEBVTT\n\n01:02.500 --> 01:04.000 align:start\nÁrvíztűrő".encode("cp1250"))
+        self.assertEqual(ce.parse_subtitles(srt)[0][:2], (62.5, 64.0))
+
+    def test_captions_follow_a_clip_that_was_edited_meanwhile(self):
+        clips = self.add("wide60_two_sounds.mp4")
+        job = dict(clips[0])
+        self.app.cur = 2.0
+        self.app.split()
+        right = next(c for c in self.app.clips if c["start"] == 2.0)
+        for c in self.app.clips:
+            if c["link"] == right["link"]:
+                c["start"] = 10.0
+        for c in [c for c in self.app.clips if c["id"] == job["id"]]:   # the first second is cut off
+            c.update(inp=1.0, dur=1.0, start=0.0)
+        self.app.add_captions([(job, [(0.5, 0.9, "gone", []), (1.5, 1.9, "one", []), (3.0, 3.5, "two", [])])])
+        self.assertEqual([(round(c["start"], 2), c["caption"]) for c in self.app.caption_list()],
+                         [(0.5, "one"), (11.0, "two")])
+        n = len(self.app.clips)
+        self.app.undo()
+        self.assertEqual(len(self.app.clips), n - 2)
+
+    def test_failed_captions_can_be_tried_again(self):
+        self.add("wide30.mp4")
+        self.app.clips[0]["path"] = str(TMP / "\u0150 not there.mp4")
+        ce.MODELS_DIR.mkdir(exist_ok=True)
+        (ce.MODELS_DIR / "m.bin").write_bytes(b"x")
+        self.app.start_captions(self.app.clips[:1], "en", "m.bin", 20)
+        self.wait(lambda: self.app.cap_proc is None)
+        self.assertEqual([b[0] for b in self.boxes], ["showerror"])
+        self.assertIn("not there", self.boxes[0][1][1])
+
+    def test_captions_stay_with_their_project(self):
+        self.add("wide30.mp4")
+        job = dict(self.app.clips[0])
+        self.app.cap_proc, self.app.cap_project = False, self.app.project_no
+        self.app.cap_found = [(job, [(0.5, 1.0, "late", [])])]
+        self.app.start_project(None, (640, 360))
+        self.add("wide30.mp4")
+        self.app.finish_captions(True, "")
+        self.assertEqual(self.app.caption_list(), [])
+
+    def test_edit_all_captions(self):
+        self.captions()
+        w = ce.CaptionsWindow(self.app)
+        w.old.set("LINE")
+        w.new.set("row")
+        w.replace()
+        w.text.delete("2.0", "3.0")
+        w.text.insert("1.end", " / more")
+        w.save()
+        self.assertEqual([c["caption"] for c in self.app.caption_list()], ["row 0\nmore", "row 2"])
+        self.app.undo()
+        self.assertEqual(len(self.app.caption_list()), 3)
+
+    def test_one_look_for_all(self):
+        caps = self.captions()
+        self.app.insp_focus = caps[1]["id"]
+        self.app.select({caps[1]["id"]})
+        self.app.style_var.set("Loud")
+        self.app.pick_style()
+        self.app.place_text(0.0)
+        self.app.same_look()
+        self.app.settings.pop("caption_look_unused", None)
+        self.assertEqual({(c.get("upper"), c.get("pos_y")) for c in self.app.caption_list()},
+                         {(True, None)})
+        self.app.add_captions([(None, [(8, 9, "new", [])])])
+        self.assertTrue(self.app.clips[-1]["upper"])
+        self.app.settings.pop("caption_look")
+
+    def test_caption_overlaps_go_on_two_tracks(self):
+        self.app.add_captions([(None, [(0, 2, "a", []), (1, 3, "b", []), (2, 4, "c", [])])])
+        self.assertEqual([c["track"] for c in self.app.caption_list()], [1, 2, 1])
 
 
 def run_all(parts=10):
