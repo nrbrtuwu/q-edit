@@ -219,8 +219,8 @@ impl Director {
                 self.turn(again);
             }
             wait = if self.now.playing {
-                self.play();
-                Some(ms(12))
+                let drawn = self.play();
+                Some(if drawn { Duration::ZERO } else { ms(12) })
             } else {
                 self.stand()
             };
@@ -315,7 +315,9 @@ impl Director {
 
     // playing
 
-    fn play(&mut self) {
+    /// Draws the next picture if it is needed yet, and returns whether it did. Only one at a time: on a slow computer
+    /// there is always another one to draw, and what the user does in the meantime has to be heard.
+    fn play(&mut self) -> bool {
         let step = self.step();
         let speed = self.now.fps.as_f64() * self.now.rate.abs() / step.abs() as f64;
         while self.ticks.len() < ((speed * FAR) as usize).clamp(8, 240)
@@ -335,32 +337,36 @@ impl Director {
             let job = Job { ticks: self.ticks.make_contiguous(), near, fps, what: Use::Playing };
             self.feed.assign(&self.now.project, &[job], ms(500));
         }
-        loop {
-            let waiting = self.s.screen.lock().queue.iter().filter(|q| q.run == self.now.run).count();
-            let Some(t) = self.ticks.front().filter(|_| waiting < AHEAD) else { break };
-            let there = self.there(t);
-            if there < There::All {
-                let due = {
-                    let c = self.s.clock.lock();
-                    let late = !c.sounding && c.asked.elapsed() > ms(100);
-                    if late { 0.0 } else { c.due_in(t.seg, t.frame, self.s.position(&c)) }
-                };
-                // better soft or a little late than nothing, but only if it has to be
-                let blank = || t.wants.iter().any(|w| !self.drawn.contains(&w.clip));
-                let stuck = self.pushed.elapsed();
-                let now = there == There::Soft && due < 0.7 / speed || due <= 0.0 && stuck > ms(300);
-                if !now || (there == There::Nothing && blank() && stuck < ms(1500)) {
-                    break;
-                }
-            }
-            let Some(t) = self.ticks.pop_front() else { break };
-            let picture = self.draw(t.frame, there == There::All);
-            self.pushed = Instant::now();
-            let next = Next { run: self.now.run, seg: t.seg, frame: t.frame, picture };
-            self.s.screen.lock().queue.push_back(next);
-            self.s.stats.lock().shown += 1;
-        }
+        let drawn = self.draw_next(speed);
         self.start();
+        drawn
+    }
+
+    fn draw_next(&mut self, speed: f64) -> bool {
+        let waiting = self.s.screen.lock().queue.iter().filter(|q| q.run == self.now.run).count();
+        let Some(t) = self.ticks.front().filter(|_| waiting < AHEAD) else { return false };
+        let there = self.there(t);
+        if there < There::All {
+            let due = {
+                let c = self.s.clock.lock();
+                let late = !c.sounding && c.asked.elapsed() > ms(100);
+                if late { 0.0 } else { c.due_in(t.seg, t.frame, self.s.position(&c)) }
+            };
+            // better soft or a little late than nothing, but only if it has to be
+            let blank = || t.wants.iter().any(|w| !self.drawn.contains(&w.clip));
+            let stuck = self.pushed.elapsed();
+            let now = there == There::Soft && due < 0.7 / speed || due <= 0.0 && stuck > ms(300);
+            if !now || (there == There::Nothing && blank() && stuck < ms(1500)) {
+                return false;
+            }
+        }
+        let Some(t) = self.ticks.pop_front() else { return false };
+        let picture = self.draw(t.frame, there == There::All);
+        self.pushed = Instant::now();
+        let next = Next { run: self.now.run, seg: t.seg, frame: t.frame, picture };
+        self.s.screen.lock().queue.push_back(next);
+        self.s.stats.lock().shown += 1;
+        true
     }
 
     /// The sound starts when the first pictures are there, so that nothing is missing right at the start.

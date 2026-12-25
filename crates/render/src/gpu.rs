@@ -13,6 +13,8 @@ pub struct Gpu {
     pub name: String,
     /// "Vulkan" or "Direct3D 12"
     pub backend: String,
+    /// Drawn by the processor: right, but far slower than a graphics card.
+    pub software: bool,
     pub(crate) pipes: Arc<OnceLock<Arc<Pipes>>>,
 }
 
@@ -25,7 +27,8 @@ impl Gpu {
             wgpu::Backend::Dx12 => "Direct3D 12".into(),
             other => format!("{other:?}"),
         };
-        Gpu { name: info.name, backend, device, queue, pipes: Arc::default() }
+        let software = info.device_type == wgpu::DeviceType::Cpu;
+        Gpu { name: info.name, backend, software, device, queue, pipes: Arc::default() }
     }
 
     /// The limits to open a device with: the usual ones, but textures as large as the card can, for
@@ -40,14 +43,18 @@ impl Gpu {
         }
     }
 
-    /// Without a window. None: Vulkan, else Direct3D 12.
+    /// Without a window. None: Vulkan, else Direct3D 12. QEDIT_SOFTWARE=1 takes Windows' software
+    /// renderer, as on a computer without a graphics card.
     pub fn headless(backends: Option<wgpu::Backends>) -> Result<Gpu> {
+        let software = std::env::var_os("QEDIT_SOFTWARE").is_some();
+        let backends = if software { Some(wgpu::Backends::DX12) } else { backends };
         let tries = backends.map_or(vec![wgpu::Backends::VULKAN, wgpu::Backends::DX12], |b| vec![b]);
         for backends in tries {
             let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
             desc.backends = backends;
             let options = wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::HighPerformance,
+                force_fallback_adapter: software,
                 ..Default::default()
             };
             let instance = wgpu::Instance::new(desc);

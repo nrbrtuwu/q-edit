@@ -912,7 +912,8 @@ mod tests {
         assert!(news.load(Ordering::Relaxed) >= 23);
         // the next session doesn't need the file for them
         drop(art);
-        fs::remove_file(&file).unwrap();
+        // Windows takes a moment to let go of the file after an FFmpeg has been ended
+        until(|| fs::remove_file(&file).ok());
         let art = Art::at(cache, || {});
         assert_eq!(seen(&exact(&art, &m, 13.0, 1.0, 150)), 13 * 32);
         assert_eq!(seen(&until(|| art.poster(&m))), 64);
