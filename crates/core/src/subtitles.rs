@@ -22,11 +22,11 @@ const CP1252: &str = "€\u{81}‚ƒ„…†‡ˆ‰Š‹Œ\u{8d}Ž\u{8f}\u{90}
 /// Windows code page, whichever the letters look like.
 pub fn decode(bytes: &[u8]) -> String {
     let utf16 = |b: &[u8], big: bool| {
-        let unit = |c: &[u8]| {
-            let c = [c[0], c[1]];
+        let unit = |c: &[u8; 2]| {
+            let c = *c;
             if big { u16::from_be_bytes(c) } else { u16::from_le_bytes(c) }
         };
-        String::from_utf16_lossy(&b.chunks_exact(2).map(unit).collect::<Vec<_>>())
+        String::from_utf16_lossy(&b.as_chunks::<2>().0.iter().map(unit).collect::<Vec<_>>())
     };
     match bytes {
         [0xef, 0xbb, 0xbf, rest @ ..] => return String::from_utf8_lossy(rest).into_owned(),
