@@ -1,6 +1,6 @@
 //! The picture on the whole screen, and on a second one.
 use super::view::View;
-use super::{Stills, ask, bar, draw_shot};
+use super::{bar, draw_picture};
 use crate::App;
 use crate::theme::{self, theme};
 use crate::widgets as w;
@@ -58,7 +58,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         ctx.set_cursor_icon(CursorIcon::None);
         return;
     }
-    ctx.request_repaint_after_secs(left.max(0.1) as f32 + 0.02);
+    if left > 0.0 {
+        ctx.request_repaint_after_secs(left as f32 + 0.02);
+    }
     let t = theme(ui);
     let width = (all.width() - 48.0).min(1000.0);
     let panel = Rect::from_center_size(pos2(all.center().x, all.bottom() - 44.0), vec2(width, 58.0));
@@ -74,7 +76,15 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 #[derive(Default)]
 pub struct Second {
     pub on: bool,
-    stills: Stills,
+    /// How large the picture is there, in its pixels.
+    size: Option<(u32, u32)>,
+}
+
+impl Second {
+    /// The pixels it needs, while it is on.
+    pub fn size(&self) -> Option<(u32, u32)> {
+        self.size.filter(|_| self.on)
+    }
 }
 
 /// How many screens there are.
@@ -100,11 +110,14 @@ pub fn second(app: &mut App, ctx: &Context) {
         ui.painter().rect_filled(all, 0.0, Color32::BLACK);
         let s = app.ed.project().seq();
         let view = View::filling(all, (s.width as f64, s.height as f64), ui.ctx().pixels_per_point());
-        if let Some(gpu) = app.gpu.clone() {
-            let a = ask(app, &view);
-            let st = &mut app.ui.viewer.second.stills;
-            st.ask(&gpu, ctx, a);
-            draw_shot(ui.painter(), &gpu, st, &view, app.ed.project().active);
+        let size = view.wanted().1;
+        app.ui.viewer.second.size = Some(size);
+        // the viewer asks for a picture that is good for both; without it this has to
+        if app.ui.viewer.drawn.0 + 2 < ctx.cumulative_pass_nr() {
+            app.picture(size, None, false);
+        }
+        if let Some((id, p)) = app.shown_picture() {
+            draw_picture(ui.painter(), *id, p, &view);
         }
         close = ui.input(|i| i.viewport().close_requested() || i.key_pressed(Key::Escape))
             || ui.interact(all, ui.scope_id().with("picture"), Sense::click()).double_clicked();

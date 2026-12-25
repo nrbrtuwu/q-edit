@@ -271,7 +271,7 @@ fn what_is_dragged(app: &App, e: Entry) -> Drag {
 /// Double click and Enter: a file is shown in the source viewer, a timeline is opened.
 fn open_entry(app: &mut App, e: Entry) {
     match e {
-        Entry::Media(_) => app.dock.show_panel(Panel::Source),
+        Entry::Media(id) => super::source::open(app, id, None),
         Entry::Sequence(s) => timeline::open_sequence(app, s),
     }
 }

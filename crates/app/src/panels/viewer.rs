@@ -4,7 +4,6 @@ mod crop;
 pub mod full;
 pub mod guides;
 mod handles;
-pub mod still;
 mod typing;
 pub mod view;
 
@@ -16,14 +15,13 @@ use crate::panels::timeline::Tool;
 use crate::settings::Quality;
 use crate::theme::{self, theme};
 use crate::widgets::{self as w, Btn, IconBtn, MenuItem};
-use eframe::egui_wgpu::RenderState;
 use egui::{Align, Color32, CursorIcon, EventFilter, Key, Modifiers, PointerButton, Rect, Response, Sense, Stroke, Ui};
 use egui::{pos2, vec2};
 use guides::{Cover, Guides};
-use qedit_core::{ClipId, Color, Group, MediaId, Project, SeqId, Source, TrackRef};
+use qedit_core::{Clip, ClipId, Color, Group, MediaId, Project, Prop, SeqId, Source, Time, Track, TrackRef};
+use qedit_engine::Picture;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use still::{Ask, Shot, Stills};
 use view::{View, ZOOMS};
 
 /// What the mouse does on the picture.
@@ -37,10 +35,21 @@ pub enum Mode {
     CropFrame,
 }
 
-/// A changed project for a special view of it, made once for every version of the real one.
-type Variant = (Arc<Project>, Mode, Arc<Project>);
-/// A picture's pixels, for the eyedropper; None = still being read.
-type Pixels = (Arc<Shot>, Option<Arc<Vec<u8>>>);
+/// What the picture is made from: the project itself or a changed copy for a special view of it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Look {
+    Real,
+    /// Without the crop of the clip that is being cropped.
+    Uncropped(ClipId),
+    /// Without grades.
+    Ungraded,
+    /// Up to this part of the width without colours and effects, then with them.
+    Split(f32),
+}
+/// A changed project, made once for every version of the real one.
+type Variant = (Arc<Project>, Look, Arc<Project>);
+/// A picture and its pixels, for the eyedropper; None = still being read.
+type Pixels = (Picture, Option<Arc<Vec<u8>>>);
 
 /// What the panel remembers. Kept from one run to the next, except for fields with `#[serde(skip)]`.
 #[derive(Serialize, Deserialize)]
@@ -90,13 +99,13 @@ pub struct State {
     #[serde(skip)]
     take_keys: bool,
     #[serde(skip)]
-    stills: Stills,
-    #[serde(skip)]
-    before: Stills,
-    #[serde(skip)]
     variant: Option<Variant>,
+    /// Since when the exact picture is missing.
     #[serde(skip)]
-    plain: Option<Variant>,
+    late: Option<f64>,
+    /// The pass of egui in which the picture was drawn last, and its number.
+    #[serde(skip)]
+    drawn: (u64, u64),
     #[serde(skip)]
     pixels: Option<Pixels>,
     #[serde(skip)]
@@ -132,10 +141,9 @@ impl Default for State {
             text: None,
             nudged: None,
             take_keys: false,
-            stills: Stills::default(),
-            before: Stills::default(),
             variant: None,
-            plain: None,
+            late: None,
+            drawn: (0, 0),
             pixels: None,
             cinema: Default::default(),
             second: Default::default(),
@@ -152,7 +160,7 @@ impl State {
     }
     /// Pictures are still being made.
     pub fn busy(&self) -> bool {
-        self.stills.waiting().is_some() || self.before.waiting().is_some()
+        self.late.is_some()
     }
     fn start(&mut self, m: Mode) {
         (self.mode, self.shape, self.crop, self.take_keys) = (m, None, None, true);
@@ -161,52 +169,115 @@ impl State {
 
 // ---------------------------------------------------------------- the picture
 
-/// What the renderer has to make for this view of the open sequence.
-fn ask(app: &App, view: &View) -> Ask {
-    let (part, size) = view.wanted(app.settings.playback.quality);
-    let project = app.ed.project().clone();
-    Ask { seq: project.active, project, t: app.playhead, part, size, frame: None }
+/// The project as the engine shows it: usually the one that is edited.
+pub(crate) fn shown(app: &mut App) -> Arc<Project> {
+    let p = app.ed.project().clone();
+    let before = app.gpu.is_some() && super::color::showing_before(app);
+    let st = &mut app.ui.viewer;
+    let look = match st.mode {
+        _ if app.gpu.is_none() => Look::Real,
+        Mode::CropClip(id) => Look::Uncropped(id),
+        _ if before => Look::Ungraded,
+        _ if st.compare => Look::Split(st.split.unwrap_or(0.5)),
+        _ => Look::Real,
+    };
+    if look == Look::Real {
+        st.variant = None;
+        return p;
+    }
+    if let Some(v) = st.variant.as_ref().filter(|v| Arc::ptr_eq(&v.0, &p) && v.1 == look) {
+        return v.2.clone();
+    }
+    let made = Arc::new(match look {
+        Look::Real => (*p).clone(),
+        Look::Uncropped(id) => crop::uncropped(&p, id),
+        Look::Ungraded => super::color::ungraded(&p),
+        Look::Split(x) => side_by_side(&p, x),
+    });
+    st.variant = Some((p, look, made.clone()));
+    made
 }
 
-/// Draws the newest picture of `stills` where it belongs. True if there was one.
-fn draw_shot(p: &egui::Painter, gpu: &RenderState, stills: &mut Stills, view: &View, seq: SeqId) -> bool {
-    let Some((id, shot)) = stills.texture(gpu, view.zoom() >= 2.0).filter(|s| s.1.seq == seq) else {
-        return false;
-    };
-    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-    p.with_clip_rect(p.clip_rect().intersect(view.area)).image(id, view.part_on_screen(shot.part), uv, Color32::WHITE);
-    true
+/// The picture for the scopes: what the viewer shows, if that is the whole frame and nothing but the project. With a number
+/// that changes with it.
+pub(crate) fn measured(app: &App) -> Option<(eframe::wgpu::Texture, u64)> {
+    let st = &app.ui.viewer;
+    let plain = st.variant.as_ref().is_none_or(|v| v.1 == Look::Ungraded);
+    let recent = st.drawn.0 + 2 >= app.ctx.cumulative_pass_nr() && !app.ctx.will_discard();
+    let (_, p) = app.shown_picture().filter(|_| plain && recent)?;
+    let s = app.ed.project().seq();
+    let whole = p.part.w >= s.width as f64 && p.part.h >= s.height as f64;
+    whole.then(|| (p.surface.texture.clone(), p.number))
 }
 
 /// The picture of the timeline at the playhead, nothing else.
 fn picture(app: &mut App, ui: &Ui, view: &View) {
-    let Some(gpu) = app.gpu.clone() else { return };
-    let mut a = ask(app, view);
-    let st = &mut app.ui.viewer;
-    if let Mode::CropClip(id) = st.mode {
-        a.project = variant(&mut st.variant, &a.project, st.mode, |p| crop::uncropped(p, id));
-    }
-    let seq = a.seq;
-    st.stills.ask(&gpu, ui.ctx(), a);
-    draw_shot(ui.painter(), &gpu, &mut st.stills, view, seq);
-    if let Some(s) = st.stills.waiting().filter(|_| !app.transport.playing()) {
-        if s > 0.4 {
-            let r = Rect::from_min_size(view.area.right_top() + vec2(-28.0, 10.0), vec2(16.0, 16.0));
-            ui.painter().circle_filled(r.center(), 13.0, Color32::from_black_alpha(140));
-            w::spinner_at(ui, r, Color32::from_gray(220));
-        } else {
-            ui.ctx().request_repaint_after_secs(0.42 - s);
+    let (part, size) = view.wanted();
+    // another screen shows the same picture and needs all of it
+    let (part, size) = match app.ui.viewer.second.size() {
+        Some(other) => {
+            let k = view.zoom().min(1.0);
+            let all = |v: f64| (v * k).round().max(1.0) as u32;
+            (None, (all(view.frame.0).max(other.0), all(view.frame.1).max(other.1)))
         }
+        None => (Some(part).filter(|p| p.w < view.frame.0 || p.h < view.frame.1), size),
+    };
+    let (now, pass) = (ui.input(|i| i.time), ui.ctx().cumulative_pass_nr());
+    let Some((id, p)) = app.picture(size, part, view.zoom() >= 2.0) else {
+        if app.engine().is_some() {
+            app.ui.viewer.late.get_or_insert(now); // the engine wakes the interface when it has one
+        }
+        return;
+    };
+    draw_picture(ui.painter(), id, &p, view);
+    let playing = app.transport.playing();
+    let st = &mut app.ui.viewer;
+    if st.drawn.1 != p.number {
+        // whoever was drawn before this panel and measures the picture sees it in the next frame
+        ui.ctx().request_repaint();
+    }
+    st.drawn = (pass, p.number);
+    if p.exact || playing {
+        st.late = None;
+        return;
+    }
+    let since = now - *st.late.get_or_insert(now);
+    if since > 0.4 {
+        let r = Rect::from_min_size(view.area.right_top() + vec2(-28.0, 10.0), vec2(16.0, 16.0));
+        ui.painter().circle_filled(r.center(), 13.0, Color32::from_black_alpha(140));
+        w::spinner_at(ui, r, Color32::from_gray(220));
+    } else {
+        ui.ctx().request_repaint_after_secs(0.42 - since as f32);
     }
 }
 
-fn variant(kept: &mut Option<Variant>, p: &Arc<Project>, m: Mode, f: impl FnOnce(&Project) -> Project) -> Arc<Project> {
-    if let Some(v) = kept.as_ref().filter(|v| Arc::ptr_eq(&v.0, p) && v.1 == m) {
-        return v.2.clone();
-    }
-    let made = Arc::new(f(p));
-    *kept = Some((p.clone(), m, made.clone()));
-    made
+/// Draws a picture of an engine where it belongs.
+pub(crate) fn draw_picture(p: &egui::Painter, id: egui::TextureId, picture: &Picture, view: &View) {
+    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    let at = view.part_on_screen(picture.part);
+    p.with_clip_rect(p.clip_rect().intersect(view.area)).image(id, at, uv, Color32::WHITE);
+}
+
+/// The open sequence twice, one above the other: on top without colours and effects, up to `x` of the width.
+fn side_by_side(p: &Project, x: f32) -> Project {
+    let mut out = p.clone();
+    let mut nested = |mut s: qedit_core::Sequence| {
+        s.id = SeqId(out.new_id());
+        s.audio.clear();
+        s.crop = None;
+        let source = Source::Sequence { id: s.id };
+        let mut c = Clip::new(ClipId(out.new_id()), source, Time::ZERO, s.end().max(s.fps.time(1)));
+        c.link = None;
+        out.sequences.push(s);
+        c
+    };
+    let after = nested(p.seq().clone());
+    let mut before = nested(untouched(p).seq().clone());
+    before.props.set(Prop::CropR, Time::ZERO, (1.0 - x as f64) * 100.0);
+    let track = |id, c| Track { id: qedit_core::TrackId(id), clips: vec![c], ..Track::default() };
+    let ids = (out.new_id(), out.new_id());
+    out.seq_mut().video = vec![track(ids.0, after), track(ids.1, before)];
+    out
 }
 
 /// The project without what colours, details and effects do.
@@ -220,23 +291,20 @@ fn untouched(p: &Project) -> Project {
     p
 }
 
+/// Where the line between before and after is on the screen.
+fn line_at(app: &App, view: &View) -> f32 {
+    view.rect().left() + view.rect().width() * app.ui.viewer.split.unwrap_or(0.5)
+}
+
 /// The picture with what belongs on it for everybody who only looks: comparison, the crop of the frame, missing files.
 fn program(app: &mut App, ui: &Ui, view: &View) {
     let p = ui.painter().with_clip_rect(view.area);
     p.rect_filled(view.rect(), 0.0, Color32::BLACK);
     picture(app, ui, view);
     let t = theme(ui);
-    if app.ui.viewer.compare
-        && let Some(gpu) = app.gpu.clone()
-    {
-        let mut a = ask(app, view);
-        let (st, shown) = (&mut app.ui.viewer, view.rect().intersect(view.area));
-        a.project = variant(&mut st.plain, &a.project, Mode::Move, untouched);
-        let seq = a.seq;
-        st.before.ask(&gpu, ui.ctx(), a);
-        let x = shown.left() + shown.width() * st.split.unwrap_or(0.5);
-        let left = Rect::from_min_max(view.area.min, pos2(x, view.area.bottom()));
-        draw_shot(&p.with_clip_rect(left), &gpu, &mut st.before, view, seq);
+    if matches!(app.ui.viewer.variant, Some((_, Look::Split(_), _))) {
+        let shown = view.rect().intersect(view.area);
+        let x = line_at(app, view);
         p.vline(x, shown.y_range(), Stroke::new(3.0, Color32::from_black_alpha(110)));
         p.vline(x, shown.y_range(), Stroke::new(1.5, Color32::WHITE));
         p.circle(pos2(x, shown.center().y), 6.0, Color32::WHITE, Stroke::new(1.5, Color32::from_gray(60)));
@@ -293,16 +361,15 @@ fn eyedropper(app: &mut App, ui: &Ui, r: &Response, view: &View) {
         app.ui.viewer.pixels = None;
         return w::pick_color(&ctx, None);
     }
-    let Some(gpu) = app.gpu.clone() else { return };
-    let Some((_, shot)) = app.ui.viewer.stills.texture(&gpu, view.zoom() >= 2.0) else { return };
-    if app.ui.viewer.pixels.as_ref().is_none_or(|p| !Arc::ptr_eq(&p.0, &shot)) {
+    let (Some((_, shot)), Some(e)) = (app.shown_picture().cloned(), app.engine()) else { return };
+    if app.ui.viewer.pixels.as_ref().is_none_or(|p| p.0.number != shot.number) {
+        let (card, s) = (e.gpu().clone(), shot.clone());
         app.ui.viewer.pixels = Some((shot.clone(), None));
-        let (card, s) = (still::card(&ctx, &gpu), shot.clone());
         app.jobs.quietly(
-            move |_| qedit_render::read_rgba(&card, &s.texture),
+            move |_| qedit_render::read_rgba(&card, &s.surface.texture),
             move |app, data| {
                 if let (Some(p), Ok(data)) = (&mut app.ui.viewer.pixels, data)
-                    && Arc::ptr_eq(&p.0, &shot)
+                    && p.0.number == shot.number
                 {
                     p.1 = Some(Arc::new(data));
                 }
@@ -314,13 +381,14 @@ fn eyedropper(app: &mut App, ui: &Ui, r: &Response, view: &View) {
     let Some(mouse) = r.hover_pos() else { return };
     ctx.set_cursor_icon(CursorIcon::Crosshair);
     let at = view.to_frame(mouse);
+    let size = (shot.surface.texture.width(), shot.surface.texture.height());
     let px = |v: f64, from: f64, len: f64, n: u32| {
         let i = ((v - from) / len * n as f64).floor();
         (0.0..n as f64).contains(&i).then_some(i as usize)
     };
-    let (x, y) = (px(at.0, shot.part.x, shot.part.w, shot.size.0), px(at.1, shot.part.y, shot.part.h, shot.size.1));
+    let (x, y) = (px(at.0, shot.part.x, shot.part.w, size.0), px(at.1, shot.part.y, shot.part.h, size.1));
     let (Some(x), Some(y)) = (x, y) else { return };
-    let i = (y * shot.size.0 as usize + x) * 4;
+    let i = (y * size.0 as usize + x) * 4;
     let c = Color::rgb(data[i], data[i + 1], data[i + 2]);
     let (p, t) = (ui.painter(), theme(ui));
     let chip = Rect::from_min_size(mouse + vec2(16.0, 16.0), vec2(92.0, 28.0));
@@ -397,8 +465,7 @@ fn stage(app: &mut App, ui: &mut Ui, area: Rect) {
     }
     if app.ui.viewer.project != app.opened {
         let st = &mut app.ui.viewer;
-        (st.stills, st.before, st.pixels, st.project) = (Stills::default(), Stills::default(), None, app.opened);
-        (st.variant, st.plain, st.grab, st.text) = (None, None, None, None);
+        (st.pixels, st.project, st.grab, st.text) = (None, app.opened, None, None);
     }
     crop::check(app);
     let frame = {
@@ -449,7 +516,7 @@ fn stage(app: &mut App, ui: &mut Ui, area: Rect) {
     program(app, ui, &view);
     if app.ui.viewer.compare {
         let shown = view.rect().intersect(area);
-        let x = shown.left() + shown.width() * app.ui.viewer.split.unwrap_or(0.5);
+        let x = line_at(app, &view).clamp(shown.left(), shown.right());
         let line = Rect::from_x_y_ranges(x - 6.0..=x + 6.0, shown.y_range());
         let d = ui.interact(line, r.id.with("split"), Sense::drag());
         d.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Splitter, true, "Before and after"));
@@ -457,7 +524,7 @@ fn stage(app: &mut App, ui: &mut Ui, area: Rect) {
             ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
         }
         if let Some(m) = d.interact_pointer_pos().filter(|_| d.dragged()) {
-            app.ui.viewer.split = Some(((m.x - shown.left()) / shown.width().max(1.0)).clamp(0.02, 0.98));
+            app.ui.viewer.split = Some(((m.x - view.rect().left()) / view.rect().width().max(1.0)).clamp(0.02, 0.98));
         }
     }
     let p = ui.painter().with_clip_rect(area);
@@ -557,15 +624,29 @@ fn seen(app: &App) -> bool {
     app.start.is_none() && app.ed.project().seq().clips().next().is_some()
 }
 
+/// The open sequence's picture as it is exported: cropped and in its size.
+fn full_frame(gpu: &qedit_render::Gpu, p: &Project, t: Time) -> anyhow::Result<image::RgbaImage> {
+    let s = p.seq();
+    let mut made = qedit_engine::snapshot(gpu, p, s.id, t, s.width, s.height)?;
+    if let Some(c) = s.crop {
+        let px = |v: f64| v.round().max(0.0) as u32;
+        made = image::imageops::crop_imm(&made, px(c.x), px(c.y), px(c.w).max(1), px(c.h).max(1)).to_image();
+    }
+    if let Some((w, h)) = s.out_size.filter(|o| *o != made.dimensions()) {
+        made = image::imageops::resize(&made, w.max(1), h.max(1), image::imageops::FilterType::CatmullRom);
+    }
+    Ok(made)
+}
+
 /// Makes the frame at the playhead in full quality in the background.
 fn frame(app: &mut App, name: &str, then: impl FnOnce(&mut App, image::RgbaImage) + Send + 'static) {
-    let Some(gpu) = app.gpu.clone() else {
+    let Some(card) = app.engine().map(|e| e.gpu().clone()) else {
         return app.toasts.error("There is no graphics card to make the picture with.");
     };
-    let (card, project, t) = (still::card(&app.ctx, &gpu), app.ed.project().clone(), app.playhead);
+    let (project, t) = (app.ed.project().clone(), app.playhead);
     app.jobs.start(
         name,
-        move |_| still::full_frame(&card, &project, project.active, t),
+        move |_| full_frame(&card, &project, t),
         |app, made| match made {
             Ok(picture) => then(app, picture),
             Err(e) => {
@@ -672,7 +753,7 @@ pub const CMDS: &[Cmd] = &[
     },
     Cmd {
         icon: Some(Icon::Contrast),
-        keys: &["Shift+D"],
+        keys: &["Ctrl+Shift+D"],
         checked: Some(|app| app.ui.viewer.compare),
         run: |app| app.ui.viewer.compare ^= true,
         ..cmd("compare", "Compare before and after", "View", 410, "Left of the line without colours and effects.")

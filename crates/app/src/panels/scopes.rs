@@ -91,7 +91,7 @@ fn one(app: &mut App, ui: &mut Ui, slot: usize, area: Rect, picture: &wgpu::Text
     let mut lab = lab.lock();
     let sig = color::lab::sig((picture.width(), app.playhead.0, app.fps().frame(app.playhead) / 2, lab.generation(), {
         std::sync::Arc::as_ptr(app.ed.project()) as usize + usize::from(color::showing_before(app))
-    }));
+    }, crate::panels::viewer::measured(app).map(|m| m.1)));
     // room for the numbers beside the waveforms
     let gutter = if matches!(what, Scope::Waveform | Scope::Parade) { 24.0 } else { 0.0 };
     let (numbers, traces) = w::cut_left(body, gutter);

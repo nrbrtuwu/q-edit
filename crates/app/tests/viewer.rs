@@ -204,6 +204,82 @@ fn it_rests_when_nothing_happens() {
     assert!(!ctx.has_requested_repaint(), "{:?}", ctx.repaint_causes());
 }
 
+fn with_source(app: &mut App) {
+    sample(app);
+    let id = app.ed.project().media.iter().find(|m| m.name.contains("ocean")).unwrap().id;
+    q_edit::panels::source::open(app, id, None);
+}
+
+#[test]
+fn marks_in_the_source_say_what_goes_onto_the_timeline() {
+    let mut s = Stage::new(with_source);
+    let media =
+        |s: &mut Stage| s.app().ed.project().media.iter().find(|m| m.name.contains("ocean")).unwrap().clone();
+    let head = s.app().playhead;
+    s.key(Modifiers::SHIFT, Key::ArrowRight);
+    s.key(Modifiers::NONE, Key::ArrowRight);
+    let at = q_edit::panels::source::playhead(s.app()).unwrap();
+    assert_eq!((s.app().fps().frame(at), s.app().playhead), (31, head));
+    s.key(Modifiers::NONE, Key::I);
+    s.key(Modifiers::SHIFT, Key::ArrowRight);
+    s.key(Modifiers::NONE, Key::O);
+    let m = media(&mut s);
+    assert_eq!((m.mark_in, m.mark_out), (Some(s.app().fps().time(31)), Some(s.app().fps().time(62))));
+    assert_eq!(s.app().ed.project().seq().mark_in, None);
+    // comma inserts it at the timeline's playhead
+    let len = s.app().ed.project().seq().video[0].end();
+    s.key(Modifiers::NONE, Key::Comma);
+    let seq = s.app().ed.project().seq().clone();
+    assert_eq!(seq.video[0].end() - len, seq.fps.time(31));
+    let new = seq.video[0].clips.iter().find(|c| c.offset == m.mark_in.unwrap()).unwrap();
+    assert_eq!((new.start, new.dur), (head, seq.fps.time(31)));
+    s.key(Modifiers::CTRL, Key::Z);
+    // on top nothing is covered
+    let before = s.app().ed.project().seq().clips().count();
+    s.app().run("source-on-top");
+    assert!(s.app().ed.project().seq().clips().count() > before);
+    // in the timeline the same keys mean the timeline again
+    s.app().focus = Panel::Timeline;
+    s.app().seek(Time::from_secs(3.0));
+    s.key(Modifiers::NONE, Key::I);
+    assert_eq!(s.app().ed.project().seq().mark_in, Some(Time::from_secs(3.0)));
+}
+
+/// Until the source has its picture; engines work in the background.
+fn wait(s: &mut Stage, secs: f64) {
+    let end = Instant::now() + Duration::from_secs_f64(secs);
+    while Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(15));
+        s.harness().step();
+    }
+}
+
+/// The engine's picture gets on the screen, and an edit changes it.
+#[test]
+#[ignore]
+fn the_engine_shows_what_is_edited() {
+    let mut s = Stage::with_gpu(vec2(1600.0, 950.0), 1.0, logo);
+    settle(&mut s);
+    let first = s.app().shown_picture().map(|p| (p.1.number, p.1.exact)).expect("a picture");
+    assert!(first.1);
+    let id = clip(s.app(), 1, 1);
+    s.app().ed.edit("Move", |p| p.seq_mut().clip_mut(id).unwrap().props.set(Prop::PosX, Time::ZERO, 200.0));
+    wait(&mut s, 0.5);
+    settle(&mut s);
+    let next = s.app().shown_picture().map(|p| p.1.number).unwrap();
+    assert!(next > first.0);
+    // playing moves on, and at the end everything is quiet
+    s.app().play();
+    wait(&mut s, 1.0);
+    assert!(s.app().playhead > Time::from_secs(24.9), "{:?}", s.app().playhead);
+    s.app().pause();
+    settle(&mut s);
+    wait(&mut s, 0.5);
+    let ctx = s.app().ctx.clone();
+    s.harness().step();
+    assert!(!ctx.has_requested_repaint(), "{:?}", ctx.repaint_causes());
+}
+
 /// Pictures to look at; they need the demo footage: QEDIT_DEMO.
 #[test]
 #[ignore]
@@ -252,4 +328,21 @@ fn pictures() {
     s.hover(b.0, b.1);
     settle(&mut s);
     s.picture("viewer-crop");
+    let mut s = Stage::with_gpu(vec2(1600.0, 950.0), 1.0, with_source);
+    for (key, m) in [(Key::ArrowRight, Modifiers::SHIFT), (Key::I, Modifiers::NONE)] {
+        s.key(m, key);
+    }
+    for _ in 0..4 {
+        s.key(Modifiers::SHIFT, Key::ArrowRight);
+    }
+    s.key(Modifiers::NONE, Key::O);
+    wait(&mut s, 2.5);
+    s.picture("source");
+    s.app().focus = Panel::Viewer;
+    s.app().dock.show_panel(Panel::Viewer);
+    s.app().run("full-screen");
+    s.hover(800.0, 600.0);
+    settle(&mut s);
+    s.hover(810.0, 900.0);
+    s.picture("viewer-full");
 }

@@ -1,5 +1,4 @@
 //! Where the frame is on the screen, how large, and the way from one to the other.
-use crate::settings::Quality;
 use egui::{Pos2, Rect, pos2, vec2};
 use qedit_core::Rect as Part;
 
@@ -77,20 +76,14 @@ impl View {
     }
     /// The part of the frame that is in view, in whole pixels, and the size to render it at: as large as it is shown,
     /// but never with more pixels than it has.
-    pub fn wanted(&self, quality: Quality) -> (Part, (u32, u32)) {
+    pub fn wanted(&self) -> (Part, (u32, u32)) {
         let (a, b) = (self.to_frame(self.area.min), self.to_frame(self.area.max));
         let cut = |a: f64, b: f64, full: f64| {
             let from = a.floor().clamp(0.0, full - 1.0);
             (from, b.ceil().clamp(from + 1.0, full) - from)
         };
         let ((x, w), (y, h)) = (cut(a.0, b.0, self.frame.0), cut(a.1, b.1, self.frame.1));
-        let shown = self.zoom().min(1.0);
-        let k = match quality {
-            Quality::Auto => shown,
-            Quality::Full => (shown * 2.0).min(1.0),
-            Quality::Half => shown.min(0.5),
-            Quality::Quarter => shown.min(0.25),
-        };
+        let k = self.zoom().min(1.0);
         let px = |v: f64| (v * k).round().clamp(1.0, 8192.0) as u32;
         (Part { x, y, w, h }, (px(w), px(h)))
     }
@@ -114,9 +107,8 @@ mod tests {
         assert!((v.rect().width() - 800.0).abs() < 0.01);
         let p = v.to_frame(v.to_screen((300.0, 200.0)));
         assert!((p.0 - 300.0).abs() < 0.01 && (p.1 - 200.0).abs() < 0.01);
-        let (part, size) = v.wanted(Quality::Auto);
+        let (part, size) = v.wanted();
         assert_eq!((part.w, part.h, size), (1920.0, 1080.0, (1200, 675)));
-        assert_eq!(v.wanted(Quality::Quarter).1, (480, 270));
     }
 
     #[test]
@@ -129,7 +121,7 @@ mod tests {
         let v = View::new(area, v.frame, 1.0, Some(zoom), mid);
         assert!((v.to_screen(p) - mouse).length() <= 1.0);
         // only what is in view is rendered, with one pixel for each of the frame's
-        let (part, size) = v.wanted(Quality::Auto);
+        let (part, size) = v.wanted();
         assert!(part.w <= 202.0 && size.0 as f64 == part.w && part.x > 0.0);
         // never out of sight
         assert_eq!(v.kept((-500.0, 5000.0)), (0.0, 1080.0));

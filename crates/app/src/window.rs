@@ -206,6 +206,7 @@ impl eframe::App for Window {
     }
     fn on_exit(&mut self) {
         self.app.jobs.cancel_all();
+        self.app.playback.engine = None; // silent at once, and no decoder stays
         self.app.memory.window = self.app.hwnd.and_then(Hwnd::place).or(self.app.memory.window);
         self.app.save_all();
     }
