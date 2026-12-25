@@ -163,7 +163,8 @@ would rather not, [build it yourself](docs/BUILDING.md).
 
 **Coming from version 2?** A few keys have moved: **B** is the blade now and the blur box is **Shift+B**; **C**
 crops the clip and **Shift+C** the whole frame. Projects of version 2 open as they are.
-[docs/PARITY.md](docs/PARITY.md) lists every feature and what became of it.
+[docs/PARITY.md](docs/PARITY.md) lists every feature and what became of it. The Python code of version 2 is under the tag
+[v2.0.1](https://github.com/nrbrtuwu/q-edit/tree/v2.0.1).
 
 ## Formats and encoders
 
@@ -227,7 +228,6 @@ This needs [Rust](https://rustup.rs), the Visual Studio C++ build tools and FFmp
 | [crates/app](crates/app) | the window |
 | [assets](assets) | the 193 icons, drawn for q-edit, and the logo |
 | [docs](docs) | [architecture](docs/ARCHITECTURE.md), [interface](docs/UI.md), [icons](docs/ICONS.md), [building](docs/BUILDING.md) |
-| [clip_editor.py](clip_editor.py), [tests](tests) | version 2, in Python |
 
 Bug reports and ideas are welcome in the [issues](https://github.com/nrbrtuwu/q-edit/issues). For code, see
 [CONTRIBUTING.md](CONTRIBUTING.md). Reports help most where nobody has tested yet: ARM hardware, voice

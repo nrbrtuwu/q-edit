@@ -3,5 +3,5 @@
 
 ## How it was checked
 
-- [ ] `python tests/test_editor.py` passes
+- [ ] `cargo test --workspace` and `cargo clippy --workspace --all-targets -- -D warnings` pass
 - [ ] Preview and export look the same (if the picture is affected)

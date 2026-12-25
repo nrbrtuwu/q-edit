@@ -25,4 +25,4 @@ Things to keep in mind:
 - `QEDIT_SOFTWARE=1` runs the tests without a graphics card, as on GitHub.
 - Text the user sees is plain, short English.
 
-Version 2, in Python, is kept in `clip_editor.py` for comparison and isn't developed further.
+Version 2 was written in Python. Its code is under the tag [v2.0.1](https://github.com/nrbrtuwu/q-edit/tree/v2.0.1).
