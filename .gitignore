@@ -20,3 +20,8 @@ packaging/Output/
 packaging/*.spec
 packaging/arm64_dl/
 packaging/dist_arm64/
+
+# Rust
+/target/
+*.png.new
+*.diff.png

@@ -1,0 +1,120 @@
+# How q-edit 3 is built
+
+q-edit is a video editor for Windows, written in Rust. The interface is [egui](https://github.com/emilk/egui),
+drawn by [wgpu](https://wgpu.rs) on **Vulkan** (Direct3D 12 when there is no Vulkan). The picture is put together
+on the graphics card by q-edit's own compositor, so the preview shows exactly what the export writes. FFmpeg
+decodes and encodes, as separate programs connected by pipes; whisper.cpp turns speech into captions.
+
+```
+            crates/app      q-edit.exe: windows, panels, commands, settings
+                 |
+            crates/engine   playing, scrubbing, exporting: brings the parts together
+           /     |      \
+ crates/render   |   crates/audio     compositor, effects, text  |  mixer, meters, sound card, recording
+           \     |      /
+            crates/media    FFmpeg and whisper: probing, frames, sound, thumbnails, waveforms, encoders
+                 |
+            crates/core     project model, editing operations, undo, project files: no devices, no UI
+```
+
+A crate may only use those below it.
+
+## Rules that hold everywhere
+
+- **Time** is `Time` (ticks, see `core/time.rs`), never float seconds. Everything on the timeline starts on a frame.
+- **All edits** go through `Editor::edit("Label", |project| ...)`, or `begin / live / end` for drags. One user action =
+  one undo step with a label that says what happened ("Split clip", "Change opacity").
+- **Editing rules live in `core`** as functions on `Project` / `Sequence` with tests, not in the UI.
+- **Preview = export.** Both render a `Scene` with the same `Renderer` and mix with the same `Mixer`. Nothing visible or
+  audible is implemented twice.
+- **The UI thread never waits.** Files, FFmpeg, decoding and rendering of thumbnails run in background threads; results
+  come back through channels or `Arc`s, followed by `ctx.request_repaint()`.
+- **Nothing the user made gets lost:** files are written with `paths::write_file`, unsaved work is autosaved, missing
+  media stays in the project as offline.
+- **No data leaves the computer.** The only download is a speech model, when the user asks for captions.
+- Errors reach the user in plain words with what to do next; details go to the log file.
+
+## crates/core
+
+`model.rs` (Project > Sequence > Track > Clip, media pool, text, transitions), `props.rs` (every number of a clip, one table
+with names, ranges and defaults; keyframes), `effects.rs` (table of effects), `history.rs` (Editor), `time.rs`, `paths.rs`.
+
+- Clips lie in `Track::clips`, sorted, never overlapping. A clip on a video track is a picture, on an audio track a sound;
+  a video file's picture and sound are two clips with the same `link`.
+- Keyframes and word times are in the clip's **source time**, so they stay with the content when it is moved, trimmed,
+  split or sped up. `Clip::get(prop, t)` takes timeline time and does the conversion.
+- `Zoom` 100 % means fitted into the frame. `PosY` counts upwards.
+- `edit.rs`: placing (overwrite / insert), split, trims (normal, ripple, roll, slip, slide), moving, deleting (lift / ripple),
+  gaps, linking, speed, copy / paste / paste attributes, freeze frame, markers, tracks, snapping points.
+  Locked tracks are never changed. Ripple edits move all unlocked tracks and markers together.
+- `file.rs`: `.qedit` project files (JSON of `Project`), import of the files of versions 1.x and 2.x, templates, autosave.
+
+## crates/media
+
+- `Tools::get()`: ffmpeg / ffprobe / whisper-cli: next to q-edit.exe (`ffmpeg\`, `whisper\`), in `QEDIT_FFMPEG`, or on PATH.
+- `probe(path) -> Result<(MediaKind, MediaInfo)>`.
+- `FrameStream::open(FrameSpec)`, `.next() -> Option<Frame>`: decodes in order through a pipe; dropping it ends FFmpeg.
+  `still(FrameSpec) -> Result<Frame>`: one picture. Colours are converted to BT.709 here (HDR is tone mapped), so
+  nobody above has to care.
+- `PcmStore::get(PcmKey) -> Arc<dyn Sound>`: whole audio streams, decoded once into the cache, readable while they grow.
+- `Art`: thumbnails (`thumb(media, time, height)`) and waveforms (`peaks(media, stream)`) from a background pool, cached on
+  disk; returns `None` until ready and calls the notify function then.
+- `encoders()`: which video encoders work on this PC, tested by encoding a few frames (AMF, NVENC, QSV, CPU).
+- `proxy`, `whisper` (captions), `loudness` and `silence` analysis.
+
+## crates/render
+
+- `Gpu { device, queue }`: the one egui uses, or `Gpu::headless()` for exports from the command line and tests.
+- `scene(project, sequence, t) -> Scene`: which layers are visible and all their numbers at that moment. Pure function.
+  `Scene::needs()` lists the frames it wants: clip, media, source time.
+- `Renderer::render(&scene, frames, width, height) -> Texture`: draws at any size. Sizes in props are pixels of the sequence
+  and scale along. Blending happens on gamma encoded values (as in most editors), in 16 bit float textures.
+- `clip_quad(project, sequence, clip, t)`: corners of a clip in sequence pixels, for selecting and dragging in the viewer.
+- `text.rs`: shaping (rustybuzz), outlines and boxes (tiny-skia), cached as textures.
+- `Readback`: finished frames back to memory as NV12, several in flight, for the encoder.
+- `Scopes`: waveform, parade, vectorscope and histogram of a texture.
+
+## crates/audio
+
+- `Mixer::mix(at, out, meters)`: the sequence's sound from sample `at` on: volume with keyframes, pan, fades, crossfades,
+  equalizer, track volume, solo, ducking, a limiter on the sum. Same result whether for the sound card or a file.
+- `Output`: the sound card (cpal). Its clock is the playback clock. `Recorder`: microphone to WAV.
+- `Meters`: peak and RMS for every track and the sum.
+
+## crates/engine
+
+- `Engine`: `set_project(Arc<Project>)` after every edit, `seek`, `play(rate)`, `pause`, `position`, `frame()` (texture to show),
+  `meters()`, `stats()`. Keeps decoders running ahead of the playhead, also over cuts, and caches frames for scrubbing.
+- `export(...) -> Job`: renders to FFmpeg's encoder; progress, time left, cancel. Written to a temporary name and renamed
+  when complete.
+
+## crates/app
+
+- `App`: `ed` (Editor), `sel` (selection), `engine`, `art`, `settings` (saved preferences), `ui` (layout, tool, open windows, toasts),
+  `jobs` (background tasks with progress).
+- `commands.rs`: every action is a `Cmd { id, name, menu, icon, keys, run, on, checked }`. Menus, toolbars, context menus, the
+  command search (Ctrl+K) and the shortcut editor are all made from this table. Each module brings its own `CMDS`.
+- `panels/`: one file or folder per panel, `pub fn show(app: &mut App, ui: &mut Ui)`. Panels can be docked anywhere
+  (egui_tiles); workspaces (Edit, Color, Audio, Captions, Export) are saved arrangements.
+- `widgets/`: q-edit's own controls. Panels use these, never plain egui buttons or sliders, so everything looks alike.
+- `theme.rs`: all colours, sizes and fonts. No colour is written anywhere else.
+
+## Look
+
+Calm, dense and precise, like the tools people edit with all day. The picture is the brightest thing on screen.
+
+- **Colours** (dark theme "Graphite"): window `#0F1012`, panel `#17181B`, header `#1C1D21`, control `#25272C`, hover `#2E3036`,
+  pressed `#373A41`, input `#101114`, popup `#1F2125`, line `#2A2C31`, soft line `#212327`; text `#E4E6EB`, dim `#9DA1AB`,
+  faint `#646975`; accent `#4C8DFF` (users can pick another), good `#3FB67A`, warning `#E5A53A`, error `#E5534B`, playhead
+  `#FF5A4F`. Clips: video `#35588F`, picture `#3D6A8A`, sound `#2C6E5A`, text `#8A6324`, blur box `#6A4C93`, colour `#50555F`,
+  adjustment `#7A4B6E`, nested `#3B7A86`. Grey is neutral on purpose: a tinted interface makes people grade colours wrong.
+- **Type:** Inter, 12.5 pt; 11 pt for labels and secondary text; semibold only for titles and the active tab. Numbers that
+  change (timecode, values) in JetBrains Mono or Inter with tabular figures, so they don't jump. Sentence case, no capitals
+  for headings.
+- **Sizes:** 4 pt grid. Controls 24 pt high, toolbars 34, panel headers 30, corner radius 4 (controls), 6 (popups, tiles).
+  Panels are separated by 2 pt of window colour, not by boxes in boxes.
+- **Icons:** our own set, `assets/icons`, 20 x 20 grid, 1.5 line, round ends; drawn at 16 or 20 pt in the text colour.
+- **States:** everything clickable reacts to hover within 100 ms, has a tooltip with its name, shortcut and, where useful, one
+  sentence of help. Disabled things stay visible at 40 %. Keyboard focus is visible.
+- **Words:** say what happens, in plain words. No jargon without a tooltip, no exclamation marks, no emoji.
+- No gradients, glows, drop shadows (except under popups) or decoration that carries no information.

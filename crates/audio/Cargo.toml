@@ -1,0 +1,16 @@
+[package]
+name = "qedit-audio"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+qedit-core.workspace = true
+qedit-media.workspace = true
+anyhow.workspace = true
+cpal.workspace = true
+crossbeam-channel.workspace = true
+log.workspace = true
+parking_lot.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

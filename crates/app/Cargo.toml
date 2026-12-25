@@ -1,0 +1,32 @@
+[package]
+name = "q-edit"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+qedit-core.workspace = true
+qedit-media.workspace = true
+qedit-render.workspace = true
+qedit-audio.workspace = true
+qedit-engine.workspace = true
+anyhow.workspace = true
+bytemuck.workspace = true
+crossbeam-channel.workspace = true
+eframe.workspace = true
+egui.workspace = true
+egui_extras.workspace = true
+egui_tiles.workspace = true
+egui-wgpu.workspace = true
+image.workspace = true
+log.workspace = true
+parking_lot.workspace = true
+pollster.workspace = true
+rfd.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+wgpu.workspace = true
+windows-sys.workspace = true
+
+[dev-dependencies]
+egui_kittest.workspace = true
+tempfile.workspace = true
