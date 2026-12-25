@@ -240,7 +240,7 @@ HOVER, CANVAS_BG, CUT = "#34343f", "#0e0e11", "#2f4f9e"
 UI_FONT = ("Segoe UI", 10)
 SMALL_FONT = ("Segoe UI", 9)
 # timeline
-HEAD_W, RULER_H, VT_H, AT_H = 116, 24, 58, 44
+HEAD_W, RULER_H, VT_H, AT_H = 138, 24, 58, 44
 EDGE, SNAP_PX = 6, 8
 LANE, HEAD_BG, PLAYHEAD = "#1a1a20", "#25252d", "#ff4d4d"
 CLIP_V, CLIP_V_D, CLIP_A, CLIP_A_D = "#3b5f8f", "#2a4468", "#2f7a55", "#1f553b"
@@ -251,11 +251,19 @@ TRACK_MIN_H, TRACK_MAX_H = 24, 160
 CLIP_DEFAULTS = {"zoom": 1.0, "pos_x": 0.0, "pos_y": 0.0, "rotation": 0.0, "flip_h": False,
                  "flip_v": False, "crop_l": 0.0, "crop_r": 0.0, "crop_t": 0.0, "crop_b": 0.0,
                  "opacity": 100.0, "fade_in": 0.0, "fade_out": 0.0, "volume": 0.0, "pan": 0.0,
-                 "speed": 100.0, "keep_pitch": True, "highlight": True, "hl_color": "Yellow",
+                 "clean": False, "speed": 100.0, "keep_pitch": True, "highlight": True, "hl_color": "Yellow",
                  "font": "Montserrat SemiBold", "text_color": "#FFFFFF", "outline": 100.0,
                  "outline_color": "#000000", "box": 0.0, "box_color": "#000000", "upper": False}
 THUMB_H = 72          # height thumbnails are extracted at
 PEAKS_PER_SEC = 100   # waveform resolution
+# speech without hum and hiss, and evenly loud. The noise filter's output is 25 ms late
+CLEAN_VOICE = ["highpass=f=80", "afftdn=nr=12:nf=-40:tn=1", "atrim=start_sample=1200",
+               "asetpts=PTS-STARTPTS",
+               "acompressor=threshold=0.1:ratio=3:attack=10:release=200:makeup=2"]
+DUCK = "sidechaincompress=threshold=0.03:ratio=8:attack=20:release=400"   # music under a voice
+LIMIT = "alimiter=limit=0.95:level=0:latency=1"   # loud parts are held back instead of crackling
+LOUDNESS = -16.0      # LUFS "Auto volume" aims for: as loud as speech in most online videos
+TRACK_DB = (6, 3, 0, -3, -6, -10, -15, -20, -30)
 # glyphs from Segoe Fluent Icons / Segoe MDL2 Assets (built into Windows 10/11)
 ICON = {k: chr(int(v, 16)) for k, v in dict(
     open="E8E5", add="E710", image="EB9F", video="E714", music="E8D6", cut="E8C6",
@@ -2114,6 +2122,129 @@ class CaptionDialog(tk.Toplevel):
                                 WHISPER_MODELS[choice["model"]][0], CAPTION_LENGTHS[choice["length"]])
 
 
+def quiet_parts(level, limit, least, pad, rate=PEAKS_PER_SEC):
+    """[(from, to)] seconds where level (one byte per 1/rate s) stays under limit for at least
+    `least` s, shortened by pad where sound comes before or after."""
+    marks = bytes(level).translate(bytes(1 if v >= limit else 0 for v in range(256)))
+    out = []
+    for m in re.finditer(b"\0{%d,}" % max(1, round(least * rate)), marks):
+        a = m.start() / rate + (pad if m.start() else 0)
+        b = m.end() / rate - (pad if m.end() < len(marks) else 0)
+        if b - a >= 0.05:
+            out.append((a, b))
+    return out
+
+
+class PausesDialog(tk.Toplevel):
+    """Edit > Cut out pauses: marks what would go in red on the timeline while it is open."""
+
+    def __init__(self, app, clips):
+        super().__init__(app.root)
+        self.app, self.clips = app, clips
+        self.start = min(c["start"] for c in clips)
+        self.title("Cut out pauses")
+        self.configure(bg=BG)
+        self.resizable(False, False)
+        self.transient(app.root)
+        body = ttk.Frame(self, padding=(20, 16, 20, 16))
+        body.pack()
+        tracks = sorted({c["track"] for c in clips})
+        self.track = tk.StringVar(value=f"A{tracks[0] + 1}")
+        focus = next((c for c in clips if c["id"] == app.insp_focus), None)
+        if focus:
+            self.track.set(f"A{focus['track'] + 1}")
+        if len(tracks) > 1:   # game sound and microphone, for example
+            row = ttk.Frame(body)
+            row.pack(fill="x", pady=(0, 8))
+            ttk.Label(row, text="Listen for the voice on").pack(side="left")
+            box = ttk.Combobox(row, textvariable=self.track, state="readonly", width=12,
+                               values=[f"A{t + 1}" for t in tracks] + ["all of them"])
+            box.pack(side="left", padx=8)
+            box.bind("<<ComboboxSelected>>", lambda e: self.listen())
+        grid = ttk.Frame(body, style="Panel.TFrame", padding=(12, 8))
+        grid.pack(fill="x")
+        grid.columnconfigure(1, weight=1, minsize=220)
+        self.fields = [SlideField(grid, r, label, lo, hi, step, fmt, default, lambda v: self.find(),
+                                  lambda: None)
+                       for r, (label, lo, hi, step, fmt, default) in enumerate((
+                           ("Quieter than", -48, -6, 0.5, "{:.0f} dB", -35),
+                           ("Longer than", 0.2, 3, 0.05, "{:.2f} s", 0.6),
+                           ("Keep around speech", 0, 0.6, 0.01, "{:.2f} s", 0.12)))]
+        self.text = ttk.Label(body, text="", style="Muted.TLabel")
+        self.text.pack(anchor="w", pady=(10, 0))
+        btns = ttk.Frame(body)
+        btns.pack(fill="x", pady=(14, 0))
+        self.go_btn = ttk.Button(btns, text="Cut them out", style="Accent.TButton", takefocus=False,
+                                 command=self.go)
+        self.go_btn.pack(side="right")
+        ttk.Button(btns, text="Cancel", command=self.destroy, takefocus=False).pack(
+            side="right", padx=(0, 8))
+        self.listen()
+        self.bind("<Escape>", lambda e: self.destroy())
+        self.bind("<Return>", lambda e: self.go())
+        dark_titlebar(self)
+        center_on(self, app.root)
+        self.grab_set()
+        self.focus_set()
+
+    def listen(self):
+        """Loudness over time of the picked track(s), and a limit between its noise and its voice."""
+        clips = [c for c in self.clips if self.track.get() in (f"A{c['track'] + 1}", "all of them")]
+        self.start = min(c["start"] for c in clips)
+        n = round((max(c["start"] + c["dur"] for c in clips) - self.start) * PEAKS_PER_SEC)
+        level, there = bytearray(n), bytearray(n)
+        for c in clips:
+            pk, k = self.app.peaks[c["path"], c.get("stream", 0)], spd(c)
+            first = round((c["start"] - self.start) * PEAKS_PER_SEC)
+            for i in range(first, min(n, first + round(c["dur"] * PEAKS_PER_SEC))):
+                at = int(c["inp"] * PEAKS_PER_SEC + (i - first) * k)
+                level[i] = max(level[i], pk[at] if at < len(pk) else 0)
+                there[i] = 1
+        heard = sorted(v for v, t in zip(level, there) if t)
+        if heard:
+            low, high = (20 * math.log10(max(heard[int(len(heard) * q)], 1) / 255) for q in (0.1, 0.9))
+            if high - low > 10:
+                self.fields[0].default = round(min(max(low + (high - low) * 0.35, -45.0), -12.0))
+                self.fields[0].show(self.fields[0].default)
+        self.level = bytes(v if t else 255 for v, t in zip(level, there))   # gaps are left alone
+        self.find()
+
+    def find(self):
+        db, least, pad = (f.value for f in self.fields)
+        parts = quiet_parts(self.level, 255 * 10 ** (db / 20), max(least, 2 * pad + 0.05), pad)
+        fps = self.app.pfps or 30.0   # whole frames, so picture and sound are cut alike
+        self.spans = [(math.ceil((self.start + a) * fps - 1e-6) / fps,
+                       math.floor((self.start + b) * fps + 1e-6) / fps) for a, b in parts]
+        self.spans = [(a, b) for a, b in self.spans if b > a]
+        cut = sum(b - a for a, b in self.spans)
+        n = len(self.spans)
+        self.text.config(text=f"{n} pause{'' if n == 1 else 's'}, {fmt_time(cut)} shorter   ·   shown "
+                              f"in red on the timeline" if n else "No pauses found with these settings")
+        self.go_btn.state(["!disabled" if n else "disabled"])
+        self.app.cut_preview = self.spans
+        self.app.draw_timeline_soon()
+
+    def go(self):
+        app, spans = self.app, self.spans
+        if not spans:
+            return
+        ids = {i for c in self.clips for i in app.linked(c)}
+        tracks = sorted({(c["kind"], c["track"]) for c in app.clips if c["id"] in ids})
+        before = app.snapshot()
+        app.cut_out(spans, tracks)
+        app.sel.clear()
+        app.cur = min(app.cur, app.tl_end())
+        self.destroy()
+        app.commit(before)
+        n, cut = len(spans), sum(b - a for a, b in spans)
+        app.status.config(text=f"{n} pause{'' if n == 1 else 's'} cut out   ·   {fmt_time(cut)} shorter")
+
+    def destroy(self):
+        self.app.cut_preview = []
+        self.app.draw_timeline_soon()
+        super().destroy()
+
+
 class CaptionsWindow(tk.Toplevel):
     """Edit > Edit all captions: every caption as a line of text, with find and replace."""
 
@@ -2545,6 +2676,7 @@ class App:
         self.tl_job = None   # pending draw_timeline_soon()
         self.clipboard = []   # copied clips, start relative to the earliest one
         self.nudged = None    # ((selection, undo steps), time) of the last nudge
+        self.cut_preview = []
         self.thumbs, self.peaks, self.tiles = {}, {}, {}   # timeline filmstrips and waveforms
         self.crop = [0.0, 0.0, 0.0, 0.0]
         self.frame = self.frame_photo = self.photo_key = None
@@ -2667,6 +2799,10 @@ class App:
                       ("Add text", "T", self.add_text),
                       ("Auto captions…", "", self.auto_captions),
                       ("Edit all captions…", "", self.edit_captions), None,
+                      ("Cut out pauses…", "", self.cut_pauses),
+                      ("Auto volume", "", self.auto_volume),
+                      ("Cut out the marked part", "Ctrl+Shift+X", self.cut_marked),
+                      ("Keep only the marked part", "", lambda: self.cut_marked(True)), None,
                       ("Split at playhead", "Ctrl+B", self.split),
                       ("Trim start to playhead", "Q", lambda: self.trim_to_playhead("left")),
                       ("Trim end to playhead", "W", lambda: self.trim_to_playhead("right")),
@@ -2890,6 +3026,7 @@ class App:
                 ("Ctrl+C", "Copy", self.copy_sel),
                 ("Ctrl+X", "Cut", lambda: self.copy_sel(True)),
                 ("Ctrl+V", "Paste at the playhead", self.paste),
+                ("Ctrl+Shift+X", "Cut out everything between the in and out marks", self.cut_marked),
                 ("Ctrl+Z", "Undo", self.undo),
                 ("Ctrl+Y / Ctrl+Shift+Z", "Redo", self.redo)]),
             ("Selecting", [
@@ -3065,9 +3202,16 @@ class App:
         rs, re = self.render_range()
         return re - rs
 
+    def track_off(self, kind, i):
+        """Hidden, muted, or silent because another track plays solo."""
+        tr = self.tracks(kind)[i]
+        if kind == "v":
+            return tr["hidden"]
+        return tr["muted"] or not tr.get("solo") and any(t.get("solo") for t in self.atracks)
+
     def any_audio(self):
         rs, re = self.render_range()
-        return any(c["kind"] == "a" and not self.atracks[c["track"]]["muted"]
+        return any(c["kind"] == "a" and not self.track_off("a", c["track"])
                    and c["start"] < re and c["start"] + c["dur"] > rs for c in self.clips)
 
     def is_video(self, c):
@@ -3209,6 +3353,90 @@ class App:
             c["dur"] = k
             c.pop("fade_out", None)
         self.commit(before)
+
+    def cut_out(self, spans, tracks):
+        """Takes these times [(from, to)] out of the tracks [(kind, index)] and closes the gaps."""
+        for s, e in sorted(spans, reverse=True):
+            self.cut_links = {}
+            for kind, i in tracks:
+                self.clear_range(kind, i, s, e, ())
+        self.close_gaps([({"kind": k, "track": i}, s, e) for s, e in spans for k, i in tracks])
+
+    def all_tracks(self):
+        return [(k, i) for k in "va" for i in range(len(self.tracks(k)))]
+
+    def cut_marked(self, keep=False):
+        """Edit > Cut out the marked part: everything between the in and out marks goes, on all
+        tracks; with keep, everything else does."""
+        s, e = self.render_range()
+        end = self.tl_end()
+        if not self.clips or self.mark_in is None and self.mark_out is None or e <= s:
+            messagebox.showinfo("q-edit", "Mark the part first: put the playhead at its start and press "
+                                          "I, then at its end and press O.")
+            return
+        self.pause()
+        before = self.snapshot()
+        spans = [(a, b) for a, b in ((0.0, s), (e, end)) if b - a > 1e-3] if keep else [(s, min(e, end))]
+        self.cut_out(spans, self.all_tracks())
+        self.mark_in = self.mark_out = None
+        self.sel.clear()
+        self.cur = 0.0 if keep else s
+        self.commit(before)
+
+    def sounds_of(self, clips):
+        """The sound clips among these and what they are linked to."""
+        ids = {i for c in clips for i in self.linked(c)}
+        return [c for c in self.clips if c["id"] in ids and c["kind"] == "a" and not self.offline(c)]
+
+    def auto_volume(self):
+        """Measures how loud the selected clips are and sets their volume to LOUDNESS."""
+        clips = [dict(c) for c in self.sounds_of([c for c in self.clips if c["id"] in self.sel])]
+        if not clips:
+            messagebox.showinfo("Auto volume", "Select a clip with sound first.")
+            return
+        self.status.config(text="Listening to how loud it is…")
+        project = self.project_no
+
+        def work():
+            out = {}
+            for c in clips:
+                f = ",".join((CLEAN_VOICE if cp(c, "clean") else []) + ["ebur128=framelog=quiet"])
+                r = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-ss", f"{c['inp']:.3f}", "-t",
+                                    f"{c['dur'] * spd(c):.3f}", "-i", c["path"], "-map",
+                                    f"0:a:{c.get('stream', 0)}", "-af", f, "-f", "null", "-"],
+                                   capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                   creationflags=BGWIN, stdin=subprocess.DEVNULL)
+                m = re.findall(r"I:\s+(-?[\d.]+) LUFS", r.stderr)
+                if m and float(m[-1]) > -60:   # quieter is silence, or too short to tell
+                    out[c["id"]] = round(min(max(LOUDNESS - float(m[-1]), -60.0), 12.0), 1)
+            self.q.put(("volumes", project, out, len(clips)))
+        threading.Thread(target=work, daemon=True).start()
+
+    def set_volumes(self, volumes, count):
+        before, done = self.snapshot(), []
+        for c in self.clips:
+            if c["id"] in volumes:
+                self.set_prop(c, "volume", volumes[c["id"]])
+                done.append(volumes[c["id"]])
+        self.commit(before)
+        self.refresh_inspector(force=True)
+        self.status.config(text=("Nothing to hear in it" if not done else
+                                 f"Volume set to {done[0]:+.1f} dB" if len(done) == 1 else
+                                 f"Volume of {len(done)} clips set") +
+                           ("   ·   some were too quiet to measure" if done and len(done) < count else ""))
+
+    def cut_pauses(self):
+        """Edit > Cut out pauses: finds the quiet parts of the selected sound."""
+        clips = self.sounds_of([c for c in self.clips if c["id"] in self.sel])
+        if not clips:
+            messagebox.showinfo("Cut out pauses", "Select a clip with sound first.")
+            return
+        if any((c["path"], c.get("stream", 0)) not in self.peaks for c in clips):
+            messagebox.showinfo("Cut out pauses", "The sound of this clip is still being read. Try "
+                                                  "again when its waveform shows.")
+            return
+        self.pause()
+        PausesDialog(self, clips)
 
     def delete_sel(self, ripple=False):
         gone = [c for c in self.clips if c["id"] in self.sel]
@@ -3661,6 +3889,21 @@ class App:
                                         ).pack(side="left", padx=(0, 12))
                         self.fields[("v", key)] = var
                     r += 1
+                if title == "Audio":
+                    var = tk.BooleanVar()
+                    ttk.Checkbutton(body, text="Clean up voice (less noise, evenly loud)",
+                                    variable=var, style="Panel.TCheckbutton", takefocus=False,
+                                    command=lambda v=var: (self.insp_set("a", "clean", v.get()),
+                                                           self.insp_end())
+                                    ).grid(row=r, column=0, columnspan=4, sticky="w", pady=(4, 0))
+                    self.fields[("a", "clean")] = var
+                    row = ttk.Frame(body, style="Panel.TFrame")
+                    row.grid(row=r + 1, column=0, columnspan=4, sticky="w", pady=(4, 0))
+                    self.btn(row, "Auto volume", self.auto_volume, style="ToolText.TButton",
+                             tip="Makes it as loud as other videos online").pack(side="left")
+                    self.btn(row, "Cut out pauses…", self.cut_pauses, style="ToolText.TButton",
+                             tip="Removes the parts where nobody talks").pack(side="left", padx=(4, 0))
+                    r += 2
                 if title == "Speed":   # pitch follows the sound of the clip and its linked partner
                     var = tk.BooleanVar(value=True)
                     ttk.Checkbutton(body, text="Keep pitch (no chipmunk / slow-mo voice)",
@@ -3942,7 +4185,7 @@ class App:
         if not clips:
             return
         before = self.snapshot()
-        keys = {k for _, rows in self.INSPECTOR[kind] for k, *_ in rows} | {"keep_pitch"}
+        keys = {k for _, rows in self.INSPECTOR[kind] for k, *_ in rows} | {"keep_pitch", "clean"}
         keys |= set(TEXT_LOOK) if kind == "c" else set()
         keys |= {"flip_h", "flip_v"} if kind == "v" else set()
         keys -= {"pos_y"} if kind == "c" else set()   # captions belong near the bottom
@@ -4055,8 +4298,7 @@ class App:
             caption = "caption" in cl
             body, dark = ((CLIP_C, CLIP_C_D) if caption else (CLIP_V, CLIP_V_D) if video
                           else (CLIP_A, CLIP_A_D))
-            tr = self.tracks(cl["kind"])[cl["track"]]
-            off = tr.get("hidden") or tr.get("muted")
+            off = self.track_off(cl["kind"], cl["track"])
             lost = self.offline(cl)
             if lost:
                 body, dark = "#7a2f35", "#54202a"
@@ -4109,6 +4351,9 @@ class App:
                 c.create_text(x0 + 6, cy1 - (name_h or cy1 - cy0) / 2, anchor="w", text=label,
                               fill="white", font=SMALL_FONT)
 
+        for s, e in self.cut_preview:   # what "Cut out pauses" would take away
+            c.create_rectangle(max(self.t2x(s), HEAD_W), RULER_H, max(self.t2x(e), HEAD_W), h,
+                               fill="#ff4d4d", stipple="gray25", outline="")
         self.draw_drop(rows)
         self.refresh_inspector()
 
@@ -4123,8 +4368,11 @@ class App:
                           fill=FG, font=("Segoe UI Semibold", 10))
             if tall:
                 n = count[kind, i]
-                c.create_text(10, mid + 8, anchor="w", text=f"{n} clip{'' if n == 1 else 's'}",
-                              fill=MUTED, font=SMALL_FONT)
+                notes = [x for x in ("solo" if tr.get("solo") else "", "music" if tr.get("duck") else "",
+                                     f"{tr['vol']:+d} dB" if tr.get("vol") else "") if x]
+                c.create_text(10, mid + 8, anchor="w", text=" · ".join(notes) or
+                              f"{n} clip{'' if n == 1 else 's'}",
+                              fill="#ffc14d" if tr.get("solo") else MUTED, font=SMALL_FONT)
             px0, py0, px1, py1 = self.pill_box(y0, y1)
             if kind == "v":
                 off = tr["hidden"]
@@ -4200,7 +4448,7 @@ class App:
         if not pk or y1 - y0 < 8:
             return
         mid, half = (y0 + y1) / 2, (y1 - y0) / 2 - 1
-        gain = 10 ** (cp(cl, "volume") / 20)
+        gain = 10 ** ((cp(cl, "volume") + self.atracks[cl["track"]].get("vol", 0)) / 20)
         k = spd(cl)
         top, bottom = [], []
         for x in range(int(x0), int(x1) + 1, 2):
@@ -4374,11 +4622,8 @@ class App:
             if r:
                 px0, py0, px1, py1 = self.pill_box(r[2], r[3])
                 if px0 <= e.x <= px1 and py0 <= e.y <= py1:
-                    before, tr = self.snapshot(), self.tracks(r[0])[r[1]]
                     key = "hidden" if r[0] == "v" else "muted"
-                    tr[key] = not tr[key]
-                    self.commit(before)
-                    self.restart_if_playing()
+                    self.set_track(r[0], r[1], key, not self.tracks(r[0])[r[1]][key])
             return
         cl, part = self.clip_at(e.x, e.y)
         additive = e.state & 0x0005
@@ -4544,10 +4789,7 @@ class App:
         if e.x < HEAD_W:
             if not r:
                 return
-            kind, i = r[0], r[1]
-            menu.add_command(label=f"Delete track {kind.upper()}{i + 1}",
-                             command=lambda: self.delete_track(kind, i),
-                             state="normal" if len(self.tracks(kind)) > 1 else "disabled")
+            self.track_menu(menu, r[0], r[1])
         else:
             cl, _ = self.clip_at(e.x, e.y)
             at = max(self.x2t(e.x), 0.0)
@@ -4578,8 +4820,11 @@ class App:
             menu.add_command(label="Unlink" if any(c["link"] for c in chosen) else
                              "Link selected clips", command=self.toggle_link,
                              state="normal" if len(chosen) > 1 or cl["link"] else "disabled")
+            sound = "normal" if self.sounds_of(chosen) else "disabled"
             menu.add_command(label="Auto captions…", command=self.auto_captions,
                              state="normal" if self.caption_sources() else "disabled")
+            menu.add_command(label="Auto volume", command=self.auto_volume, state=sound)
+            menu.add_command(label="Cut out pauses…", command=self.cut_pauses, state=sound)
             if self.offline(cl):
                 menu.add_command(label="Find missing files…", command=self.find_missing)
             if "caption" not in cl:
@@ -4592,6 +4837,41 @@ class App:
                              command=lambda: self.delete_track(kind, i),
                              state="normal" if len(self.tracks(kind)) > 1 else "disabled")
         menu.tk_popup(e.x_root, e.y_root)
+
+    def track_menu(self, menu, kind, i):
+        """Right-click on a track's header."""
+        tr = self.tracks(kind)[i]
+
+        def flag(label, key):
+            menu.add_command(label=("✓  " if tr.get(key) else "     ") + label,
+                             command=lambda: self.set_track(kind, i, key, not tr.get(key)))
+        if kind == "a":
+            vol = tk.Menu(menu, tearoff=0, bg=FIELD, fg=FG, activebackground=ACCENT,
+                          activeforeground="white", bd=0, font=UI_FONT)
+            for db in TRACK_DB:
+                vol.add_command(label=("✓  " if tr.get("vol", 0) == db else "     ") + f"{db:+d} dB"
+                                .replace("+0", "0"), command=lambda db=db: self.set_track(kind, i, "vol", db))
+            menu.add_cascade(label="     Volume of the track", menu=vol)
+            flag("Mute", "muted")
+            flag("Solo: hear only this track", "solo")
+            flag("Music: quieter while other tracks are loud", "duck")
+        else:
+            flag("Hide", "hidden")
+        menu.add_separator()
+        menu.add_command(label=f"     Add {'a video' if kind == 'v' else 'an audio'} track",
+                         command=lambda: self.add_track(kind))
+        menu.add_command(label=f"     Delete track {kind.upper()}{i + 1}",
+                         command=lambda: self.delete_track(kind, i),
+                         state="normal" if len(self.tracks(kind)) > 1 else "disabled")
+
+    def set_track(self, kind, i, key, value):
+        before, tr = self.snapshot(), self.tracks(kind)[i]
+        if value or key in ("hidden", "muted"):
+            tr[key] = value
+        else:
+            tr.pop(key, None)
+        self.commit(before)
+        self.restart_if_playing()
 
     # ---------- render graph ----------
     def graph(self, t0, t1, W, H, fps, video=True, audio=True):
@@ -4618,7 +4898,7 @@ class App:
                 m, k = self.media[c["path"]], spd(c)
                 at = min(c["inp"] + (s - c["start"]) * k, max(m["dur"] - 0.05, 0.0))
                 skip = min(at, 10.0 if m.get("vfr") else 0.1)
-                opts = ["-t", f"{skip + (e - s) * k + 0.02:.6f}"]
+                opts = ["-t", f"{skip + (e - s) * k + 0.05 * k + 0.02:.6f}"]
                 if at > skip:   # "-ss 0" would drop sound that starts before the picture
                     opts += ["-ss", f"{at - skip:.6f}"]
                 key = (c["path"], *opts, s, e)
@@ -4683,12 +4963,12 @@ class App:
                                  f"[cap{ti}]")
                     vout = f"[cap{ti}]"
         if audio:
-            labels = []
+            labels, music = [], []   # music: tracks that get quieter while the others are loud
 
             def sample(t):
                 return round((t - t0) * 48000)
             for ti, tr in enumerate(self.atracks):
-                if tr["muted"]:
+                if self.track_off("a", ti):
                     continue
                 runs = []
                 for c, s, e in spans("a", ti):
@@ -4706,7 +4986,7 @@ class App:
                     else:
                         runs.append({"start": a, "end": b, "chains": [chain]})
                 for run in runs:
-                    n = len(labels)
+                    n = len(labels) + len(music)
                     if len(run["chains"]) > 1:
                         names = [f"[p{n}_{k}]" for k in range(len(run["chains"]))]
                         parts += [x + name for x, name in zip(run["chains"], names)]
@@ -4714,13 +4994,22 @@ class App:
                     else:
                         parts.append(run["chains"][0])
                     parts[-1] += f",asetpts=N/SR/TB,adelay={run['start']}S:all=1[a{n}]"
-                    labels.append(f"[a{n}]")
-            parts.append(f"anullsrc=r=48000:cl=stereo,atrim=end_sample={max(1, sample(t1))}[asil]")
-            aout = "[asil]"
-            if labels:
-                parts.append(f"[asil]{''.join(labels)}amix=inputs={len(labels) + 1}:"
-                             f"duration=first:normalize=0[amix]")
-                aout = "[amix]"
+                    (music if tr.get("duck") else labels).append(f"[a{n}]")
+            def mix(names, out, then=""):
+                """Adds up the sounds, over silence that sets the length."""
+                parts.append(f"anullsrc=r=48000:cl=stereo,atrim=end_sample={max(1, sample(t1))}"
+                             f"{out[:-1]}_]" if names else
+                             f"anullsrc=r=48000:cl=stereo,atrim=end_sample={max(1, sample(t1))}{out}")
+                if names:
+                    parts.append(f"{out[:-1]}_]{''.join(names)}amix=inputs={len(names) + 1}:"
+                                 f"duration=first:normalize=0{then}{out}")
+            if music and labels:
+                mix(labels, "[voice]")
+                mix(music, "[music]")
+                parts += ["[voice]asplit[voice1][voice2]", f"[music][voice2]{DUCK}[low]"]
+                labels = ["[voice1]", "[low]"]
+            mix(labels or music, "[amix]", "," + LIMIT)
+            aout = "[amix]"
         return inputs, parts, vout, aout, len(seen)
 
     def windows(self, t0, t1, fps, kinds="va", first=6, most=12):
@@ -4728,8 +5017,7 @@ class App:
         fewer, so playback starts quickly), at whole frames counted from t0."""
         clips = sorted((c for c in self.clips if c["kind"] in kinds and "caption" not in c
                         and not self.offline(c)
-                        and not self.tracks(c["kind"])[c["track"]].get("hidden")
-                        and not self.tracks(c["kind"])[c["track"]].get("muted")
+                        and not self.track_off(c["kind"], c["track"])
                         and c["start"] < t1 and c["start"] + c["dur"] > t0),
                        key=lambda c: c["start"])
         out, a, limit = [], t0, first
@@ -4901,8 +5189,11 @@ class App:
     def audio_chain(self, c, s):
         """Speed, volume, pan and fades for one audio clip ('' or filters ending in a comma)."""
         f = speed_filters(c)
-        if cp(c, "volume"):
-            f.append(f"volume={cp(c, 'volume'):.2f}dB")
+        if cp(c, "clean"):
+            f += CLEAN_VOICE
+        volume = cp(c, "volume") + self.atracks[c["track"]].get("vol", 0)
+        if volume:
+            f.append(f"volume={volume:.2f}dB")
         pan = cp(c, "pan")
         if pan:
             f.append(f"pan=stereo|c0={min(1.0, 1 - pan):.3f}*c0|c1={min(1.0, 1 + pan):.3f}*c1")
@@ -5149,6 +5440,9 @@ class App:
             self.status.config(text=msg[1])
             if msg[2] is not None:
                 self.prog["value"] = msg[2] * 100
+        elif kind == "volumes":
+            if msg[1] == self.project_no:
+                self.set_volumes(msg[2], msg[3])
         elif kind == "capclips":
             self.cap_found.append((msg[1], msg[2]))
         elif kind == "capdone":
@@ -5204,12 +5498,19 @@ class App:
         """ffmpeg commands that mix the timeline's audio from start to end as raw 48 kHz stereo,
         one after another (see windows()); None when there is nothing to hear."""
         if preview and self.mute.get() or not any(
-                c["kind"] == "a" and not self.atracks[c["track"]]["muted"]
+                c["kind"] == "a" and not self.track_off("a", c["track"])
                 and c["start"] < end and c["start"] + c["dur"] > start for c in self.clips):
             return None
         out = []
         for a, b in self.windows(start, end, "100", "a", 12, 24):
-            inputs, parts, _, aout, _ = self.graph(a, b, 2, 2, "30", video=False)
+            # up to a second of run-up, thrown away: what depends on the sound before (ducking, the
+            # limiter) then goes on where the previous stretch stopped
+            lead = min(a, 1.0)
+            inputs, parts, _, aout, _ = self.graph(a - lead, b, 2, 2, "30", video=False)
+            if lead:
+                parts.append(f"{aout}atrim=start_sample={round(lead * 48000)},"
+                             f"asetpts=PTS-STARTPTS[cut]")
+                aout = "[cut]"
             out.append(["ffmpeg", "-v", "error"] + inputs +
                        ["-filter_complex", ";".join(parts), "-map", aout, "-f", "s16le", "-"])
         return out
@@ -5490,7 +5791,7 @@ class App:
         if drop:
             vt = at = drop[1]
             cursor = 0.0 if was_empty else max(drop[0], 0.0)
-        added, bad = [], []
+        added, bad, sound_at, trimmed = [], [], None, False
         for path in paths:
             path = str(Path(path))   # one spelling: C:\\ from a drop, C:/ from the dialog
             m = self.load_media(path, bad)
@@ -5525,6 +5826,22 @@ class App:
             # tracks An, An+1, ..., all linked to its video
             parts = ([("v", vt, None)] if m["video"] else []) + \
                 [("a", at + k, k) for k in range(astreams(m))]
+            fade = None
+            shown = max((c["start"] + c["dur"] for c in self.clips if c["kind"] == "v"
+                         and "caption" not in c), default=0.0)
+            if not drop and not m["video"] and shown:
+                # sound added to a video goes under it, from the playhead on, on a track with room
+                if sound_at is None:
+                    sound_at = self.cur if self.cur < shown - 0.5 else 0.0
+                start = sound_at
+                if start < shown - 0.5 and start + dur > shown + 0.1:   # not on after the picture
+                    dur, trimmed = shown - start, True
+                    fade = min(1.5, dur / 4)
+                sound_at = start + dur
+                free = next((i for i in range(len(self.atracks) + 1) if not any(
+                    c["kind"] == "a" and c["track"] == i and c["start"] < start + dur - 1e-6
+                    and c["start"] + c["dur"] > start + 1e-6 for c in self.clips)), 0)
+                parts = [("a", free + k, k) for k in range(astreams(m))]
             link = self.new_id() if len(parts) > 1 else None
             for kind, track, stream in parts:
                 while len(self.tracks(kind)) <= track:
@@ -5533,6 +5850,8 @@ class App:
                      "start": start, "inp": 0.0, "dur": dur, "link": link}
                 if stream:
                     c["stream"] = stream
+                if fade:
+                    c["fade_out"] = round(fade, 2)
                 if drop:
                     self.clear_range(kind, track, start, start + dur, set(added))
                 self.clips.append(c)
@@ -5554,8 +5873,10 @@ class App:
         self.commit(before)
         if was_empty:
             self.zoom_fit()
-        self.status.config(text=f"{len(self.clips)} clips on timeline   ·   {self.vw}x{self.vh}   ·   "
-                                f"{self.pfps:.2f} fps   ·   {fmt_time(self.tl_end())}")
+        self.status.config(text="The sound was cut to the length of the video. Drag its end for more"
+                           if trimmed else
+                           f"{len(self.clips)} clips on timeline   ·   {self.vw}x{self.vh}   ·   "
+                           f"{self.pfps:.2f} fps   ·   {fmt_time(self.tl_end())}")
         self.redraw()
 
     # ---------- drag and drop from Explorer ----------
