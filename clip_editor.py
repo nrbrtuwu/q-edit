@@ -79,7 +79,7 @@ MEDIA_TYPES = [(name, " ".join(f"*{e}" for e in sorted(exts))) for name, exts in
     ("Media", MEDIA_EXT), ("Videos", VIDEO_EXT), ("Images", IMAGE_EXT), ("Sound", AUDIO_EXT),
     ("Subtitles", SUB_EXT))] + \
     [("All files", "*.*")]
-APP_VERSION = "1.15.0"
+APP_VERSION = "2.0.0"
 # True when installed: the x64 build's q-edit.exe, or the ARM64 build, which runs this script
 # on its own ARM64 Python and ships an "installed" marker file next to it
 FROZEN = getattr(sys, "frozen", False) or (Path(__file__).parent / "installed").exists()

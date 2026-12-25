@@ -1,31 +1,57 @@
 # q-edit
 
-A small, fast desktop video editor for Windows: a multi-track timeline and a DaVinci-style
-inspector.
+A small, fast desktop video editor for Windows: a multi-track timeline, automatic captions and quick
+exports. Everything happens on your computer.
 
 ## Features
 
-- Timeline with any number of video and audio tracks: cut, split, trim, ripple delete, snapping,
-  undo / redo, filmstrip thumbnails and audio waveforms
-- Drag and drop videos, images, audio files or whole folders from Explorer; videos with several audio tracks
-  (game + mic, ...) get one audio clip per track
-- Inspector for each clip: zoom, position, rotation, flip, cropping, opacity, fades, volume, pan,
-  speed (10-400%, with or without pitch correction); move and scale clips right on the preview
-- Auto captions (English, Hungarian or auto-detect) with [whisper.cpp](https://github.com/ggml-org/whisper.cpp),
-  offline, on the GPU (AMD, NVIDIA, Intel via Vulkan) or the CPU: right-click a clip or use the
-  inspector; captions are editable clips on their own track, and the spoken word lights up like in
-  CapCut. Word times are checked against the sound (typically within 50 ms), and with a
-  language picked only that language is captioned. Default font Montserrat SemiBold (bundled), or
-  any installed font. The speech model (Fast 190 MB or Accurate 574 MB) downloads on first use
-- Text: press T (or the toolbar's text button, Edit > Add text, right-click the timeline) for a
-  5 s text clip at the playhead above the video; type it in the inspector, drag and scale it in the
-  preview, pick font, size, rotation, opacity and fades
-- Projects (`.qedit`) with a fixed resolution you pick (any size, e.g. 1080x1920), save, open and
-  recent files; reusable templates, like a logo already
-  placed on V2 that stretches to whatever video you drop in
-- Crop to any ratio (16:9, 9:16, 1:1, ...) and export at any size
-- Export presets (High quality, Small file, Discord under 10 MB, GPU export), MP4 / MKV / MOV / WebM,
-  H.264 / H.265 / AV1 / VP9, GPU encoding on AMD, NVIDIA and Intel
+**Editing**
+- Any number of video and audio tracks, with filmstrips, waveforms, snapping and undo; tracks can be
+  named, locked, muted, hidden or heard alone
+- Split, trim, ripple delete, ripple trim (Ctrl + drag an edge), paste and make room, paste only the
+  settings, freeze frame, markers (also as chapters for YouTube), box selection
+- Drop videos, pictures, sounds, subtitles or whole folders from Explorer; a video with several audio
+  tracks (game + mic) gets one clip for each
+- Speed from 10 to 400%, with or without pitch correction
+- Transitions between clips: dissolve or slide
+
+**Picture**
+- Zoom, position, rotation, flip, cropping, opacity and fades, right on the preview or with sliders
+- Brightness, contrast, colour and warmth, ready-made filters, slow zoom, a blurred background for videos
+  of another shape, and a blur box that hides a face or a name
+- Text with fonts, colours, outline, box and animations (pop, slide up, word by word)
+
+**Sound**
+- Volume, pan and fades per clip, volume per track, music that gets quieter while somebody speaks
+- Auto volume (as loud as other videos online), voice clean-up, and cutting out all pauses at once
+- Record your voice while the video plays
+
+**Captions**
+- Made from speech with [whisper.cpp](https://github.com/ggml-org/whisper.cpp), offline, on the GPU (AMD,
+  NVIDIA, Intel via Vulkan) or the CPU, in English, Hungarian and 22 more languages. The spoken word lights
+  up. The speech model (Fast 190 MB or Accurate 574 MB) is downloaded on first use
+- Edit all of them as a list with find and replace; import and export .srt / .vtt
+
+**Projects and export**
+- `.qedit` projects with recovery after a crash, pictures of recent projects, and reusable templates (a
+  logo or an outro that stretches to whatever video you drop in)
+- Export presets by what the video is for (YouTube, TikTok, Discord under 10 MB, GIF, sound only, ...),
+  your own presets, or every setting by hand: MP4 / MKV / MOV / WebM, H.264 / H.265 / AV1 / VP9, GPU
+  encoding on AMD, NVIDIA and Intel
+- Crop to any shape and export at any size; save a single frame as a picture
+
+## Good to know
+
+| Key | |
+| --- | --- |
+| Space, J / K / L | play and stop; slower, stop, faster |
+| Ctrl+B, Q, W | split; cut away the start / the end up to the playhead |
+| Del, Shift+Del | delete; delete and close the gap |
+| T, B, R, M | text, blur box, record your voice, marker |
+| Ctrl+T, Shift+F | transition, freeze frame |
+| I, O, Ctrl+Shift+X | mark in, mark out, cut out what is between them |
+| C, F11 | crop, preview on the whole screen |
+| F1 | all shortcuts |
 
 ## Run from source
 
@@ -45,7 +71,8 @@ python tests/test_editor.py
 ```
 
 They drive the real app with small generated videos (nothing of yours is touched) and check, among other
-things, that the preview shows what the export renders. Needs only FFmpeg and Pillow.
+things, that the preview shows what the export renders. Name a group or a test to run only that:
+`python tests/test_editor.py Captions Sound.test_fast_playback`. Needs only FFmpeg and Pillow.
 
 ## Build the installers
 
