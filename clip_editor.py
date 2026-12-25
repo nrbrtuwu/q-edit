@@ -280,7 +280,7 @@ ICON = {k: chr(int(v, 16)) for k, v in dict(
     open="E8E5", add="E710", image="EB9F", video="E714", music="E8D6", cut="E8C6",
     delete="E74D", ripple="E750", undo="E7A7", redo="E7A6", zin="E8A3", zout="E71F", fit="E9A6",
     export="E898", vol="E767", mute="E74F", link="E71B", loop="E8EE", play="E768", pause="E769",
-    prev="E892", next="E893", cancel="E711", eye="E7B3", hide="ED1A", text="E8D2").items()}
+    prev="E892", lock="E72E", next="E893", cancel="E711", eye="E7B3", hide="ED1A", text="E8D2").items()}
 ICON_FONT = "Segoe MDL2 Assets"  # replaced by Segoe Fluent Icons in apply_theme when installed
 
 
@@ -2754,6 +2754,7 @@ class App:
         self.clipboard = []   # copied clips, start relative to the earliest one
         self.nudged = None    # ((selection, undo steps), time) of the last nudge
         self.cut_preview = []
+        self.markers = []   # [time, name] on the ruler, in order
         self.thumbs, self.peaks, self.tiles = {}, {}, {}   # timeline filmstrips and waveforms
         self.crop = [0.0, 0.0, 0.0, 0.0]
         self.frame = self.frame_photo = self.photo_key = None
@@ -2872,11 +2873,14 @@ class App:
         menu("Edit", [("Undo", "Ctrl+Z", self.undo), ("Redo", "Ctrl+Y", self.redo), None,
                       ("Cut", "Ctrl+X", lambda: self.copy_sel(True)),
                       ("Copy", "Ctrl+C", self.copy_sel),
-                      ("Paste at playhead", "Ctrl+V", self.paste), None,
+                      ("Paste at playhead", "Ctrl+V", self.paste),
+                      ("Paste and make room", "Ctrl+Shift+V", lambda: self.paste(insert=True)),
+                      ("Paste only the settings", "Ctrl+Alt+V", self.paste_settings), None,
                       ("Add text", "T", self.add_text),
                       ("Auto captions…", "", self.auto_captions),
                       ("Edit all captions…", "", self.edit_captions), None,
                       ("Add / remove a transition", "Ctrl+T", self.add_transition),
+                      ("Freeze frame", "Shift+F", self.freeze_frame),
                       ("Cut out pauses…", "", self.cut_pauses),
                       ("Auto volume", "", self.auto_volume),
                       ("Cut out the marked part", "Ctrl+Shift+X", self.cut_marked),
@@ -2897,7 +2901,10 @@ class App:
                           ("Add audio track", "", lambda: self.add_track("a")), None,
                           ("Zoom in", "+", lambda: self.zoom(1.5)),
                           ("Zoom out", "−", lambda: self.zoom(1 / 1.5)),
-                          ("Zoom to fit", "Shift+Z", self.zoom_fit), None,
+                          ("Zoom to fit", "Shift+Z", self.zoom_fit),
+                          ("Zoom to the selection", "Z", self.zoom_sel), None,
+                          ("Set a marker", "M", self.add_marker),
+                          ("Copy markers as chapters", "", self.copy_chapters), None,
                           ("Project settings…", "", self.change_settings), None,
                           ("check", "Snapping", "N", self.snap),
                           ("check", "Ripple all tracks", "", self.ripple_all, self.save_ripple),
@@ -3051,6 +3058,7 @@ class App:
         self.tl.bind("<ButtonPress-1>", self.on_tl_press)
         self.tl.bind("<B1-Motion>", self.on_tl_drag)
         self.tl.bind("<ButtonRelease-1>", self.on_tl_release)
+        self.tl.bind("<Double-Button-1>", self.on_tl_double)
         self.tl.bind("<ButtonPress-3>", self.on_tl_right)
         self.tl.bind("<Motion>", self.on_tl_hover)
         self.tl.bind("<Leave>", lambda e: self.set_hover(None))
@@ -3105,12 +3113,17 @@ class App:
                 ("Ctrl+X", "Cut", lambda: self.copy_sel(True)),
                 ("Ctrl+V", "Paste at the playhead", self.paste),
                 ("Ctrl+T", "Add or remove a transition at the cut", self.add_transition),
+                ("Ctrl+Shift+V", "Paste and make room for it", lambda: self.paste(insert=True)),
+                ("Ctrl+Alt+V", "Paste only the settings of the copied clip", self.paste_settings),
+                ("Shift+F", "Freeze frame: the picture stands still for 2 s", self.freeze_frame),
+                ("Ctrl+drag an edge", "Trim, and what comes after follows", None),
                 ("Ctrl+Shift+X", "Cut out everything between the in and out marks", self.cut_marked),
                 ("Ctrl+Z", "Undo", self.undo),
                 ("Ctrl+Y / Ctrl+Shift+Z", "Redo", self.redo)]),
             ("Selecting", [
                 ("Click", "Select a clip and what it is linked to   (Alt: only it)", None),
                 ("Shift+click", "Add to the selection", None),
+                ("Shift+drag", "On empty timeline: a box around clips", None),
                 ("Ctrl+A", "Select everything", lambda: self.select(c["id"] for c in self.clips)),
                 ("Ctrl+Shift+A", "Select everything from the playhead on", self.select_after),
                 ("Esc", "Deselect", lambda: self.select(set()))]),
@@ -3120,6 +3133,8 @@ class App:
                 ("Ctrl+wheel", "Zoom at the mouse", None),
                 ("Wheel", "Scroll   (Shift: up and down through the tracks)", None),
                 ("Shift+Z", "Zoom to fit", self.zoom_fit),
+                ("Z", "Zoom to the selected clips", self.zoom_sel),
+                ("M", "Set a marker; on a marker: name it", self.add_marker),
                 ("N", "Snapping on / off", lambda: self.snap.set(not self.snap.get()))]),
             ("Project", [
                 ("Ctrl+N", "New project", self.new_project),
@@ -3301,9 +3316,24 @@ class App:
         return any(self.is_video(c) for c in self.clips)
 
     def linked(self, c):
+        """Ids of a clip and what it is linked to, without what is on locked tracks."""
         if not c["link"]:
             return {c["id"]}
-        return {o["id"] for o in self.clips if o["link"] == c["link"]}
+        return {o["id"] for o in self.clips if o["link"] == c["link"]
+                and (o is c or not self.locked(o["kind"], o["track"]))}
+
+    def locked(self, kind, i):
+        tracks = self.tracks(kind)
+        return i < len(tracks) and bool(tracks[i].get("lock"))
+
+    def refuse_locked(self, tracks):
+        """True (and says so) when one of these tracks [(kind, index)] is locked."""
+        for kind, i in tracks:
+            if self.locked(kind, i):
+                self.status.config(text=f"Track {kind.upper()}{i + 1} is locked   ·   right-click its "
+                                        f"header to unlock it")
+                return True
+        return False
 
     def by_id(self, i):
         return next(c for c in self.clips if c["id"] == i)
@@ -3314,13 +3344,13 @@ class App:
         self.cut_links = {}   # one edit: old link -> link of the pieces cut off it (clear_range)
         return copy.deepcopy((self.clips, self.vtracks, self.atracks,
                               (self.vw, self.vh, self.crop, (self.pfps, self.fps_fixed),
-                               self.ratio.get(), self.outsize.get())))
+                               self.ratio.get(), self.outsize.get(), self.markers)))
 
     def restore(self, snap):
         self.clips, self.vtracks, self.atracks, frame = copy.deepcopy(snap)
         if frame[:2] != (self.vw, self.vh):
             self.frame = None
-        self.vw, self.vh, crop, (self.pfps, self.fps_fixed), ratio, outsize = frame
+        self.vw, self.vh, crop, (self.pfps, self.fps_fixed), ratio, outsize, self.markers = frame
         for var, value in ((self.ratio, ratio), (self.outsize, outsize)):
             if var.get() != value:
                 var.set(value)   # re-shapes the crop, which is why that comes after
@@ -3444,23 +3474,88 @@ class App:
 
     def split(self):
         t = self.cur
-        hit = [c for c in self.clips if c["start"] + 0.01 < t < c["start"] + c["dur"] - 0.01]
+        hit = [c for c in self.clips if c["start"] + 0.01 < t < c["start"] + c["dur"] - 0.01
+               and not self.locked(c["kind"], c["track"])]
         targets = [c for c in hit if c["id"] in self.sel] or hit
         if not targets:
             return
         self.pause()
         before = self.snapshot()
+        self.cut_at(t, targets)
+        self.commit(before)
+
+    def cut_at(self, t, targets):
+        """Cuts these clips in two at t; the right pieces stay linked to each other."""
         newlink = {}
         for c in targets:
             k = t - c["start"]
             link = newlink.setdefault(c["link"], self.new_id()) if c["link"] else None
             right = dict(c, id=self.new_id(), start=t, inp=c["inp"] + k * spd(c),
                          dur=c["dur"] - k, link=link)
-            [right.pop(k, None) for k in ("fade_in", "trans", "trans_kind")]   # each fade stays at its own end; none at the cut
+            # each fade stays at its own end; none at the cut
+            [right.pop(k, None) for k in ("fade_in", "trans", "trans_kind")]
             self.clips.append(right)
             c["dur"] = k
             c.pop("fade_out", None)
+
+    def open_gap(self, t, d, tracks):
+        """The opposite of close_gaps(): makes d seconds of room at t on these tracks [(kind, index)].
+        A clip that goes on past t is cut there, with what it is linked to."""
+        tracks = set(tracks)
+        across = [c for c in self.clips if c["start"] + 1e-3 < t < c["start"] + c["dur"] - 1e-3]
+        hit = {i for c in across if (c["kind"], c["track"]) in tracks for i in self.linked(c)}
+        self.cut_at(t, [c for c in across if c["id"] in hit])
+        tracks |= {(c["kind"], c["track"]) for c in self.clips if c["id"] in hit}
+        moved = self.shift_clips({c["id"]: -d for c in self.clips if c["start"] >= t - 1e-3
+                                  and (c["kind"], c["track"]) in tracks})
+        others = {}
+        for c in self.clips:
+            others.setdefault((c["kind"], c["track"]), []).append(c)
+        for track, clips in others.items():
+            if track not in tracks and not self.locked(*track) and (
+                    self.ripple_all.get() or all("caption" in c for c in clips)):
+                for c in clips:
+                    if c["start"] >= t - 1e-3 and c["id"] not in moved:
+                        c["start"] += d
+        if self.ripple_all.get() or any(k == "v" for k, _ in tracks):
+            for m in self.markers:
+                m[0] += d if m[0] >= t - 1e-3 else 0.0
+
+    def freeze_frame(self, seconds=2.0):
+        """Edit > Freeze frame: the picture at the playhead stands still for a while."""
+        c = next((c for c in self.under_playhead() if self.is_video(c) and not self.offline(c)), None)
+        if not c:
+            self.status.config(text="Put the playhead inside a video first")
+            return
+        self.pause()
+        self.status.config(text="Saving the frame…")
+        self.root.update_idletasks()
+        t = self.on_frame(self.cur)
+        at = c["inp"] + (t - c["start"]) * spd(c)
+        name = f"{Path(c['path']).stem[:60]} {fmt_time(at).replace(':', '.')}"
+        key = hashlib.md5(f"{c['path']}|{at:.3f}".encode("utf-8")).hexdigest()[:8]
+        path = USER_DIR / "frames" / f"{name} {key}.png"
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            m = self.media[c["path"]]
+            to_rgb = HDR_TO_SDR if m.get("hdr") else f"scale=in_color_matrix={m.get('matrix', 'auto')}"
+            subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{at:.3f}", "-i", c["path"], "-frames:v",
+                            "1", "-vf", f"{to_rgb},format=rgb24", "-update", "1", str(path)],
+                           capture_output=True, creationflags=NOWIN)
+        if not self.load_media(str(path)):
+            messagebox.showerror("Freeze frame", "The frame at the playhead could not be read.")
+            return
+        before = self.snapshot()
+        self.open_gap(t, seconds, [(c["kind"], c["track"])])
+        still = {k: v for k, v in copy.deepcopy(c).items() if k in CLIP_DEFAULTS and k not in (
+            "speed", "keep_pitch", "fade_in", "fade_out", "slow_zoom", "trans", "trans_kind")}
+        still.update(id=self.new_id(), kind="v", track=c["track"], path=str(path), start=t, inp=0.0,
+                     dur=seconds, link=None)
+        self.clips.append(still)
+        self.sel, self.insp_focus = {still["id"]}, still["id"]
         self.commit(before)
+        self.status.config(text=f"The picture stands still for {seconds:.0f} s   ·   drag its end for "
+                                f"more or less")
 
     def cut_out(self, spans, tracks):
         """Takes these times [(from, to)] out of the tracks [(kind, index)] and closes the gaps."""
@@ -3471,7 +3566,7 @@ class App:
         self.close_gaps([({"kind": k, "track": i}, s, e) for s, e in spans for k, i in tracks])
 
     def all_tracks(self):
-        return [(k, i) for k in "va" for i in range(len(self.tracks(k)))]
+        return [(k, i) for k in "va" for i in range(len(self.tracks(k))) if not self.locked(k, i)]
 
     def cut_marked(self, keep=False):
         """Edit > Cut out the marked part: everything between the in and out marks goes, on all
@@ -3621,11 +3716,14 @@ class App:
             now = min(after) if after else done + e - s
             spans[k][1] = s + max(0.0, now - done)
             done = max(done, now)
+        if self.ripple_all.get() or any(k == "v" for k, _ in own):
+            for m in self.markers:
+                m[0] -= sum(max(0.0, min(e, m[0]) - s) for s, e in spans if s < m[0])
         others = {}
         for c in self.clips:
             others.setdefault((c["kind"], c["track"]), []).append(c)
         for track, clips in others.items():
-            if track in own or not (self.ripple_all.get() or all("caption" in c for c in clips)):
+            if track in own or self.locked(*track) or not (self.ripple_all.get() or all("caption" in c for c in clips)):
                 continue
             clips = [c for c in clips if c["id"] not in moved]
             for s, e in reversed(spans):
@@ -3647,7 +3745,8 @@ class App:
         """What a cut at the playhead is about: the selected clips there, else the lowest video
         and what is linked to it, else whatever is there."""
         t = self.cur
-        hit = [c for c in self.clips if c["start"] + 0.01 < t < c["start"] + c["dur"] - 0.01]
+        hit = [c for c in self.clips if c["start"] + 0.01 < t < c["start"] + c["dur"] - 0.01
+               and not self.locked(c["kind"], c["track"])]
         chosen = [c for c in hit if c["id"] in self.sel]
         if chosen:
             return chosen
@@ -3770,11 +3869,35 @@ class App:
         self.status.config(text=f"{'Cut' if cut else 'Copied'} {n}   ·   Ctrl+V pastes at the "
                                 f"playhead")
 
-    def paste(self, t=None):
+    def paste_settings(self):
+        """Ctrl+Alt+V: the selected clips get the look and sound of the copied one, not its cuts or
+        speed."""
+        chosen = [c for c in self.clips if c["id"] in self.sel]
+        source = {}
+        for c in self.clipboard or []:
+            source.setdefault(self.ikind(c), c)
+        chosen = [c for c in chosen if self.ikind(c) in source]
+        if not chosen:
+            self.status.config(text="Copy a clip (Ctrl+C), select others of the same kind, then paste "
+                                    "its settings")
+            return
+        self.pause()
+        before = self.snapshot()
+        for c in chosen:
+            for k in CLIP_DEFAULTS:
+                if k not in ("speed", "keep_pitch", "trans", "trans_kind"):
+                    self.set_prop(c, k, cp(source[self.ikind(c)], k))
+        self.commit(before)
+        self.refresh_inspector(force=True)
+        n = len(chosen)
+        self.status.config(text=f"Settings pasted to {n} clip{'' if n == 1 else 's'}")
+
+    def paste(self, t=None, insert=False):
         """Ctrl+V: the clipboard goes in at the playhead (or t) on the same tracks, over what's
-        there, like a drop. The pasted clips are selected and the playhead moves to their end,
-        so pasting again puts the next copy right after."""
-        if not self.clipboard:
+        there, like a drop. With insert (Ctrl+Shift+V) what's there makes room instead. The pasted
+        clips are selected and the playhead moves to their end, so pasting again puts the next copy
+        right after."""
+        if not self.clipboard or self.refuse_locked({(c["kind"], c["track"]) for c in self.clipboard}):
             return
         self.pause()
         t = self.cur if t is None else max(t, 0.0)
@@ -3802,6 +3925,10 @@ class App:
             tracks = self.tracks(n["kind"])
             while len(tracks) <= n["track"]:
                 tracks.append({"hidden": False} if n["kind"] == "v" else {"muted": False})
+        if insert:
+            self.open_gap(t, max(n["start"] + n["dur"] for n in new) - t,
+                          {(n["kind"], n["track"]) for n in new})
+        for n in new:
             self.clear_range(n["kind"], n["track"], n["start"], n["start"] + n["dur"], set())
         self.clips += new
         self.sel = {n["id"] for n in new}
@@ -3827,7 +3954,9 @@ class App:
 
     def select(self, ids):
         SlideField.finish()
-        self.sel = set(ids)
+        ids = set(ids)
+        self.sel = {c["id"] for c in self.clips if c["id"] in ids
+                    and not self.locked(c["kind"], c["track"])}
         self.draw_timeline()
 
     # ---------- inspector ----------
@@ -4432,7 +4561,7 @@ class App:
 
     def clip_at(self, x, y):
         r = self.row_at(y)
-        if not r or x < HEAD_W:
+        if not r or x < HEAD_W or self.locked(*r[:2]):
             return None, None
         # exact hit first, so at a cut the clip under the mouse wins over its neighbour
         for slack in (0, 2):
@@ -4544,6 +4673,9 @@ class App:
         for s, e in self.cut_preview:   # what "Cut out pauses" would take away
             c.create_rectangle(max(self.t2x(s), HEAD_W), RULER_H, max(self.t2x(e), HEAD_W), h,
                                fill="#ff4d4d", stipple="gray25", outline="")
+        if self.tdrag and self.tdrag["mode"] == "box":
+            c.create_rectangle(self.tdrag["x"], self.tdrag["y"], *self.tdrag["to"], outline=ACCENT_H,
+                               fill=ACCENT, stipple="gray12", tags="box")
         self.draw_drop(rows)
         self.refresh_inspector()
 
@@ -4556,12 +4688,15 @@ class App:
             tall = y1 - y0 >= 34
             c.create_text(10, mid - 7 if tall else mid, anchor="w", text=f"{kind.upper()}{i + 1}",
                           fill=FG, font=("Segoe UI Semibold", 10))
+            if tr.get("lock"):
+                c.create_text(34, mid - 7 if tall else mid, anchor="w", text=ICON["lock"], fill="#ffc14d",
+                              font=(ICON_FONT, 9))
             if tall:
                 n = count[kind, i]
                 notes = [x for x in ("solo" if tr.get("solo") else "", "music" if tr.get("duck") else "",
                                      f"{tr['vol']:+d} dB" if tr.get("vol") else "") if x]
                 c.create_text(10, mid + 8, anchor="w", text=" · ".join(notes) or
-                              f"{n} clip{'' if n == 1 else 's'}",
+                              tr.get("name", "")[:13] or f"{n} clip{'' if n == 1 else 's'}",
                               fill="#ffc14d" if tr.get("solo") else MUTED, font=SMALL_FONT)
             px0, py0, px1, py1 = self.pill_box(y0, y1)
             if kind == "v":
@@ -4595,6 +4730,16 @@ class App:
             xa, xb = max(self.t2x(rs), HEAD_W), min(self.t2x(re), w)
             if xb > xa:
                 c.create_rectangle(xa, RULER_H - 5, xb, RULER_H, fill=ACCENT, outline="")
+        for k, (t, name) in enumerate(self.markers):
+            x = self.t2x(t)
+            if HEAD_W - 5 < x <= w:
+                c.create_polygon(x - 5, 1, x + 5, 1, x + 5, 8, x, 14, x - 5, 8, fill="#4cc38a",
+                                 outline=BG)
+                room = (self.t2x(self.markers[k + 1][0]) if k + 1 < len(self.markers) else w) - x - 14
+                if name and room > 24:
+                    text = name if len(name) * 7 < room else name[:max(int(room / 7) - 1, 1)] + "…"
+                    i = c.create_text(x + 9, 2, anchor="nw", text=text, fill="#4cc38a", font=SMALL_FONT)
+                    c.tag_lower(c.create_rectangle(*c.bbox(i), fill=BG, outline=""), i)
         c.create_rectangle(0, 0, HEAD_W, RULER_H, fill=HEAD_BG, outline="")
         c.create_line(0, RULER_H - 1, w, RULER_H - 1, fill=BORDER)
         c.create_text(10, RULER_H // 2, anchor="w", text=fmt_time(self.cur), fill=FG,
@@ -4752,6 +4897,29 @@ class App:
         self.view_t = 0.0
         self.draw_timeline()
 
+    def zoom_sel(self):
+        """Z: the selected clips fill the timeline."""
+        chosen = [c for c in self.clips if c["id"] in self.sel]
+        if not chosen:
+            self.zoom_fit()
+            return
+        s, e = min(c["start"] for c in chosen), max(c["start"] + c["dur"] for c in chosen)
+        width = self.tl.winfo_width() - HEAD_W
+        self.pps = min(max(width * 0.9 / max(e - s, 0.1), MIN_PPS), 600.0)
+        self.view_t = max(0.0, s - width * 0.05 / self.pps)
+        self.draw_timeline()
+
+    def on_tl_double(self, e):
+        """Double click: names a marker or a track."""
+        if e.y < RULER_H and e.x >= HEAD_W:
+            m = self.marker_at(self.x2t(e.x), 7 / self.pps)
+            if m:
+                self.tdrag = None
+                self.name_marker(m)
+        elif e.x < HEAD_W - 40 and self.row_at(e.y) and not self.height_edge(e.x, e.y):
+            self.tdrag = None
+            self.name_track(*self.row_at(e.y)[:2])
+
     def on_tl_wheel(self, e):
         if e.state & 0x0004:
             self.zoom(1.25 if e.delta > 0 else 0.8, max(e.x, HEAD_W))
@@ -4816,10 +4984,13 @@ class App:
                     self.set_track(r[0], r[1], key, not self.tracks(r[0])[r[1]][key])
             return
         cl, part = self.clip_at(e.x, e.y)
-        additive = e.state & 0x0005
+        ripple = part in ("left", "right") and e.state & 0x0004
+        additive = e.state & 0x0005 and not ripple
         if not cl:
-            if not additive:
-                self.sel.clear()
+            if additive:   # Shift / Ctrl + drag on empty timeline: a box around clips
+                self.tdrag = {"mode": "box", "x": e.x, "y": e.y, "to": (e.x, e.y), "sel": set(self.sel)}
+                return
+            self.sel.clear()
             self.resume = self.player is not None
             self.pause()
             self.tdrag = {"mode": "scrub"}
@@ -4841,7 +5012,7 @@ class App:
             self.sel = set(group)
         self.draw_timeline()
         ids = self.sel if part == "move" else group & self.sel   # an edge: only this clip's
-        self.tdrag = {"mode": part, "id": cl["id"], "x": e.x, "y": e.y, "moved": False,
+        self.tdrag = {"mode": part, "id": cl["id"], "ripple": bool(ripple), "x": e.x, "y": e.y, "moved": False,
                       "before": self.snapshot(), "click": None if additive else group,
                       "orig": {i: dict(self.by_id(i)) for i in ids}}
 
@@ -4856,6 +5027,7 @@ class App:
         if not self.snap.get() or e.state & 0x0001:
             return t
         pts = [0.0] + [m for m in (self.mark_in, self.mark_out) if m is not None]
+        pts += [m[0] for m in self.markers]
         for c in self.clips:
             pts += [c["start"], c["start"] + c["dur"]]
         best = min(pts, key=lambda p: abs(p - t))
@@ -4864,6 +5036,7 @@ class App:
     def snap_points(self, skip):
         pts = [0.0, self.cur]
         pts += [m for m in (self.mark_in, self.mark_out) if m is not None]
+        pts += [m[0] for m in self.markers]
         for c in self.clips:
             if c["id"] not in skip:
                 pts += [c["start"], c["start"] + c["dur"]]
@@ -4887,6 +5060,16 @@ class App:
         if d["mode"] == "scrub":
             self.seek(self.scrub_t(e))
             return
+        if d["mode"] == "box":
+            d["to"] = (e.x, e.y)
+            (xa, xb), (ya, yb) = sorted((d["x"], e.x)), sorted((d["y"], e.y))
+            hit = {(r[0], r[1]) for r in self.rows() if r[3] > ya and r[2] < yb}
+            ids = {i for c in self.clips if (c["kind"], c["track"]) in hit
+                   and self.t2x(c["start"]) < xb and self.t2x(c["start"] + c["dur"]) > xa
+                   and not self.locked(c["kind"], c["track"]) for i in self.linked(c)}
+            self.sel = d["sel"] | ids
+            self.draw_timeline_soon()
+            return
         if d["mode"] == "height":
             h = min(max(d["h0"] + e.y - d["y"], TRACK_MIN_H), TRACK_MAX_H)
             self.tracks(d["kind"])[d["i"]]["h"] = h
@@ -4909,7 +5092,8 @@ class App:
             r = self.row_at(e.y)
             dtrack = r[1] - me["track"] if r and r[0] == me["kind"] else 0
             n = len(self.tracks(me["kind"]))
-            if any(not 0 <= o["track"] + dtrack < n for o in orig.values() if o["kind"] == me["kind"]):
+            if any(not 0 <= o["track"] + dtrack < n or self.locked(me["kind"], o["track"] + dtrack)
+                   for o in orig.values() if o["kind"] == me["kind"]):
                 dtrack = 0
             for i, o in orig.items():
                 c = self.by_id(i)
@@ -4956,12 +5140,16 @@ class App:
                 self.schedule_frame()
             return
         self.trim_t = None
-        if d["mode"] == "height":
+        if d["mode"] == "box":
+            self.draw_timeline()
+        elif d["mode"] == "height":
             self.add_undo(d["before"])
         elif d.get("moved"):
             if d["mode"] in ("left", "right"):   # trimmed by hand: stop stretching it
                 for i in d["orig"]:
                     self.by_id(i).pop("fill", None)
+                if d["ripple"]:
+                    self.ripple_trim(d["mode"], d["orig"])
             keep = set(d["orig"])
             for i in d["orig"]:
                 c = self.by_id(i)
@@ -4970,11 +5158,44 @@ class App:
         elif d.get("click") and self.sel != d["click"]:   # a click, not a drag, on one of many
             self.select(d["click"])
 
+    def ripple_trim(self, side, orig):
+        """Ctrl + dragging an edge: what comes after follows it, instead of a gap or an overwrite."""
+        clips = [self.by_id(i) for i in orig]
+        me, o = clips[0], orig[clips[0]["id"]]
+        grown = me["dur"] - o["dur"]
+        if side == "left":
+            for c in clips:   # the clip starts where it did; its other end moves
+                c["start"] = orig[c["id"]]["start"]
+        old_end, end = o["start"] + o["dur"], o["start"] + me["dur"]
+        if grown < 0:
+            self.close_gaps([(c, end, old_end) for c in clips])
+        elif grown > 0:
+            for c in clips:
+                c["dur"] -= grown
+            self.open_gap(old_end, grown, {(c["kind"], c["track"]) for c in clips})
+            for c in clips:
+                c["dur"] += grown
+
     def on_tl_right(self, e):
-        if e.y < RULER_H or not (self.clips or self.clipboard) and e.x >= HEAD_W:
+        if e.y < RULER_H and e.x < HEAD_W or not (self.clips or self.clipboard) and e.x >= HEAD_W:
             return
         menu = tk.Menu(self.root, tearoff=0, bg=FIELD, fg=FG, activebackground=ACCENT,
                        activeforeground="white", bd=0, font=UI_FONT)
+        if e.y < RULER_H:
+            t = max(self.x2t(e.x), 0.0)
+            m = self.marker_at(t, 7 / self.pps)
+            if m:
+                menu.add_command(label="Name this marker…", command=lambda: self.name_marker(m))
+                menu.add_command(label="Delete this marker", command=lambda: self.drop_markers(m[0]))
+            else:
+                menu.add_command(label=f"Set a marker here   ({fmt_time(t)})",
+                                 command=lambda: self.add_marker(t))
+            some = "normal" if self.markers else "disabled"
+            menu.add_command(label="Delete all markers", command=self.drop_markers, state=some)
+            menu.add_separator()
+            menu.add_command(label="Copy markers as chapters", command=self.copy_chapters, state=some)
+            menu.tk_popup(e.x_root, e.y_root)
+            return
         r = self.row_at(e.y)
         if e.x < HEAD_W:
             if not r:
@@ -5055,12 +5276,22 @@ class App:
             flag("Music: quieter while other tracks are loud", "duck")
         else:
             flag("Hide", "hidden")
+        flag("Lock: clicks and edits leave it alone", "lock")
         menu.add_separator()
+        menu.add_command(label="     Name of the track…", command=lambda: self.name_track(kind, i))
+        menu.add_command(label="     Select its clips", command=lambda: self.select(
+            c["id"] for c in self.clips if (c["kind"], c["track"]) == (kind, i)))
         menu.add_command(label=f"     Add {'a video' if kind == 'v' else 'an audio'} track",
                          command=lambda: self.add_track(kind))
         menu.add_command(label=f"     Delete track {kind.upper()}{i + 1}",
                          command=lambda: self.delete_track(kind, i),
                          state="normal" if len(self.tracks(kind)) > 1 else "disabled")
+
+    def name_track(self, kind, i):
+        name = simpledialog.askstring("Track", f"Name of track {kind.upper()}{i + 1}:", parent=self.root,
+                                      initialvalue=self.tracks(kind)[i].get("name", ""))
+        if name is not None:
+            self.set_track(kind, i, "name", name.strip()[:40])
 
     def set_track(self, kind, i, key, value):
         before, tr = self.snapshot(), self.tracks(kind)[i]
@@ -5068,8 +5299,12 @@ class App:
             tr[key] = value
         else:
             tr.pop(key, None)
+        if key == "lock":
+            self.sel = {c["id"] for c in self.clips if c["id"] in self.sel
+                        and (c["kind"], c["track"]) != (kind, i)}
         self.commit(before)
-        self.restart_if_playing()
+        if key not in ("lock", "name"):
+            self.restart_if_playing()
 
     # ---------- render graph ----------
     def graph(self, t0, t1, W, H, fps, video=True, audio=True):
@@ -5901,6 +6136,7 @@ class App:
     def goto_cut(self, way):
         """Up / Down: the nearest clip start / end (or mark) before or after the playhead."""
         pts = {0.0} | {m for m in (self.mark_in, self.mark_out) if m is not None}
+        pts |= {m[0] for m in self.markers}
         for c in self.clips:
             pts |= {c["start"], c["start"] + c["dur"]}
         pts = [p for p in pts if (p - self.cur) * way > 0.002]
@@ -6062,6 +6298,8 @@ class App:
         vt = next((c["track"] for c in chosen if c["kind"] == "v" and "caption" not in c), 0)
         at = next((c["track"] for c in chosen if c["kind"] == "a"), 0)
         if drop:
+            if self.refuse_locked((("v", drop[1]), ("a", drop[1]))):
+                return
             vt = at = drop[1]
             cursor = 0.0 if was_empty else max(drop[0], 0.0)
         added, bad, sound_at, trimmed = [], [], None, False
@@ -6273,7 +6511,7 @@ class App:
 
     def pick_ratio(self):
         new, before = self.ratio.get(), self.snapshot()
-        before = before[:3] + (before[3][:4] + (self.ratio_was, before[3][5]),)
+        before = before[:3] + (before[3][:4] + (self.ratio_was,) + before[3][5:],)
         self.ratio_was = new
         self.apply_ratio()
         self.add_undo(before)
@@ -6521,6 +6759,67 @@ class App:
         self.update_range()
         self.draw_timeline()
 
+    # ---------- markers ----------
+    def marker_at(self, t, slack):
+        """The marker nearest to t, at most slack seconds away."""
+        m = min(self.markers, key=lambda m: abs(m[0] - t), default=None)
+        return m if m and abs(m[0] - t) <= slack else None
+
+    def add_marker(self, t=None):
+        """M: a marker at the playhead, also while playing; on a marker: its name."""
+        if not self.clips:
+            return
+        t = self.on_frame(self.cur if t is None else t)
+        m = self.marker_at(t, 0.5 / self.pfps)
+        if m:
+            self.name_marker(m)
+            return
+        before = self.snapshot()
+        self.markers = sorted(self.markers + [[t, ""]])
+        self.commit(before)
+        self.status.config(text="Marker set   ·   M again (or a double click on it) gives it a name")
+
+    def name_marker(self, m):
+        self.pause()
+        t = m[0]
+        name = simpledialog.askstring("Marker", "Name of this marker:", initialvalue=m[1],
+                                      parent=self.root)
+        if name is not None:
+            before = self.snapshot()
+            self.markers = [[a, name.strip() if a == t else b] for a, b in self.markers]
+            self.commit(before)
+
+    def drop_markers(self, t=None):
+        """Deletes the marker at t, or all of them."""
+        before = self.snapshot()
+        self.markers = [m for m in self.markers if t is not None and m[0] != t]
+        self.commit(before)
+
+    def chapters(self):
+        """The markers as chapters for a YouTube description, counted from the in mark."""
+        rs, re = self.render_range()
+        marks = [(m[0] - rs, m[1]) for m in self.markers if rs - 1e-6 <= m[0] < re]
+        if marks and marks[0][0] >= 0.5:
+            marks.insert(0, (0.0, "Start"))
+
+        def stamp(t):
+            h, m, s = int(t) // 3600, int(t) // 60 % 60, int(t) % 60
+            return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+        return "\n".join(f"{stamp(t)} {name or f'Part {n}'}" for n, (t, name) in enumerate(marks, 1))
+
+    def copy_chapters(self):
+        text = self.chapters()
+        if not text:
+            messagebox.showinfo("Chapters", "Set markers where the chapters start: put the playhead there "
+                                            "and press M. Press M again to give one a name.")
+            return
+        self.root.clipboard_clear()
+        self.root.clipboard_append(text)
+        n = text.count("\n") + 1
+        self.status.config(text=f"{n} chapters copied. Paste them into the description of the video" +
+                           ("   ·   YouTube needs at least 3" if n < 3 else ""))
+
+    # ---------- auto captions ----------
     # ---------- auto captions ----------
     def caption_sources(self):
         """Selected clips with sound to caption: one per linked group (a video and its audio
@@ -7268,7 +7567,7 @@ class App:
                 "crop": [round(float(v), 2) for v in self.crop], "ratio": self.ratio.get(),
                 "outsize": self.outsize.get(), "vtracks": self.vtracks, "atracks": self.atracks,
                 "clips": [dict(c, rel=rel(c["path"])) if base else dict(c) for c in self.clips],
-                "marks": [self.mark_in, self.mark_out]}
+                "marks": [self.mark_in, self.mark_out], "markers": self.markers}
 
     def state_key(self):
         return json.dumps(self.project_data(), sort_keys=True)
@@ -7306,7 +7605,7 @@ class App:
         self.vtracks, self.atracks = [{"hidden": False}], [{"muted": False}]
         self.vw = self.vh = 0
         self.pfps, self.fps_fixed = 30.0, False
-        self.cur, self.mark_in, self.mark_out = 0.0, None, None
+        self.cur, self.mark_in, self.mark_out, self.markers = 0.0, None, None, []
         self.crop = [0.0, 0.0, 0.0, 0.0]
         self.ratio.set("Free")
         self.outsize.set("")
@@ -7436,6 +7735,7 @@ class App:
         self.crop = [float(v) for v in crop] if crop and len(crop) == 4 and self.vw \
             else [0.0, 0.0, float(self.vw), float(self.vh)]
         self.mark_in, self.mark_out = (data.get("marks") or [None, None])[:2]
+        self.markers = sorted([float(t), str(name)] for t, name in data.get("markers") or [])
         self.next_id = max([c["id"] for c in clips] + [c.get("link") or 0 for c in clips] + [0]) + 1
         self.undo_stack.clear()
         self.redo_stack.clear()
@@ -7540,7 +7840,7 @@ class App:
             data["clips"] = [dict({k: v for k, v in c.items() if k != "fill"},
                                   path=str(dest / copies[c["path"]]), rel=copies[c["path"]],
                                   **({"fill": True} if stretch else {})) for c in kept]
-            data["marks"] = [None, None]
+            data["marks"], data["markers"] = [None, None], []
             data["export"] = dict(self.exp_settings)
             data["template"] = {"name": name, "stretch": stretch,
                                 "created": time.strftime("%Y-%m-%d %H:%M")}
