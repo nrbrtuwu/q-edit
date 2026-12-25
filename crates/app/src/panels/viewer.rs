@@ -598,6 +598,8 @@ pub fn header(app: &mut App, ui: &mut Ui) {
                 app.settings.playback.quality = *q;
             }
         }
+        w::menu_line(ui);
+        commands::menu(ui, app, &["use-proxies"]);
     });
     let g = &app.ui.viewer.guides;
     let b = IconBtn::new(Icon::Guides, "Guides").small().on(g.on && g.any()).show(ui);
@@ -884,7 +886,7 @@ pub const CMDS: &[Cmd] = &[
         on: |app| app.start.is_none(),
         checked: Some(|app| app.ui.mixer.mute),
         run: |app| app.ui.mixer.mute ^= true,
-        ..cmd("mute", "Mute the preview", "Playback", 130, "Only for listening here, the export keeps its sound.")
+        ..cmd("mute", "Mute the preview", "Playback", 140, "Only for listening here, the export keeps its sound.")
     },
 ];
 

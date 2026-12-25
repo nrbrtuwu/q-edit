@@ -194,6 +194,18 @@ fn zoom_pan_and_the_time_field() {
     assert_eq!(s.app().playhead, Time::from_secs(60.0));
 }
 
+#[test]
+fn quality_and_proxies_are_in_one_menu() {
+    let mut s = Stage::new(sample);
+    s.click("Automatic");
+    s.click("Half");
+    assert_eq!(s.app().settings.playback.quality, q_edit::settings::Quality::Half);
+    let proxies = s.app().settings.playback.use_proxies;
+    s.click("Half");
+    s.click("Use proxies");
+    assert_eq!(s.app().settings.playback.use_proxies, !proxies);
+}
+
 /// Nothing is drawn anew while nothing moves.
 #[test]
 fn it_rests_when_nothing_happens() {
