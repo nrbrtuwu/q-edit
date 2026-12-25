@@ -292,7 +292,7 @@ const MENU: &[&str] = &[
     "delete",
 ];
 const EMPTY_MENU: &[&str] =
-    &["import", "-", "media-bin", "media-title", "media-solid", "media-adjustment", "media-sequence"];
+    &["import", "-", "media-bin", "title-add", "blur-box", "media-solid", "media-adjustment", "media-sequence"];
 const LABELS: [(Label, &str); 10] = [
     (Label::None, "None"),
     (Label::Red, "Red"),
@@ -1058,25 +1058,11 @@ pub const CMDS: &[Cmd] = &[
         ..Cmd::NEW
     },
     Cmd {
-        id: "media-title",
-        name: "Title",
-        menu: "Add",
-        at: 800,
-        icon: Some(Icon::Text),
-        on: open,
-        run: |app| {
-            let seconds = app.settings.editing.title;
-            let text = qedit_core::Text { text: "Title".into(), ..Default::default() };
-            new_clip(app, "Add title", Source::Text(Box::new(text)), seconds);
-        },
-        ..Cmd::NEW
-    },
-    Cmd {
         id: "media-solid",
         name: "Colour",
         help: "A plain colour as a clip.",
         menu: "Add",
-        at: 801,
+        at: 101,
         icon: Some(Icon::Solid),
         on: open,
         run: |app| {
@@ -1090,7 +1076,7 @@ pub const CMDS: &[Cmd] = &[
         name: "Adjustment layer",
         help: "Its effects change everything below it.",
         menu: "Add",
-        at: 802,
+        at: 102,
         on: open,
         run: |app| {
             let seconds = app.settings.editing.still;

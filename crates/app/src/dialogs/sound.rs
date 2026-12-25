@@ -432,7 +432,7 @@ pub const FADE_NONE: Cmd = tool!(
     "sound-fade-none",
     "No fades",
     "Removes the fades of the selected sound.",
-    "Clip/Sound fades",
+    "Clip/Sound/Fades",
     720,
     Reset,
     |app| fade(app, 0.0)
@@ -441,7 +441,7 @@ pub const FADE_SHORT: Cmd = tool!(
     "sound-fade-short",
     "Short (0.25 s)",
     "Fades the sound in and out, briefly.",
-    "Clip/Sound fades",
+    "Clip/Sound/Fades",
     721,
     Curve,
     |app| fade(app, 0.25)
@@ -450,7 +450,7 @@ pub const FADE_MEDIUM: Cmd = tool!(
     "sound-fade-medium",
     "Medium (1 s)",
     "Fades the sound in and out over a second.",
-    "Clip/Sound fades",
+    "Clip/Sound/Fades",
     722,
     Curve,
     |app| fade(app, 1.0)
@@ -459,7 +459,7 @@ pub const FADE_LONG: Cmd = tool!(
     "sound-fade-long",
     "Long (3 s)",
     "Fades the sound in and out over three seconds.",
-    "Clip/Sound fades",
+    "Clip/Sound/Fades",
     723,
     Curve,
     |app| fade(app, 3.0)
