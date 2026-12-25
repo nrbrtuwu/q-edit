@@ -10,6 +10,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
+/// After so long the full quality gets another chance the next time something is played.
+const AGAIN: Duration = Duration::from_secs(20);
 /// Finished pictures that wait for their moment.
 const AHEAD: usize = 3;
 /// Seconds decoded ahead, and seconds in which decoders for coming clips are opened.
@@ -97,6 +99,8 @@ pub(crate) struct Director {
     lowered: u8,
     thin: i64,
     late: VecDeque<Instant>,
+    /// When `lowered` or `thin` was last changed because it was too slow.
+    slowed: Option<Instant>,
     pushed: Instant,
     assigned: Instant,
     // standing
@@ -130,6 +134,7 @@ impl Director {
             lowered: 0,
             thin: 1,
             late: VecDeque::new(),
+            slowed: None,
             pushed: t,
             assigned: t,
             still: Still { tick, around: vec![], since: t, asked: t, done: There::All, dirty: false },
@@ -236,8 +241,8 @@ impl Director {
         if n.playing {
             if n.run != old.run {
                 // a pause at the same rate doesn't make the computer faster
-                if self.late.back().is_some_and(|t| t.elapsed() > Duration::from_secs(30)) {
-                    (self.lowered, self.thin) = (0, 1);
+                if self.slowed.is_some_and(|t| t.elapsed() > AGAIN) {
+                    (self.lowered, self.thin, self.slowed) = (0, 1, None);
                 }
                 self.late.clear();
                 self.next = Some((0, n.at));
@@ -429,6 +434,7 @@ impl Director {
         } else {
             return;
         }
+        self.slowed = Some(now);
         log::info!("too slow: size / {}, every {}. picture", 1 << self.lowered, self.thin);
         self.late.clear();
         self.next = self.ticks.front().map(|t| (t.seg, t.frame)).or(self.next);

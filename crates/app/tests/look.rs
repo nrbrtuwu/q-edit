@@ -117,6 +117,12 @@ const ATLAS: &[Shot] = &[
         at(s, "Colour");
         s.click("Looks");
     }),
+    ("color-compare", FULL, 1.0, |s| {
+        at(s, "Colour");
+        pick(s, TrackKind::Video, 0, 1);
+        seek(s, 10.8);
+        s.click("Compare");
+    }),
     ("audio", FULL, 1.0, |s| {
         at(s, "Audio");
         pick(s, TrackKind::Audio, 1, 0);

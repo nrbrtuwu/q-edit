@@ -174,9 +174,14 @@ impl Lab {
         scene: &Scene,
         frames: &dyn Fn(&Lab, &Need) -> Option<Arc<Frame>>,
     ) -> TextureId {
+        let had = self.pictures.get(name).is_some_and(|p| (p.texture.width(), p.texture.height()) == (w, h));
         if self.slot(name, w, h, sig) {
             let got: Vec<(Need, Option<Arc<Frame>>)> =
                 scene.needs().iter().map(|n| (*n, frames(self, n))).collect();
+            // the last picture stays until the frames for the new one are there; then the signature changes again
+            if had && got.iter().any(|g| g.1.is_none()) && self.stills.lock().running {
+                return self.pictures[name].id;
+            }
             let find = |n: &Need| got.iter().find(|g| g.0.clip == n.clip).and_then(|g| g.1.clone());
             let view = self.pictures[name].texture.create_view(&Default::default());
             self.renderer.render_into(scene, &find, w, h, &view);
