@@ -1,6 +1,6 @@
 //! What panels are put together from: sections, rows, empty states, small signs, meters.
 use super::*;
-use egui::{Direction, Layout, ScrollArea};
+use egui::{Direction, Layout, ScrollArea, Stroke};
 
 /// Explains a control when the mouse rests on it: its name, its keys and, where useful, one sentence. The sentence (or
 /// the name) also shows in the status bar at once.
@@ -151,7 +151,6 @@ pub fn meter(p: &Painter, rect: Rect, l: Level, range: f32, t: &Theme) {
     p.rect_filled(rect, 1.0, t.input);
     for (from, to) in [(range, -12.0), (-12.0, -3.0), (-3.0, 0.0)] {
         let color = t.level(to - 0.01);
-        p.rect_filled(part(from, to), 0.0, color.gamma_multiply(0.07));
         if l.peak > from {
             p.rect_filled(part(from, l.peak.min(to)), 0.0, theme::mix(t.input, color, 0.55));
         }
@@ -162,6 +161,21 @@ pub fn meter(p: &Painter, rect: Rect, l: Level, range: f32, t: &Theme) {
     if l.hold > range {
         let line = part(l.hold, l.hold).expand2(if upright { vec2(0.0, 0.75) } else { vec2(0.75, 0.0) });
         p.rect_filled(line.intersect(rect), 0.0, t.level(l.hold));
+    }
+}
+
+/// The numbers beside an upright meter of the same height and range, as many as there is room for. `rect` is the space for
+/// them: 20 points are enough. The outer ones stick out by half a line.
+pub fn meter_scale(p: &Painter, rect: Rect, range: f32, t: &Theme) {
+    let mut last = f32::NEG_INFINITY;
+    for db in [0.0, -6.0, -12.0, -18.0, -24.0, -36.0, -48.0, -60.0f32] {
+        let y = egui::lerp(rect.top()..=rect.bottom(), db / range);
+        if db >= range && y - last >= 16.0 {
+            last = y;
+            p.hline(rect.left()..=rect.left() + 3.0, y, Stroke::new(1.0, t.line));
+            let line = Rect::from_min_max(pos2(rect.left() + 5.0, y - 8.0), pos2(rect.right(), y + 8.0));
+            text_in(p, line, format!("{}", db.abs()), FontId::proportional(10.0), t.faint, Align::Min);
+        }
     }
 }
 

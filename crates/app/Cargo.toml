@@ -18,7 +18,6 @@ bytemuck.workspace = true
 crossbeam-channel.workspace = true
 eframe.workspace = true
 egui.workspace = true
-egui_extras.workspace = true
 egui_tiles.workspace = true
 egui-wgpu.workspace = true
 egui_kittest = { workspace = true, optional = true }

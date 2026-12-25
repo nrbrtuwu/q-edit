@@ -176,12 +176,12 @@ pub const CMDS: &[Cmd] = &[
     Cmd {
         repeat: true,
         run: |app| app.step(-1),
-        ..cmd("frame-back", "One frame back", 200, Icon::StepBack, &[","])
+        ..cmd("frame-back", "One frame back", 200, Icon::StepBack, &["Comma"])
     },
     Cmd {
         repeat: true,
         run: |app| app.step(1),
-        ..cmd("frame-forward", "One frame forward", 201, Icon::StepForward, &["."])
+        ..cmd("frame-forward", "One frame forward", 201, Icon::StepForward, &["Period"])
     },
     Cmd {
         repeat: true,

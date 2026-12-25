@@ -108,15 +108,15 @@ impl Theme {
         let c: [u32; 13] = match look.theme {
             Variant::Graphite => [
                 0x0f1012, 0x17181b, 0x1c1d21, 0x25272c, 0x2e3036, 0x373a41, 0x101114, 0x1f2125, 0x2a2c31,
-                0x212327, 0xe4e6eb, 0x9da1ab, 0x646975,
+                0x212327, 0xe4e6eb, 0xa4a8b2, 0x7e838f,
             ],
             Variant::Midnight => [
                 0x040405, 0x0b0c0e, 0x101114, 0x1a1b1f, 0x232429, 0x2d2f35, 0x050506, 0x151619, 0x202125,
-                0x17181b, 0xdfe1e6, 0x979ba4, 0x5c606b,
+                0x17181b, 0xdfe1e6, 0x9ca0a9, 0x767b87,
             ],
             Variant::Slate => [
                 0x1b1c1f, 0x28292d, 0x2e2f34, 0x393b41, 0x43454c, 0x4e5058, 0x1f2023, 0x323338, 0x3c3e44,
-                0x333439, 0xeceef2, 0xb0b4bd, 0x7e838e,
+                0x333439, 0xeceef2, 0xb8bcc5, 0x9297a2,
             ],
         };
         let accent = color(look.accent);
@@ -431,6 +431,27 @@ pub fn middle(outer: egui::Rect, size: Vec2) -> egui::Pos2 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_text_can_be_read() {
+        let light = |c: Color32| {
+            let part = |v: u8| ((v as f32 / 255.0 + 0.055) / 1.055).powf(2.4);
+            0.2126 * part(c.r()) + 0.7152 * part(c.g()) + 0.0722 * part(c.b())
+        };
+        let contrast =
+            |a: Color32, b: Color32| (light(a).max(light(b)) + 0.05) / (light(a).min(light(b)) + 0.05);
+        for (theme, name) in Variant::ALL {
+            let t = Theme::new(&Look { theme: *theme, ..Default::default() });
+            for (text, least) in [(t.text, 10.0), (t.dim, 6.0), (t.faint, 4.3)] {
+                for behind in [t.window, t.panel, t.header] {
+                    let c = contrast(text, behind);
+                    assert!(c >= least, "{name:?}: {text:?} on {behind:?} has {c}");
+                }
+            }
+            assert!(contrast(t.on_accent, t.accent_fill) >= 4.3, "{name:?}");
+        }
+    }
+
     use crate::settings::Look;
 
     #[test]

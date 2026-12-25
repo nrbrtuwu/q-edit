@@ -183,13 +183,9 @@ fn draw_icon(ctx: &Context, icon: Icon, px: u32) -> TextureHandle {
     let changed = std::env::var_os("QEDIT_ICONS").filter(|_| cfg!(debug_assertions));
     let changed = changed
         .and_then(|d| std::fs::read(std::path::Path::new(&d).join(format!("{}.svg", icon.name()))).ok());
-    let svg = changed.as_deref().unwrap_or(icon.svg());
-    let size = egui::SizeHint::Size { width: px, height: px, maintain_aspect_ratio: true };
-    let image =
-        egui_extras::image::load_svg_bytes_with_size(svg, size, &Default::default()).unwrap_or_else(|e| {
-            log::error!("icon {}: {e}", icon.name());
-            egui::ColorImage::filled([px as usize; 2], Color32::TRANSPARENT)
-        });
+    let mask = changed.map_or_else(|| icon.mask(px), |svg| crate::icons::fitted(&svg, px));
+    let white = mask.into_iter().map(Color32::from_white_alpha).collect();
+    let image = egui::ColorImage::new([px as usize; 2], white);
     ctx.load_texture(icon.name(), image, TextureOptions::LINEAR)
 }
 
