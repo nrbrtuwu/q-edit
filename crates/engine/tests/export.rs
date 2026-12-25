@@ -1,0 +1,490 @@
+//! Exports small timelines and checks every picture and every sample of the files.
+use qedit_audio::Mixer;
+use qedit_core::*;
+use qedit_engine::export::*;
+use qedit_media::{Cancel, Effort, PcmStore, Program, VideoCodec, ffmpeg, probe};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+
+const S: Time = Time::SECOND;
+
+struct Media {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+}
+
+fn run(args: &[&str], out: &Path) {
+    let mut c = ffmpeg(false).unwrap();
+    c.arg("-y").args(args).arg(out);
+    Program::start(c, &Cancel::new()).unwrap().output().unwrap();
+}
+
+/// Pictures whose brightness is their number: 16 + 2 * (n mod 100). The sound beeps once a second.
+fn media() -> &'static Media {
+    static M: OnceLock<Media> = OnceLock::new();
+    M.get_or_init(|| {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let grey = "format=yuv420p,geq=lum='16+2*mod(N,100)':cb=128:cr=128";
+        let beep = "aevalsrc='if(lt(mod(t,1),0.05),0.5*sin(2*PI*1000*t),0)':s=48000:d=6";
+        let v = |fps: u32| format!("color=black:s=320x180:r={fps}:d=6,{grey}");
+        let x264 = ["-c:v", "libx264", "-crf", "4", "-g", "48", "-bf", "3", "-pix_fmt", "yuv420p"];
+        let mut a = vec!["-f", "lavfi", "-i"];
+        let (v30, v60) = (v(30), v(60));
+        a.extend([&v30, "-f", "lavfi", "-i", beep]);
+        a.extend(x264);
+        run(&[&a[..], &["-c:a", "pcm_s16le"]].concat(), &root.join("a.mov"));
+        let b = ["-f", "lavfi", "-i", &v60];
+        run(&[&b[..], &x264].concat(), &root.join("b.mp4"));
+        // every third picture is missing: 0 1 3 4 6 7 ...
+        let c = ["-f", "lavfi", "-i", &v30, "-vf", "select='mod(n,3)-2'", "-fps_mode", "vfr"];
+        run(&[&c[..], &x264].concat(), &root.join("vfr.mkv"));
+        Media { _dir: dir, root }
+    })
+}
+
+struct Stage(Project);
+
+impl Stage {
+    fn new() -> Stage {
+        Stage(Project::new(320, 180, Fps::new(30, 1), 2, 2))
+    }
+    fn add(&mut self, name: &str) -> MediaId {
+        let path = media().root.join(name);
+        let (kind, info) = probe(&path).unwrap();
+        let id = MediaId(self.0.new_id());
+        self.0.media.push(Media2 { id, path, kind, info, name: name.into(), ..blank() });
+        id
+    }
+    /// A clip on V1 (and its sound on A1): source time, start and length in frames of the timeline.
+    fn clip(
+        &mut self,
+        media: MediaId,
+        from: i64,
+        start: i64,
+        dur: i64,
+        change: impl Fn(&mut Clip),
+    ) -> ClipId {
+        let f = self.0.seq().fps;
+        let sound = !self.0.media(media).unwrap().info.audio.is_empty();
+        let make = |p: &mut Project| {
+            let id = ClipId(p.new_id());
+            let mut c = Clip::new(id, Source::Media { id: media, stream: 0 }, f.time(start), f.time(dur));
+            c.offset = f.time(from);
+            change(&mut c);
+            c
+        };
+        let c = make(&mut self.0);
+        let id = c.id;
+        self.0.seq_mut().video[0].clips.push(c);
+        if sound {
+            let c = make(&mut self.0);
+            self.0.seq_mut().audio[0].clips.push(c);
+        }
+        id
+    }
+    fn task(&self, name: &str, settings: Settings) -> Task {
+        let (from, to) = self.0.seq().range();
+        Task {
+            project: Arc::new(self.0.clone()),
+            sequence: self.0.active,
+            from,
+            to,
+            settings,
+            path: media().root.join(name),
+            prefer: String::new(),
+            background: false,
+            sounds: None,
+        }
+    }
+    fn export(&self, name: &str, settings: Settings) -> Done {
+        let done = export(&self.task(name, settings), &Control::new()).unwrap();
+        assert!(done.path.exists());
+        done
+    }
+}
+
+use qedit_core::Media as Media2;
+fn blank() -> Media2 {
+    serde_json::from_value(serde_json::json!({
+        "id": 0, "path": "", "name": "", "kind": "video", "info": {}
+    }))
+    .unwrap()
+}
+
+/// Lossless, so that the pictures can be told apart.
+fn exact() -> Settings {
+    Settings {
+        format: Format::Mkv,
+        codec: VideoCodec::Ffv1,
+        sound_codec: Some(qedit_media::AudioCodec::Pcm24),
+        ..Default::default()
+    }
+}
+
+/// The number each picture of a file shows (its brightness in the middle).
+fn numbers(path: &Path) -> Vec<i64> {
+    let mut c = ffmpeg(false).unwrap();
+    c.arg("-i").arg(path).args([
+        "-map",
+        "0:v:0",
+        "-fps_mode",
+        "passthrough",
+        "-vf",
+        "extractplanes=y,crop=2:2:160:90",
+    ]);
+    c.args(["-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"]);
+    let all = Program::start(c, &Cancel::new()).unwrap().output().unwrap();
+    all.chunks(4).map(|p| (p[0] as f64 - 16.0) / 2.0).map(|v| v.round() as i64).collect()
+}
+
+fn samples(path: &Path) -> Vec<[f32; 2]> {
+    let mut c = ffmpeg(false).unwrap();
+    c.arg("-i").arg(path).args(["-map", "0:a:0", "-ac", "2", "-ar", "48000", "-f", "f32le", "pipe:1"]);
+    let all = Program::start(c, &Cancel::new()).unwrap().output().unwrap();
+    all.as_chunks::<8>()
+        .0
+        .iter()
+        .map(|b| [0, 4].map(|i| f32::from_le_bytes(b[i..i + 4].try_into().unwrap())))
+        .collect()
+}
+
+#[track_caller]
+fn same(got: &[i64], want: impl IntoIterator<Item = i64>) {
+    let want: Vec<i64> = want.into_iter().map(|n| n.rem_euclid(100)).collect();
+    let wrong: Vec<_> =
+        (0..got.len().max(want.len())).filter(|&i| got.get(i) != want.get(i)).take(8).collect();
+    let show: Vec<_> = wrong.iter().map(|&i| (i, got.get(i), want.get(i))).collect();
+    assert!(wrong.is_empty(), "{} pictures, {} wanted; (at, is, should be): {show:?}", got.len(), want.len());
+}
+
+#[test]
+fn every_picture_is_the_right_one() {
+    let mut s = Stage::new();
+    let (a, b, v) = (s.add("a.mov"), s.add("b.mp4"), s.add("vfr.mkv"));
+    s.clip(a, 10, 0, 40, |_| {});
+    s.clip(a, 60, 40, 20, |_| {}); // a jump in the same file
+    s.clip(b, 5, 60, 30, |_| {}); // 60 fps on a timeline of 30
+    s.clip(a, 20, 90, 30, |c| c.reversed = true);
+    s.clip(a, 30, 120, 30, |c| c.speed = 2.0);
+    s.clip(a, 30, 150, 30, |c| c.speed = 0.5);
+    s.clip(v, 3, 180, 40, |_| {});
+    let done = s.export("all.mkv", exact());
+    assert_eq!(done.frames, 220);
+    let mut want: Vec<i64> = (10..50).chain(60..80).chain((0..30).map(|i| 10 + 2 * i)).collect();
+    want.extend((20..50).rev());
+    want.extend((0..30).map(|i| 30 + 2 * i));
+    want.extend((0..30).map(|i| 30 + i / 2));
+    want.extend((3..43).map(|n| if n % 3 == 2 { n - 1 } else { n }));
+    same(&numbers(&done.path), want);
+}
+
+#[test]
+fn nested_timelines_and_ranges() {
+    let mut s = Stage::new();
+    let a = s.add("a.mov");
+    s.clip(a, 0, 0, 150, |_| {});
+    let inner = s.0.active;
+    let outer = s.0.add_sequence("Outer", 320, 180, Fps::new(30, 1), 2, 2);
+    s.0.active = outer;
+    let f = Fps::new(30, 1);
+    for (start, dur, speed, reversed) in [(0, 30, 1.0, false), (30, 30, 1.5, false), (60, 40, 0.75, true)] {
+        let id = ClipId(s.0.new_id());
+        let mut c = Clip::new(id, Source::Sequence { id: inner }, f.time(start), f.time(dur));
+        (c.offset, c.speed, c.reversed) = (f.time(20), speed, reversed);
+        s.0.seq_mut().video[0].clips.push(c);
+    }
+    s.0.seq_mut().mark_in = Some(f.time(10));
+    let done = s.export("nested.mkv", exact());
+    let mut want: Vec<i64> = (30..50).collect();
+    want.extend((0..30).map(|i| 20 + i * 3 / 2));
+    // backwards: 30 frames of the source in 40, ending where it starts forwards
+    want.extend((0..40).map(|i| 20 + (39 - i) * 3 / 4));
+    same(&numbers(&done.path), want);
+}
+
+#[test]
+fn other_frame_rates_and_fades_keep_time() {
+    let mut s = Stage::new();
+    let b = s.add("b.mp4");
+    s.clip(b, 0, 0, 60, |_| {});
+    let rate = |fps| Settings { fps, ..exact() };
+    // more pictures than the timeline has: those of the file
+    let done = s.export("sixty.mkv", rate(FrameRate::Exactly(Fps::new(60, 1))));
+    same(&numbers(&done.path), 0..120);
+    let done = s.export("fifteen.mkv", rate(FrameRate::AtMost(15)));
+    same(&numbers(&done.path), (0..30).map(|i| i * 4));
+    let ntsc = s.export("ntsc.mkv", rate(FrameRate::Exactly(Fps::new(30000, 1001))));
+    assert_eq!(ntsc.frames, 60);
+}
+
+#[test]
+fn sound_is_that_of_the_mixer_and_in_step() {
+    let mut s = Stage::new();
+    let a = s.add("a.mov");
+    s.clip(a, 15, 0, 60, |_| {});
+    s.clip(a, 75, 60, 45, |c| c.fade_out = S);
+    let store = PcmStore::new();
+    let mut m = Mixer::new(Arc::new(move |k| store.get(k)));
+    m.set(Arc::new(s.0.clone()), s.0.active);
+    let len = 105 * 1600;
+    m.wait(0, len);
+    let mut want = vec![[0f32; 2]; len as usize];
+    assert!(m.mix(0, &mut want, None));
+
+    let got = samples(&s.export("sound.mkv", exact()).path);
+    assert_eq!(got.len(), want.len());
+    let worst = got.iter().zip(&want).map(|(a, b)| (a[0] - b[0]).abs()).fold(0.0, f32::max);
+    assert!(worst < 1e-4, "{worst}");
+    // beeps start with the first picture of every second of the file: half a second in, then every one
+    let first = got.iter().position(|s| s[0].abs() > 0.02).unwrap();
+    assert!((24000..24030).contains(&first), "{first}");
+
+    // the usual codecs start late, and the file says by how much
+    for (name, format) in
+        [("sound.mp4", Format::Mp4), ("sound.webm", Format::Webm), ("sound.m4a", Format::M4a)]
+    {
+        let small = Settings { effort: Effort::Fast, ..Settings::for_format(format) };
+        let got = samples(&s.export(name, small).path);
+        let score = |lag: i64| -> f64 {
+            (24000..30000i64).map(|i| want[i as usize][0] as f64 * got[(i + lag) as usize][0] as f64).sum()
+        };
+        let lag = (-60..60).max_by(|a, b| score(*a).total_cmp(&score(*b))).unwrap();
+        assert!(lag.abs() <= 1, "{name}: {lag} samples off");
+        assert!((got.len() as i64 - len).abs() <= 1024, "{name}: {} instead of {len}", got.len());
+    }
+}
+
+#[test]
+fn files_say_what_they_are() {
+    let mut s = Stage::new();
+    let a = s.add("a.mov");
+    s.clip(a, 0, 0, 90, |_| {});
+    let f = Fps::new(30, 1);
+    for (t, name) in [(30, "Beach; day = 1"), (60, "")] {
+        let id = MarkerId(s.0.new_id());
+        s.0.seq_mut().markers.push(Marker {
+            id,
+            t: f.time(t),
+            dur: Time::ZERO,
+            name: name.into(),
+            note: String::new(),
+            label: Label::None,
+        });
+    }
+    let set = Settings {
+        title: "Our trip".into(),
+        timecode: "01:00:00:00".into(),
+        size: Size::Short(360),
+        ..Default::default()
+    };
+    let done = s.export("film.mp4", set);
+    let mut c = std::process::Command::new(&qedit_media::Tools::get().unwrap().ffprobe);
+    c.args(["-v", "error", "-show_streams", "-show_format", "-show_chapters", "-of", "json"]).arg(&done.path);
+    let info: serde_json::Value = serde_json::from_slice(&c.output().unwrap().stdout).unwrap();
+    let v = &info["streams"][0];
+    let is = |k: &str, want: &str| assert_eq!(v[k].as_str().unwrap_or(&v[k].to_string()), want, "{k}");
+    is("width", "640");
+    is("height", "360");
+    is("nb_frames", "90");
+    is("r_frame_rate", "30/1");
+    for k in ["color_space", "color_primaries", "color_transfer"] {
+        is(k, "bt709");
+    }
+    is("color_range", "tv");
+    is("start_time", "0.000000");
+    is("duration", "3.000000");
+    assert_eq!(info["format"]["tags"]["title"], "Our trip");
+    assert!(info["streams"].to_string().contains("01:00:00:00"));
+    let names: Vec<_> =
+        info["chapters"].as_array().unwrap().iter().map(|c| c["tags"]["title"].as_str().unwrap()).collect();
+    assert_eq!(names, ["Start", "Beach; day = 1", "Chapter 3"]);
+    assert!(!done.path.with_extension("exporting.mp4").exists());
+}
+
+#[test]
+fn all_the_other_formats() {
+    let mut s = Stage::new();
+    let a = s.add("a.mov");
+    s.clip(a, 0, 0, 30, |_| {});
+    let mut text = Text { caption: true, text: "Hello".into(), ..Default::default() };
+    text.size = 20.0;
+    let id = ClipId(s.0.new_id());
+    s.0.seq_mut().video[1].clips.push(Clip::new(
+        id,
+        Source::Text(Box::new(text)),
+        S.scale(0.5),
+        S.scale(0.5),
+    ));
+    for p in presets() {
+        let mut set = Settings { effort: Effort::Fast, captions: Captions::Both, ..p.settings.clone() };
+        if matches!(set.size, Size::Short(_)) {
+            set.size = Size::Short(256);
+        }
+        if set.format.video().contains(&VideoCodec::DnxHr) {
+            set.size = Size::Short(720);
+        }
+        let name =
+            if set.format == Format::Png { p.id.clone() } else { format!("{}.{}", p.id, set.format.ext()) };
+        let done = s.export(&name, set.clone());
+        assert!(done.notes.is_empty(), "{}: {:?}", p.id, done.notes);
+        if set.format == Format::Png {
+            assert_eq!(std::fs::read_dir(&done.path).unwrap().count(), 30);
+            assert!(done.path.join("png_000001.png").exists());
+            continue;
+        }
+        let srt = std::fs::read_to_string(done.path.with_extension("srt")).unwrap();
+        assert!(srt.contains("00:00:00,500 --> 00:00:01,000"), "{srt}");
+        if set.format != Format::Webp {
+            // FFmpeg can't read animated WebP
+            let (kind, info) = probe(&done.path).unwrap();
+            assert_eq!(kind == MediaKind::Audio, set.format.sound_only(), "{}", p.id);
+            assert!((info.dur.secs() - 1.0).abs() < 0.06, "{}: {}", p.id, info.dur.secs());
+            assert_eq!(info.alpha, matches!(&*p.id, "prores-4444" | "gif"));
+        }
+    }
+}
+
+#[test]
+fn captions_can_stay_out_of_the_picture() {
+    let mut s = Stage::new();
+    let text = Text { caption: true, text: "WWWW".into(), size: 60.0, ..Default::default() };
+    let id = ClipId(s.0.new_id());
+    s.0.seq_mut().video[1].clips.push(Clip::new(id, Source::Text(Box::new(text)), Time::ZERO, S));
+    let bright = |captions, name: &str| {
+        let done = s.export(name, Settings { captions, format: Format::Png, ..Default::default() });
+        let picture = image::open(done.path.join(format!("{name}_000010.png"))).unwrap().to_luma8();
+        (picture.pixels().any(|p| p.0[0] > 200), done.path.with_extension("srt").exists())
+    };
+    assert_eq!(bright(Captions::Burnt, "burnt"), (true, false));
+    assert_eq!(bright(Captions::File, "beside"), (false, true));
+    assert_eq!(bright(Captions::None, "without"), (false, false));
+}
+
+#[test]
+fn a_small_size_is_kept_and_loudness_is_met() {
+    let mut s = Stage::new();
+    let a = s.add("a.mov");
+    s.clip(a, 0, 0, 180, |_| {});
+    let noise = Settings { goal: Goal::Megabytes(0.2), ..Default::default() };
+    let done = s.export("small.mp4", noise);
+    assert!(done.bytes <= 200_000, "{} {:?}", done.bytes, done.notes);
+
+    let loud = Settings { loudness: Some(-20.0), ..Settings::for_format(Format::Wav) };
+    let done = s.export("loud.wav", loud);
+    let store = PcmStore::new();
+    let (kind, info) = probe(&done.path).unwrap();
+    let m = Media2 { path: done.path, kind, info, ..blank() };
+    let c = Clip::new(ClipId(1), Source::Media { id: m.id, stream: 0 }, Time::ZERO, S);
+    let sound = store.get(&qedit_media::PcmKey::of(&m, &c).unwrap());
+    let l = qedit_media::loudness::measure(&*sound, Time::ZERO, S.scale(6.0), &false.into()).unwrap();
+    assert!((l.integrated.unwrap() + 20.0).abs() < 0.6, "{l:?}");
+}
+
+#[test]
+fn cancelled_and_failed_exports_leave_nothing() {
+    let mut s = Stage::new();
+    let a = s.add("a.mov");
+    s.clip(a, 0, 0, 150, |_| {});
+    let left = |stem: &str| {
+        let all = std::fs::read_dir(&media().root).unwrap().flatten();
+        all.filter(|f| f.file_name().to_string_lossy().starts_with(stem)).count()
+    };
+    let c = Control::new();
+    c.pause(true);
+    let task = s.task("cancelled.mp4", Settings::default());
+    let (mine, t) = (c.clone(), std::time::Instant::now());
+    let work = std::thread::spawn(move || export(&task, &mine));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(!work.is_finished());
+    c.cancel();
+    assert!(work.join().unwrap().is_err());
+    assert!(t.elapsed().as_secs_f32() < 5.0);
+    assert_eq!(left("cancelled"), 0);
+
+    // over its own source
+    let e = export(&s.task("a.mov", exact()), &Control::new()).unwrap_err();
+    assert!(e.to_string().contains("a.mov, which is used"), "{e}");
+
+    // a file that turns out to be no video
+    std::fs::write(media().root.join("broken.mp4"), b"nothing").unwrap();
+    let id = s.add("b.mp4");
+    s.0.media.iter_mut().find(|m| m.id == id).unwrap().path = media().root.join("broken.mp4");
+    s.clip(id, 0, 150, 30, |_| {});
+    let e = export(&s.task("failed.mkv", exact()), &Control::new()).unwrap_err();
+    assert!(e.to_string().starts_with("b.mp4 can't be read at"), "{e:#}");
+    assert_eq!(left("failed"), 0);
+
+    // a missing one is only told about
+    s.0.media.iter_mut().find(|m| m.id == id).unwrap().path = "gone.mp4".into();
+    let done = s.export("offline.mkv", exact());
+    assert_eq!((done.frames, done.notes.len()), (180, 1));
+}
+
+/// Speed on real footage: `cargo test --release -p qedit-engine --test export speed -- --ignored --nocapture`
+/// with QEDIT_DEMO set to the folder of tools/make_demo.py.
+#[test]
+#[ignore]
+fn speed() {
+    let demo = PathBuf::from(std::env::var("QEDIT_DEMO").unwrap());
+    let mut p = Project::new(1920, 1080, Fps::new(60, 1), 1, 1);
+    let f = p.seq().fps;
+    let mut start = Time::ZERO;
+    for name in [
+        "sunset_ocean.mp4",
+        "dawn_mountains.mp4",
+        "sunset_ocean.mp4",
+        "northern_lights.mp4",
+        "sunset_ocean.mp4",
+    ] {
+        let path = demo.join(name);
+        let (kind, info) = probe(&path).unwrap();
+        let (id, dur) = (MediaId(p.new_id()), f.floor(info.dur));
+        p.media.push(Media2 { id, path, kind, info, name: name.into(), ..blank() });
+        for k in 0..2 {
+            let c = Clip::new(ClipId(p.new_id()), Source::Media { id, stream: 0 }, start, dur);
+            let q = p.seq_mut();
+            if k == 0 { q.video[0].clips.push(c) } else { q.audio[0].clips.push(c) }
+        }
+        start += dur;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let only = std::env::var("ONLY").unwrap_or_default();
+    for (encoder, codec, effort) in [
+        ("h264_amf", VideoCodec::H264, Effort::Balanced),
+        ("hevc_amf", VideoCodec::Hevc, Effort::Balanced),
+        ("av1_amf", VideoCodec::Av1, Effort::Balanced),
+        ("libx264", VideoCodec::H264, Effort::Fast),
+        ("libx264", VideoCodec::H264, Effort::Balanced),
+        ("prores_ks", VideoCodec::ProRes, Effort::Balanced),
+    ] {
+        if !encoder.contains(&only) {
+            continue;
+        }
+        let format = if codec == VideoCodec::ProRes { Format::Mov } else { Format::Mp4 };
+        let settings = Settings { format, codec, effort, encoder: encoder.into(), ..Default::default() };
+        let path = dir.path().join(format!("x.{}", format.ext()));
+        let task = Task {
+            project: Arc::new(p.clone()),
+            sequence: p.active,
+            from: Time::ZERO,
+            to: start,
+            settings,
+            path,
+            prefer: String::new(),
+            background: false,
+            sounds: None,
+        };
+        let guess = task.settings.estimate(p.seq(), start, qedit_media::Encoder::by_id(encoder));
+        let d = export(&task, &Control::new()).unwrap();
+        let fps = d.frames as f64 / d.took.as_secs_f64();
+        println!(
+            "{encoder} {effort:?}: {} frames in {:.1?}, {fps:.0} fps, {:.1} MB (guess {:.1}) {:?}",
+            d.frames,
+            d.took,
+            d.bytes as f64 / 1e6,
+            guess as f64 / 1e6,
+            d.notes
+        );
+    }
+}
