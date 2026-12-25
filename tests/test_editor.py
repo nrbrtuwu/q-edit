@@ -19,7 +19,6 @@ import tkinter as tk
 import unittest
 import wave
 from array import array
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from PIL import Image, ImageChops, ImageStat
@@ -46,8 +45,10 @@ ce.detect_encoders = lambda: ([c for c in ce.CODECS if c[1] in ("libx264", "libx
 
 def make_media():
     """Small test files: what each one is for is in its name."""
+    jobs = []
+
     def ff(out, *args):
-        subprocess.run(["ffmpeg", "-y", "-v", "error", *args, str(TMP / out)], check=True)
+        jobs.append(subprocess.Popen(["ffmpeg", "-y", "-v", "error", *args, str(TMP / out)]))
     x264 = ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"]
     ff("wide60_two_sounds.mp4", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=60:d=6",
        "-f", "lavfi", "-i", "sine=f=300:d=6", "-f", "lavfi", "-i", "sine=f=900:d=6",
@@ -77,6 +78,8 @@ def make_media():
        "-i", beep.format(2.5, 4.5), *x264, "-c:a", "aac")
     Image.new("RGB", (400, 300), "#ff8800").save(TMP / "logo.png")
     Image.new("RGB", (64, 64), "red").save(TMP / "cover.png")
+    if any(p.wait() for p in jobs):
+        raise RuntimeError("FFmpeg could not make the test files")
     ff("song with cover.mp3", "-i", media("music.wav"), "-i", media("cover.png"), "-map", "0", "-map",
        "1", "-c:v", "mjpeg", "-disposition:v", "attached_pic")
     photo = Image.new("RGB", (300, 200), "blue")   # taken with the phone upright: EXIF rotation 6
@@ -87,6 +90,8 @@ def make_media():
     clear = Image.new("RGBA", (200, 200), (0, 0, 0, 0))
     clear.paste((255, 0, 0, 255), (0, 0, 100, 200))
     clear.save(TMP / "half clear.png")
+    if any(p.wait() for p in jobs):
+        raise RuntimeError("FFmpeg could not make the test files")
 
 
 def media(name):
@@ -729,17 +734,17 @@ class Picture(Case):
         self.assertSamePicture(1.0)
 
     def test_playback_goes_on_over_many_cuts(self):
-        self.cuts([(i * 0.4, 0.2) for i in range(30)])
-        self.assertGreater(len(self.app.windows(0, 6, "30", "v")), 1)
+        self.cuts([(i * 0.4, 0.1) for i in range(30)])
+        self.assertGreater(len(self.app.windows(0, 3, "30", "v")), 1)
         self.app.mute.set(True)
         took = []
-        while len(took) < 3 and min(took, default=9) >= 4.2:   # again if the PC was busy just then
+        while len(took) < 3 and min(took, default=9) >= 2.7:   # again if the PC was busy just then
             self.app.cur = 0.0
             self.app.play()
-            self.wait(lambda: self.app.cur > 3.5)
+            self.wait(lambda: self.app.cur > 2.3)
             took.append(time.perf_counter() - self.app.t0)
             self.app.pause()
-        self.assertLess(min(took), 4.2)   # no pause between the windows
+        self.assertLess(min(took), 2.7)   # no pause between the windows
 
     def test_failed_playback_stops(self):
         self.add("wide30.mp4")
@@ -1378,24 +1383,29 @@ class Captions(Case):
         self.assertEqual([c["track"] for c in self.app.caption_list()], [1, 2, 1])
 
 
-def run_all(at_once=11, piece=5):
-    """Runs all tests a few at a time in several processes, which share the generated media."""
-    names = [f"{case.__name__}.{n}" for case in Case.__subclasses__()
-             for n in unittest.TestLoader().getTestCaseNames(case)]
+def run_all(parts=11):
+    """Runs all tests spread over several processes, which share the generated media."""
+    slow = {"Picture", "Export", "Sound"}   # these render: about three times as long as the others
+    names = [(f"{case.__name__}.{n}", 3 if case.__name__ in slow else 1)
+             for case in Case.__subclasses__() for n in unittest.TestLoader().getTestCaseNames(case)]
+    # neighbours together, as each class starts the app once per process
+    share, done, groups = sum(w for _, w in names) / parts, 0, [[] for _ in range(parts)]
+    for name, w in names:
+        groups[min(int(done / share), parts - 1)].append(name)
+        done += w
     env = dict(os.environ, QEDIT_TEST_MEDIA=str(TMP), PYTHONIOENCODING="utf-8")
     t0 = time.perf_counter()
-
-    def run(tests):   # neighbours together: each class starts the app once per process
-        return subprocess.run([sys.executable, __file__, *tests], env=env, text=True,
-                              encoding="utf-8", stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    with ThreadPoolExecutor(at_once) as pool:
-        results = list(pool.map(run, [names[k:k + piece] for k in range(0, len(names), piece)]))
-    bad = [r for r in results if r.returncode]
-    for r in bad:
-        print("\n".join(x for x in r.stdout.splitlines() if not x.endswith("... ok")))
+    procs = [subprocess.Popen([sys.executable, __file__, *g], env=env, text=True, encoding="utf-8",
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT) for g in groups if g]
+    bad = 0
+    for p in procs:
+        out = p.communicate()[0]
+        if p.returncode:
+            bad += 1
+            print("\n".join(x for x in out.splitlines() if not x.endswith("... ok")))
     print(f"{len(names)} tests in {time.perf_counter() - t0:.0f} s: "
           f"{'all passed' if not bad else 'SOME FAILED'}")
-    return len(bad)
+    return bad
 
 
 if __name__ == "__main__":
