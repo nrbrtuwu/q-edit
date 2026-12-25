@@ -1,0 +1,20 @@
+[package]
+name = "qedit-media"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+qedit-core.workspace = true
+anyhow.workspace = true
+crossbeam-channel.workspace = true
+image.workspace = true
+log.workspace = true
+memmap2.workspace = true
+parking_lot.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+windows-sys = { workspace = true, features = ["Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Pipes"] }
+
+[dev-dependencies]
+tempfile.workspace = true

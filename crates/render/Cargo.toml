@@ -1,0 +1,21 @@
+[package]
+name = "qedit-render"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+qedit-core.workspace = true
+qedit-media.workspace = true
+anyhow.workspace = true
+bytemuck.workspace = true
+fontdb.workspace = true
+image.workspace = true
+log.workspace = true
+parking_lot.workspace = true
+pollster.workspace = true
+rustybuzz.workspace = true
+tiny-skia.workspace = true
+wgpu.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
