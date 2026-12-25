@@ -5,7 +5,8 @@ use crate::commands::Cmd;
 use crate::icons::Icon;
 use qedit_core::{Fps, Time};
 
-/// A clock that moves the playhead while playing.
+/// Whether it plays, and how. The time comes from the engine; without one (in tests without a graphics card) a clock of its
+/// own moves the playhead.
 #[derive(Clone, Debug)]
 pub struct Transport {
     playing: bool,
@@ -54,10 +55,23 @@ impl App {
             self.transport.from = self.playhead;
         }
         self.transport = Transport { playing: true, rate, until, last: None, ..self.transport };
+        self.sync_engine();
+        if let Some(e) = self.engine() {
+            if !e.playing() {
+                e.seek(self.playhead);
+            }
+            e.play(rate, until);
+        }
     }
     pub fn pause(&mut self) {
-        if std::mem::replace(&mut self.transport.playing, false) && self.settings.playback.stop_returns {
-            self.playhead = self.transport.from;
+        if std::mem::replace(&mut self.transport.playing, false) {
+            if let Some(e) = self.engine() {
+                e.pause();
+                self.playhead = self.fps().floor(e.position());
+            }
+            if self.settings.playback.stop_returns {
+                self.playhead = self.transport.from;
+            }
         }
         self.transport.rate = 1.0;
     }
@@ -66,7 +80,14 @@ impl App {
     }
     /// Moves the playhead, to the start of a frame; also while playing.
     pub fn seek(&mut self, t: Time) {
-        self.playhead = self.fps().floor(t.max(Time::ZERO));
+        let t = self.fps().floor(t.max(Time::ZERO));
+        if let Some(e) = self.engine().filter(|_| t != self.playhead) {
+            e.seek(t);
+            if self.settings.playback.scrub_sound {
+                e.scrub_sound(t);
+            }
+        }
+        self.playhead = t;
         self.transport.last = None;
     }
     /// J and L: from standing to normal speed, then twice as fast with every press; the other way it slows down first.
@@ -98,6 +119,15 @@ impl App {
     /// Lets the clock run; once per frame.
     pub(crate) fn tick(&mut self, ctx: &egui::Context) {
         if !self.transport.playing {
+            return;
+        }
+        if let Some(e) = self.engine() {
+            // it wakes the interface for every picture
+            if e.playing() {
+                self.playhead = self.fps().floor(e.position());
+            } else {
+                self.pause(); // it has got to the end
+            }
             return;
         }
         ctx.request_repaint();
@@ -188,6 +218,12 @@ pub const CMDS: &[Cmd] = &[
         checked: Some(|app| app.settings.playback.repeat),
         run: |app| app.settings.playback.repeat ^= true,
         ..cmd("loop", "Loop", 120, Icon::Loop, &["Ctrl+L"])
+    },
+    Cmd {
+        help: "Plays the small copies of large files, where there are some. Exports always use the originals.",
+        checked: Some(|app| app.settings.playback.use_proxies),
+        run: |app| app.settings.playback.use_proxies ^= true,
+        ..cmd("use-proxies", "Use proxies", 130, Icon::Proxy, &[])
     },
     Cmd {
         repeat: true,

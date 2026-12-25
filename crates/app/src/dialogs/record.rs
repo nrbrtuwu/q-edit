@@ -94,8 +94,8 @@ fn file_name(n: u32) -> PathBuf {
 }
 
 /// When the sound card began to play; the playback engine knows.
-fn started_at(_app: &App) -> Option<Instant> {
-    None
+fn started_at(app: &App) -> Option<Instant> {
+    app.engine()?.started_at()
 }
 
 /// The first audio track that is free from `from` to `to`: the armed one if it is, else a new one.

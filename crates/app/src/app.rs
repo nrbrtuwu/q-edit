@@ -5,6 +5,7 @@ use crate::icons::Icon;
 use crate::jobs::{Jobs, Remote};
 use crate::overlay::{self, Dialog, Dialogs, Toasts};
 use crate::panels::{self, Action, Panel, UiState};
+use crate::playback::Playback;
 use crate::selection::Selection;
 use crate::settings::{self, Look, Memory, Settings};
 use crate::status::{self, Status};
@@ -29,6 +30,10 @@ pub struct App {
     /// Set it with [`App::seek`].
     pub playhead: Time,
     pub transport: Transport,
+    /// Shows and sounds what is at the playhead.
+    pub(crate) playback: Playback,
+    /// Nothing is ever heard: in tests.
+    pub(crate) quiet: bool,
     /// The panel used last.
     pub focus: Panel,
     /// Change fields freely: they take effect at once and are saved a second later.
@@ -83,6 +88,8 @@ impl App {
             sel: Selection::default(),
             playhead: Time::ZERO,
             transport: Transport::default(),
+            playback: Playback::default(),
+            quiet: !persist,
             focus: Panel::Timeline,
             ui: UiState::load(&memory.panels),
             dock: Dock::new(&memory),
@@ -192,6 +199,7 @@ impl App {
         for call in self.jobs.take_calls() {
             call(self);
         }
+        self.sync_engine();
         self.tick(&ctx);
         safety::tick(self, &ctx);
         crate::panels::media::import::take_incoming(self);
@@ -221,6 +229,7 @@ impl App {
         overlay::show_dialogs(self, &ctx);
         commands::keys(self, &ctx, false);
         self.tidy();
+        self.sync_engine();
         if !ctx.input(|i| i.pointer.any_down()) {
             self.drag_off = false;
         }
