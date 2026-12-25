@@ -94,6 +94,10 @@ def make_media():
         raise RuntimeError("FFmpeg could not make the test files")
 
 
+def cp_pos(app):
+    return [(ce.cp(c, "pos_x"), ce.cp(c, "pos_y")) for c in app.clips if c["kind"] == "v"]
+
+
 def media(name):
     return str(TMP / name)
 
@@ -219,10 +223,13 @@ class Case(unittest.TestCase):
 
     def assertSamePicture(self, t, limit=6.0):
         """The live preview must show what FFmpeg renders (mean difference per channel, 0-255)."""
+        diff = self.difference(t)
+        self.assertLess(diff, limit, f"preview and export differ by {diff:.1f}")
+
+    def difference(self, t, box=None):
         a, b = self.ffmpeg_frame(t), self.live_frame(t)
         self.assertEqual(a.size, b.size)
-        diff = max(ImageStat.Stat(ImageChops.difference(a, b)).mean)
-        self.assertLess(diff, limit, f"preview and export differ by {diff:.1f}")
+        return max(ImageStat.Stat(ImageChops.difference(a, b).crop(box)).mean)
 
     def export(self, name="out.mp4", kbps=0, **settings):
         """Exports through the app and returns the file's probe."""
@@ -586,7 +593,8 @@ class Editing(Case):
         self.assertEqual(self.track("v", 0), [(0.0, 1.0), (1.0, 3.0), (3.0, 22.0)])
         self.assertEqual(self.track("a", 0), [(0.0, 1.0), (3.0, 22.0)])
         self.assertEqual(self.app.clips[-1]["zoom"], 0.5)
-        r, g, b = self.ffmpeg_frame(2.0).getpixel((320 // 2, 180 // 2))[:3]
+        im = self.ffmpeg_frame(2.0)
+        r, g, b = im.getpixel((im.width // 2, im.height // 2))[:3]
         self.assertAlmostEqual(g, (20 + 4 * 30 - 16) * 255 / 219, delta=6)
 
     def test_box_select(self):
@@ -987,13 +995,19 @@ class Picture(Case):
         self.app.add_blur()
         c = self.app.clips[-1]
         self.assertEqual((c["track"], round(c["dur"], 2)), (1, 5.5))
+        c["pos_x"] = -9000.0   # outside: how much the two differ without a box
+        W, H = self.app.preview_size()
+        self.assertIsNone(ce.hidden_spot(c, 640, 360, W, H))
+        plain = self.difference(1.0)
         for look in ({}, {"strength": 100.0, "pos_x": 100.0, "pos_y": 60.0}, {"hide": "Squares"},
-                     {"hide": "Squares", "strength": 0.0, "zoom": 2.0}, {"pos_x": -300.0}, {"pos_x": -9000.0}):
+                     {"hide": "Squares", "strength": 0.0, "zoom": 2.0}, {"pos_x": -300.0}):
             for k in ("strength", "pos_x", "pos_y", "hide", "zoom"):
                 c.pop(k, None)
             c.update(look)
             with self.subTest(look):
-                self.assertSamePicture(1.0, limit=4.0)
+                self.assertLess(self.difference(1.0), plain + 0.6)
+                x, y, w, h, _ = ce.hidden_spot(c, 640, 360, W, H)
+                self.assertLess(self.difference(1.0, (x, y, x + w, y + h)), 6 + plain / 2)
         c.pop("pos_x")
         c.update(box_w=100.0, box_h=100.0, strength=100.0)
 
@@ -1371,6 +1385,69 @@ class Inspector(Case):
         self.assertEqual(self.app.pfps, 30)
         self.app.redo()
         self.assertEqual(self.app.pfps, 60)
+
+    def test_crop_box_only_moves_while_cropping(self):
+        self.add("wide30.mp4")
+        a = self.app
+        a.select(set())
+        self.pump(0.3)
+        corner = [int(v) for v in a.to_cv(0, 0)]
+        inside = [int(v) for v in a.to_cv(160, 90)]
+        self.click(a.cv, *corner, inside)
+        self.assertEqual(a.crop, [0, 0, 640, 360])
+        a.undo()
+        self.key("c")
+        self.root.update()
+        corner, inside = ([int(v) for v in a.to_cv(*p)] for p in ((0, 0), (160, 90)))
+        self.click(a.cv, *corner, inside)
+        self.assertAlmostEqual(a.crop[2], 480, delta=4)
+        self.assertTrue(a.cropped())
+        middle = [int(v) for v in a.to_cv(400, 225)]
+        self.click(a.cv, *middle, (middle[0] - 40, middle[1]))
+        self.assertLess(a.crop[0], 150)
+        self.assertEqual(cp_pos(a), [(0, 0)])   # the clip under the box stayed where it was
+        a.uncrop()
+        self.assertFalse(a.cropped())
+        self.key("Escape")
+        self.assertFalse(a.crop_on)
+
+    def test_empty_preview_opens_files(self):
+        a, asked = self.app, []
+        old, ce.filedialog.askopenfilenames = ce.filedialog.askopenfilenames, lambda **k: (
+            asked.append(1), [media("wide30.mp4")])[1]
+        try:
+            self.click(a.cv, 200, 100)
+        finally:
+            ce.filedialog.askopenfilenames = old
+        self.assertEqual((len(asked), len(a.clips)), (1, 2))
+
+    def test_toolbar_fits_small_windows(self):
+        a = self.app
+        try:
+            for width in (820, 1100, 1700, 900):
+                self.root.geometry(f"{width}x700")
+                self.pump(0.3)
+                tb = a.marks_box.master
+                need = sum(w.winfo_reqwidth() for w in tb.winfo_children() if w.winfo_manager())
+                self.assertLessEqual(need, tb.winfo_width(), width)
+            self.assertEqual(str(a.labelled[0][0].cget("compound")), "image")
+        finally:
+            self.root.geometry("1200x900")
+            self.pump(0.3)
+
+    def test_window_is_remembered(self):
+        a = self.app
+        self.pump(0.2)
+        a.keep_window()
+        saved = ce.load_settings()["window"]
+        self.assertEqual(saved["place"][:2], [self.root.winfo_width(), self.root.winfo_height()])
+        self.assertTrue(0.2 < saved["split"] < 0.9 and 0.3 < saved["side"] < 0.9, saved)
+        for bad in ({"place": [1, 2]}, {"place": "x", "split": "y"}, 5, {"place": [1000, 700, 99999, 0]}):
+            a.settings["window"] = bad
+            a.open_window()
+            self.pump(0.1)
+            self.assertLess(self.root.winfo_x(), self.root.winfo_screenwidth())
+        self.root.geometry("1200x900")
 
 
 class Transitions(Case):
