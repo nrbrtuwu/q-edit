@@ -34,6 +34,7 @@ type Frame = [f32; 2];
 enum Src {
     /// A decoded stream; `base` is its sample at the clip's start.
     File {
+        key: PcmKey,
         sound: Arc<dyn Sound>,
         base: i64,
     },
