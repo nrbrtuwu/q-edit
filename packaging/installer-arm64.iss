@@ -22,6 +22,7 @@ ArchitecturesInstallIn64BitMode=arm64
 OutputDir=Output
 OutputBaseFilename=q-edit-Setup-{#AppVersion}-arm64
 SetupIconFile=..\clip_editor.ico
+ChangesAssociations=yes
 UninstallDisplayIcon={app}\clip_editor.ico
 Compression=lzma2/ultra64
 SolidCompression=yes
@@ -54,6 +55,13 @@ Type: files; Name: "{autodesktop}\Clip Editor.lnk"
 ; Python's bytecode caches, written on first run
 Type: filesandordirs; Name: "{app}\__pycache__"
 Type: filesandordirs; Name: "{app}\python"
+
+; double-clicking a project opens it (HKA: this user, or everyone in an install for all users)
+[Registry]
+Root: HKA; Subkey: "Software\Classes\.qedit"; ValueType: string; ValueData: "q-edit.project"; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: HKA; Subkey: "Software\Classes\q-edit.project"; ValueType: string; ValueData: "q-edit project"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\q-edit.project\DefaultIcon"; ValueType: string; ValueData: "{app}\clip_editor.ico"
+Root: HKA; Subkey: "Software\Classes\q-edit.project\shell\open\command"; ValueType: string; ValueData: """{app}\python\pythonw.exe"" ""{app}\clip_editor.py"" ""%1"""
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\clip_editor.py"""; WorkingDir: "{app}"; IconFilename: "{app}\clip_editor.ico"; AppUserModelID: "q-edit"
