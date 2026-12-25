@@ -69,6 +69,7 @@ impl App {
         self.start = None;
         self.sel = Default::default();
         self.playhead = Time::ZERO;
+        self.playback.other = true;
         self.ui.timeline.forget();
     }
     /// Whether [`App::leave`] would ask something.

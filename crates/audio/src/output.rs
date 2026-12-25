@@ -156,8 +156,12 @@ pub struct Output {
 }
 
 impl Output {
-    /// Opens the named output, else the default one, else runs on a silent clock.
+    /// Opens the named output, else the default one, else runs on a silent clock. With QEDIT_SILENT set nothing is ever
+    /// heard: for trying things out next to somebody who sleeps.
     pub fn open(device: Option<&str>) -> Result<Output> {
+        if std::env::var_os("QEDIT_SILENT").is_some() {
+            return Output::silent();
+        }
         Output::start(Some(device.map(str::to_string)))
     }
     /// No sound card: only the clock.

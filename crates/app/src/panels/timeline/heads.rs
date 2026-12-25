@@ -44,9 +44,9 @@ pub(super) fn usual_name(r: TrackRef) -> String {
     format!("{kind} {}", r.index + 1)
 }
 
-/// The level of an audio track right now. The engine will tell; nothing plays without it.
-fn level(_app: &App, _track: usize) -> Level {
-    Level::SILENT
+/// The level of an audio track right now.
+fn level(app: &App, track: usize) -> Level {
+    app.ed.project().seq().audio.get(track).map_or(Level::SILENT, |t| app.track_level(t.id))
 }
 
 fn change(app: &mut App, r: TrackRef, what: &str, f: impl FnOnce(&mut Track)) {

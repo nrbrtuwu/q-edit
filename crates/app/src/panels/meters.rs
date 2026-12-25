@@ -2,8 +2,9 @@
 use crate::App;
 use crate::commands::Cmd;
 use crate::panels::Action;
+use crate::playback::levels;
 use crate::theme::theme;
-use crate::widgets::{self as w, Level};
+use crate::widgets as w;
 use egui::{Ui, vec2};
 use serde::{Deserialize, Serialize};
 
@@ -13,17 +14,16 @@ use serde::{Deserialize, Serialize};
 pub struct State {}
 
 /// Draws the panel into `ui`, which fills it.
-pub fn show(_app: &mut App, ui: &mut Ui) {
+pub fn show(app: &mut App, ui: &mut Ui) {
     let t = theme(ui);
-    // nothing plays, so there is no level; the engine will tell
     const RANGE: f32 = -60.0;
     const SCALE: f32 = 20.0;
     let room = ui.available_rect_before_wrap().shrink2(vec2(8.0, 14.0));
     let bar = ((room.width() - SCALE - 7.0) / 2.0).clamp(4.0, 22.0).round();
     let left = (room.center().x - (2.0 * bar + 7.0 + SCALE) / 2.0).round();
-    for i in 0..2 {
+    for (i, level) in levels(&app.meters().master).into_iter().enumerate() {
         let x = left + i as f32 * (bar + 2.0);
-        w::meter(ui.painter(), room.with_min_x(x).with_max_x(x + bar), Level::SILENT, RANGE, &t);
+        w::meter(ui.painter(), room.with_min_x(x).with_max_x(x + bar), level, RANGE, &t);
     }
     let x = left + 2.0 * bar + 7.0;
     w::meter_scale(ui.painter(), room.with_min_x(x).with_max_x(x + SCALE), RANGE, &t);

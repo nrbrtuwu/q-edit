@@ -12,6 +12,7 @@ mod logfile;
 pub mod overlay;
 pub mod panels;
 pub mod pictures;
+pub mod playback;
 pub mod selection;
 pub mod settings;
 mod start;

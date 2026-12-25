@@ -153,40 +153,50 @@ pub(crate) fn one(spec: FrameSpec, cancel: &Cancel) -> Result<Arc<Frame>> {
     Err(anyhow!("The picture can't be decoded")).context(why)
 }
 
-/// Goes backwards: decodes a stretch forwards, hands it out from its end, and has the one before it
-/// ready by then. Starts with a short stretch, so that the first picture comes soon.
+/// Goes backwards: decodes stretches forwards and hands them out from their ends. Each has to begin at a key picture that may
+/// be long before it, so several are decoded side by side. The first ones are short: the first picture comes soon.
 fn backward(spec: FrameSpec, cancel: Cancel) -> Receiver<Arc<Frame>> {
     let bytes = Frame::bytes(spec.width, spec.height, layout(&spec.info));
-    let most = ((256 << 20) / bytes.max(1)).clamp(8, 300) as i64;
+    let most = ((128 << 20) / bytes.max(1)).clamp(8, 240) as i64;
     let step = spec.speed / spec.fps.as_f64();
     let total = (spec.start.secs() / step).max(0.0) as i64 + 1;
-    let (tx, rx) = bounded(most as usize);
-    let work = move || {
+    let (tx, rx) = bounded(4);
+    let (plan, parts) = bounded::<Receiver<Vec<Arc<Frame>>>>(2);
+    let run = |f: Box<dyn FnOnce() + Send>| {
+        if let Err(e) = thread::Builder::new().name("backwards".into()).spawn(f) {
+            log::error!("{e}");
+        }
+    };
+    run(Box::new(move || {
         let (mut done, mut stretch) = (0, 8);
-        while done < total {
+        while done < total && !cancel.cancelled() {
             let count = most.min(stretch).min(total - done);
             let start = (spec.start - Time::from_secs((done + count - 1) as f64 * step)).max(Time::ZERO);
             let part = FrameSpec { start, reversed: false, ..spec.clone() };
-            let Ok(mut f) = FrameStream::open(&part) else { return };
-            let stop = f.stopper();
-            cancel.also(&stop);
-            let frames: Vec<_> = (0..count).map_while(|_| f.next()).collect();
-            drop(f);
-            for f in frames.into_iter().rev() {
-                if tx.send(f).is_err() {
-                    return;
-                }
-            }
-            if cancel.cancelled() {
+            let (give, get) = bounded(1);
+            let cancel = cancel.clone();
+            run(Box::new(move || {
+                let Ok(mut f) = FrameStream::open(&part) else { return };
+                cancel.also(&f.stopper());
+                let _ = give.send((0..count).map_while(|_| f.next()).collect());
+            }));
+            if plan.send(get).is_err() {
                 return;
             }
             done += count;
             stretch *= 3;
         }
-    };
-    if let Err(e) = thread::Builder::new().name("backwards".into()).spawn(work) {
-        log::error!("{e}");
-    }
+    }));
+    run(Box::new(move || {
+        // a stretch that failed ends it all: what comes after would be shown at the wrong time
+        for frames in parts.iter().map_while(|p| p.recv().ok()) {
+            for f in frames.into_iter().rev() {
+                if tx.send(f).is_err() {
+                    return;
+                }
+            }
+        }
+    }));
     rx
 }
 
