@@ -220,6 +220,12 @@ pub const CMDS: &[Cmd] = &[
         ..cmd("loop", "Loop", 120, Icon::Loop, &["Ctrl+L"])
     },
     Cmd {
+        help: "Plays the small copies of large files, where there are some. Exports always use the originals.",
+        checked: Some(|app| app.settings.playback.use_proxies),
+        run: |app| app.settings.playback.use_proxies ^= true,
+        ..cmd("use-proxies", "Use proxies", 130, Icon::Proxy, &[])
+    },
+    Cmd {
         repeat: true,
         run: |app| app.step(-1),
         ..cmd("frame-back", "One frame back", 200, Icon::StepBack, &["Comma"])

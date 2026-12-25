@@ -124,13 +124,13 @@ pub fn volume(app: &mut App, ui: &mut Ui, slider: bool) {
             app.settings.sound.volume = v as f32;
         }
     }
+    let muted = app.ui.mixer.mute || app.settings.sound.volume <= 0.0;
     let icon = match app.settings.sound.volume {
-        v if v <= 0.0 => Icon::VolumeMute,
+        _ if muted => Icon::VolumeMute,
         v if v < 50.0 => Icon::VolumeLow,
         _ => Icon::Volume,
     };
     let keys = app.keys.label("mute").to_owned();
-    let muted = app.settings.sound.volume <= 0.0;
     let name = if muted { "Sound on" } else { "Mute" };
     let help = "Only for listening here, the export keeps its sound.";
     if IconBtn::new(icon, name).keys(&keys).help(help).on(muted).show(ui).clicked() {

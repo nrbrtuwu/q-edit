@@ -5,6 +5,7 @@ use anyhow::{Context, Result, bail};
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::{Duration, Instant};
 use wgpu::util::DeviceExt;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -166,9 +167,14 @@ impl Readback {
     /// on its way.
     pub fn pop<R>(&mut self, f: impl FnOnce(&[u8]) -> R) -> Result<Option<R>> {
         let Some((slot, index, state)) = self.waiting.pop_front() else { return Ok(None) };
-        if state.load(Ordering::Acquire) == 0 {
-            let wait = wgpu::PollType::Wait { submission_index: Some(index), timeout: None };
+        // when another thread polls at the same moment, that one is told, maybe a little after this wait is over
+        let begin = Instant::now();
+        while state.load(Ordering::Acquire) == 0 && begin.elapsed() < Duration::from_secs(20) {
+            let wait = wgpu::PollType::Wait { submission_index: Some(index.clone()), timeout: None };
             self.gpu.device.poll(wait).context("The graphics card stopped answering.")?;
+            if state.load(Ordering::Acquire) == 0 {
+                std::thread::sleep(Duration::from_micros(50));
+            }
         }
         if state.load(Ordering::Acquire) != 1 {
             bail!("The picture couldn't be fetched from the graphics card.");

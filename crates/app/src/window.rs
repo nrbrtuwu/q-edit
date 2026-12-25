@@ -285,6 +285,8 @@ fn open(backend: wgpu::Backends, settings: Settings, memory: Memory, files: Vec<
         persist_window: false,
         system_font_fallback: false,
         wgpu_options: WgpuConfiguration {
+            // AMD's driver 26.12 keeps a thread of its own busy while a window that shows nothing new is visible. That is so
+            // for every program with a swap chain, on Vulkan and Direct3D 12, whatever is set here.
             surface: SurfaceConfig::LOW_LATENCY,
             wgpu_setup: WgpuSetup::CreateNew(setup),
             ..Default::default()

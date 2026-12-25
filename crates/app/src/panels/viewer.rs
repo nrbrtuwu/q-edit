@@ -60,9 +60,6 @@ pub struct State {
     pub handles: bool,
     /// The screen for the second picture, counted from 0.
     pub screen: usize,
-    /// The volume before muting; 0 = not muted.
-    #[serde(skip)]
-    unmuted: f32,
     /// Pixels of the screen per pixel of the frame; None = all of it.
     #[serde(skip)]
     zoom: Option<f64>,
@@ -126,7 +123,6 @@ impl Default for State {
             guides: Guides::default(),
             handles: true,
             screen: 1,
-            unmuted: 0.0,
             zoom: None,
             mid: (0.0, 0.0),
             mode: Mode::Move,
@@ -874,15 +870,8 @@ pub const CMDS: &[Cmd] = &[
         icon: Some(Icon::VolumeMute),
         keys: &["Ctrl+M"],
         on: |app| app.start.is_none(),
-        checked: Some(|app| app.settings.sound.volume <= 0.0),
-        run: |app| {
-            let (v, st) = (&mut app.settings.sound.volume, &mut app.ui.viewer);
-            if *v > 0.0 {
-                (st.unmuted, *v) = (*v, 0.0);
-            } else {
-                *v = if st.unmuted > 0.0 { st.unmuted } else { 100.0 };
-            }
-        },
+        checked: Some(|app| app.ui.mixer.mute),
+        run: |app| app.ui.mixer.mute ^= true,
         ..cmd("mute", "Mute the preview", "Playback", 130, "Only for listening here, the export keeps its sound.")
     },
 ];

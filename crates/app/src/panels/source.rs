@@ -49,7 +49,7 @@ pub struct State {
     #[serde(skip)]
     screen: Screen,
     #[serde(skip)]
-    volume: f32,
+    volume: (f32, bool),
     #[serde(skip)]
     options: Option<qedit_engine::Options>,
     /// The pass of egui in which it was drawn last.
@@ -155,7 +155,7 @@ fn sync(app: &mut App) {
         let st = &mut app.ui.source;
         match made {
             Ok(e) => {
-                (st.engine, st.volume, st.options) = (Some(e), 100.0, Some(options));
+                (st.engine, st.volume, st.options) = (Some(e), (1.0, false), Some(options));
                 st.known = st.open.as_ref().map(|o| o.id);
             }
             Err(e) => {
@@ -164,12 +164,12 @@ fn sync(app: &mut App) {
             }
         }
     }
-    let volume = app.settings.sound.volume;
+    let volume = super::mixer::monitor(app);
     let st = &mut app.ui.source;
     let (Some(e), Some(o)) = (&st.engine, &st.open) else { return };
     if st.volume != volume {
         st.volume = volume;
-        e.set_volume(volume / 100.0, false);
+        e.set_volume(volume.0, volume.1);
     }
     if st.options != Some(options) {
         st.options = Some(options);

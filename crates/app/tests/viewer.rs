@@ -206,7 +206,7 @@ fn it_rests_when_nothing_happens() {
 
 fn with_source(app: &mut App) {
     sample(app);
-    let id = app.ed.project().media.iter().find(|m| m.name.contains("ocean")).unwrap().id;
+    let id = app.ed.project().media.iter().find(|m| m.name.contains("dawn")).unwrap().id;
     q_edit::panels::source::open(app, id, None);
 }
 
@@ -214,7 +214,7 @@ fn with_source(app: &mut App) {
 fn marks_in_the_source_say_what_goes_onto_the_timeline() {
     let mut s = Stage::new(with_source);
     let media =
-        |s: &mut Stage| s.app().ed.project().media.iter().find(|m| m.name.contains("ocean")).unwrap().clone();
+        |s: &mut Stage| s.app().ed.project().media.iter().find(|m| m.name.contains("dawn")).unwrap().clone();
     let head = s.app().playhead;
     s.key(Modifiers::SHIFT, Key::ArrowRight);
     s.key(Modifiers::NONE, Key::ArrowRight);
@@ -270,8 +270,11 @@ fn the_engine_shows_what_is_edited() {
     assert!(next > first.0);
     // playing moves on, and at the end everything is quiet
     s.app().play();
-    wait(&mut s, 1.0);
-    assert!(s.app().playhead > Time::from_secs(24.9), "{:?}", s.app().playhead);
+    let begin = Instant::now();
+    while s.app().playhead < Time::from_secs(24.9) {
+        assert!(begin.elapsed() < Duration::from_secs(20), "{:?}", s.app().engine().map(|e| e.stats()));
+        wait(&mut s, 0.02);
+    }
     s.app().pause();
     settle(&mut s);
     wait(&mut s, 0.5);

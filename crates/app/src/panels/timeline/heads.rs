@@ -4,6 +4,7 @@ use super::view::{self, Map, Row};
 use super::{Rename, Shown, commands};
 use crate::App;
 use crate::icons::Icon;
+use crate::panels::meters;
 use crate::theme::{self, theme};
 use crate::widgets::{self as w, IconBtn, Level};
 use egui::{Align, CursorIcon, Id, Layout, Rect, Sense, Stroke, Ui, pos2, vec2};
@@ -46,7 +47,12 @@ pub(super) fn usual_name(r: TrackRef) -> String {
 
 /// The level of an audio track right now.
 fn level(app: &App, track: usize) -> Level {
-    app.ed.project().seq().audio.get(track).map_or(Level::SILENT, |t| app.track_level(t.id))
+    let (Some(m), Some(t)) = (&app.ui.meters.feed, app.ed.project().seq().audio.get(track)) else {
+        return Level::SILENT;
+    };
+    // the louder channel
+    let [a, b] = [0, 1].map(|ch| meters::level(&m.track(t.id), ch));
+    Level { peak: a.peak.max(b.peak), rms: a.rms.max(b.rms), hold: a.hold.max(b.hold) }
 }
 
 fn change(app: &mut App, r: TrackRef, what: &str, f: impl FnOnce(&mut Track)) {

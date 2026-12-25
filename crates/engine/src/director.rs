@@ -159,6 +159,11 @@ impl Director {
     fn set_options(&mut self, o: Options) {
         (self.feed.hardware, self.feed.proxies) = (o.hardware, o.proxies);
         let mut f = self.feed.frames.lock();
+        if o.proxies != self.options.proxies {
+            // which file a picture came from can't be seen any more
+            f.limit = 0;
+            f.trim();
+        }
         f.limit = o.cache;
         f.trim();
         self.options = o;
@@ -204,6 +209,7 @@ impl Director {
                         if o != self.options {
                             again = true;
                             (self.lowered, self.thin) = (0, 1);
+                            self.feed.close();
                             self.set_options(o);
                         }
                     }
@@ -432,13 +438,12 @@ impl Director {
         let back = way < 0 && self.now.fps.time(-way) < Time::from_secs(2.0);
         let few = ((self.now.fps.as_f64() * 0.25) as i64).clamp(4, 16);
         let around = if back { (frame - few).max(0)..=frame } else { frame..=frame + few };
-        let around: Vec<Tick> = around.map(|f| self.tick(0, f, Use::Sharp)).collect();
-        let tick = if back { around.last() } else { around.first() }.cloned();
+        let around: Vec<Tick> = around.map(|f| self.tick(0, f, Use::Playing)).collect();
         if frame != self.still.tick.frame || self.still.dirty {
             (self.still.done, self.still.since) = (There::Nothing, Instant::now());
         }
         self.still.asked = self.now.asked;
-        (self.still.tick, self.still.around) = (tick.unwrap_or(self.tick(0, frame, Use::Sharp)), around);
+        (self.still.tick, self.still.around) = (self.tick(0, frame, Use::Sharp), around);
     }
 
     /// Returns how long nothing is to be done.
@@ -446,8 +451,8 @@ impl Director {
         if self.now.at != self.still.tick.frame {
             // while the playhead is dragged quickly, every decoder would be stopped before its first picture came: what is
             // begun is finished, unless the new place is quicker to reach
-            let busy = self.still.done < There::All && self.still.since.elapsed() < ms(300);
-            let quick = || self.tick(0, self.now.at, Use::Sharp).wants.iter().all(|w| self.feed.at_hand(w));
+            let busy = self.still.done < There::Soft && self.still.since.elapsed() < ms(300);
+            let quick = || self.tick(0, self.now.at, Use::Playing).wants.iter().all(|w| self.feed.at_hand(w));
             if !busy || quick() {
                 self.set_still(self.now.at);
             }
@@ -471,16 +476,23 @@ impl Director {
         }
         // small pictures are enough while it moves
         let quiet = self.stirred.elapsed();
-        let sharp = self.still.done != There::Soft || quiet > ms(50);
+        let near = self.still.done != There::Soft || quiet > ms(50);
         let building = self.still.done == There::All && quiet > ms(250) && self.look_around();
         let f = self.feed.frames.lock();
         self.rough.ticks.retain(|t| !t.wants.iter().all(|w| f.has_any(w.key)));
         drop(f);
         let one = Fps::new(self.now.fps.num, self.now.fps.den);
-        let sharp =
-            Job { ticks: if sharp { &self.still.around } else { &[] }, near: 99, fps: one, what: Use::Sharp };
+        let near = Job {
+            ticks: if near { &self.still.around } else { &[] },
+            near: 99,
+            fps: one,
+            what: Use::Playing,
+        };
+        // the original of a file with a small copy, when the playhead rests
+        let own = if quiet > ms(150) { std::slice::from_ref(&self.still.tick) } else { &[] };
+        let own = Job { ticks: own, near: 1, fps: one, what: Use::Sharp };
         let rough = Job { ticks: &self.rough.ticks, near: usize::MAX, fps: one, what: Use::Rough };
-        self.feed.assign(&self.now.project, &[sharp, rough], ms(6000));
+        self.feed.assign(&self.now.project, &[near, own, rough], ms(6000));
         match () {
             _ if building => Some(Duration::ZERO),
             _ if self.still.done < There::All || self.now.at != self.still.tick.frame => Some(ms(30)),
