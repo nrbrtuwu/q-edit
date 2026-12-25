@@ -1,0 +1,255 @@
+//! The viewer with real pointer events, and pictures of it.
+use egui::{Event, Key, Modifiers, PointerButton, pos2, vec2};
+use q_edit::testing::{self, Stage};
+use q_edit::{App, Panel};
+use qedit_core::{ClipId, HideStyle, Prop, Source, Time};
+use std::time::{Duration, Instant};
+
+fn sample(app: &mut App) {
+    app.set_project(testing::sample(), None);
+    app.dock.show_panel(Panel::Viewer);
+}
+/// At 25 s with the logo (V2) at half its size and the title "Wander" (V3) in the middle.
+fn logo(app: &mut App) {
+    sample(app);
+    let id = app.ed.project().seq().video[1].clips[1].id;
+    app.ed.live(|p| {
+        let c = p.seq_mut().clip_mut(id).unwrap();
+        c.props.set(Prop::Zoom, Time::ZERO, 40.0);
+        c.props.set(Prop::PosX, Time::ZERO, -500.0);
+    });
+    app.seek(Time::from_secs(24.5));
+}
+fn clip(app: &App, track: usize, i: usize) -> ClipId {
+    app.ed.project().seq().video[track].clips[i].id
+}
+fn get(s: &mut Stage, id: ClipId, p: Prop) -> f64 {
+    s.app().ed.project().seq().clip(id).unwrap().props.at(p, Time::ZERO)
+}
+/// A point of the frame on the screen.
+fn at(s: &mut Stage, x: f64, y: f64) -> (f32, f32) {
+    let p = s.app().ui.viewer.view().unwrap().to_screen((x, y));
+    (p.x, p.y)
+}
+fn click(s: &mut Stage, x: f64, y: f64) {
+    let p = at(s, x, y);
+    s.hover(p.0, p.1);
+    s.button(p, true);
+    s.button(p, false);
+    s.run();
+}
+/// Until all pictures are there.
+fn settle(s: &mut Stage) {
+    let end = Instant::now() + Duration::from_secs(20);
+    s.run();
+    while (s.app().ui.viewer.busy() || !s.app().jobs.list().is_empty()) && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(10));
+        s.run();
+    }
+    s.run();
+}
+
+#[test]
+fn clicking_selects_and_dragging_moves_in_one_step() {
+    let mut s = Stage::new(logo);
+    let id = clip(s.app(), 1, 1);
+    click(&mut s, 460.0, 540.0);
+    assert_eq!(s.app().sel.clips.lead(), Some(id));
+    let steps = s.app().ed.steps().1;
+    let (a, b) = (at(&mut s, 460.0, 540.0), at(&mut s, 700.0, 400.0));
+    s.drag(a, b);
+    let (x, y) = (get(&mut s, id, Prop::PosX), get(&mut s, id, Prop::PosY));
+    assert!((x + 260.0).abs() < 4.0 && (y - 140.0).abs() < 4.0, "{x} {y}");
+    assert_eq!(
+        (s.app().ed.steps().1, s.app().ed.steps().0.last().copied()),
+        (steps + 1, Some("Move picture"))
+    );
+    // the corner at the lower right, away from the middle
+    let c = (700.0 + 216.0, 400.0 + 216.0);
+    let (a, b) = (at(&mut s, c.0, c.1), at(&mut s, c.0 + 108.0, c.1 + 108.0));
+    s.drag(a, b);
+    assert!((get(&mut s, id, Prop::Zoom) - 60.0).abs() < 1.0);
+    s.key(Modifiers::CTRL, Key::Z);
+    s.key(Modifiers::CTRL, Key::Z);
+    assert_eq!((get(&mut s, id, Prop::Zoom), get(&mut s, id, Prop::PosX)), (40.0, -500.0));
+    // the arrows move it as long as the picture has the keyboard
+    let head = s.app().playhead;
+    click(&mut s, 460.0, 540.0);
+    s.key(Modifiers::NONE, Key::ArrowRight);
+    s.key(Modifiers::SHIFT, Key::ArrowUp);
+    assert_eq!((get(&mut s, id, Prop::PosX), get(&mut s, id, Prop::PosY)), (-499.0, 10.0));
+    assert_eq!(s.app().playhead, head);
+    // beside the frame: nothing is selected, and the arrows move the playhead again
+    click(&mut s, -10.0, -10.0);
+    assert!(s.app().sel.clips.is_empty());
+    s.key(Modifiers::NONE, Key::ArrowRight);
+    assert_ne!(s.app().playhead, head);
+}
+
+#[test]
+fn escape_calls_a_drag_off() {
+    let mut s = Stage::new(logo);
+    let id = clip(s.app(), 1, 1);
+    let (a, b) = (at(&mut s, 460.0, 540.0), at(&mut s, 900.0, 300.0));
+    s.hover(a.0, a.1);
+    s.button(a, true);
+    s.hover((a.0 + b.0) / 2.0, b.1);
+    s.hover(b.0, b.1);
+    assert_ne!(get(&mut s, id, Prop::PosX), -500.0);
+    s.key(Modifiers::NONE, Key::Escape);
+    s.hover(b.0 + 20.0, b.1);
+    s.button(b, false);
+    s.run();
+    assert_eq!((get(&mut s, id, Prop::PosX), s.app().ed.editing()), (-500.0, false));
+}
+
+#[test]
+fn cropping_a_clip_and_the_frame() {
+    let mut s = Stage::new(logo);
+    let id = clip(s.app(), 1, 1);
+    click(&mut s, 460.0, 540.0);
+    s.key(Modifiers::NONE, Key::C);
+    assert!(s.has("Whole picture") && s.has("Done"));
+    // its left edge is at 460 - 216
+    let (a, b) = (at(&mut s, 244.0, 540.0), at(&mut s, 244.0 + 86.4, 600.0));
+    s.drag(a, b);
+    let left = get(&mut s, id, Prop::CropL);
+    assert!((left - 20.0).abs() < 1.0, "{left}");
+    s.key(Modifiers::NONE, Key::Enter);
+    assert!(!s.has("Done") && s.app().sel.clips.contains(id));
+    s.app().run("crop-frame");
+    s.run();
+    s.click("9:16");
+    let c = s.app().ed.project().seq().crop.unwrap();
+    assert_eq!((c.x, c.y, c.w, c.h), (656.0, 0.0, 608.0, 1080.0));
+    let (a, b) = (at(&mut s, 960.0, 540.0), at(&mut s, 700.0, 540.0));
+    s.drag(a, b);
+    let c = s.app().ed.project().seq().crop.unwrap();
+    assert!((c.x - 396.0).abs() < 6.0 && c.w == 608.0, "{c:?}");
+    s.click("Whole frame");
+    assert_eq!(s.app().ed.project().seq().crop, None);
+}
+
+#[test]
+fn a_double_click_edits_the_text_in_place() {
+    let mut s = Stage::new(logo);
+    s.app().seek(Time::from_secs(27.0));
+    s.run();
+    let id = clip(s.app(), 2, 5);
+    let p = at(&mut s, 960.0, 540.0);
+    s.hover(p.0, p.1);
+    // frames are a quarter of a second long here
+    s.app().ctx.options_mut(|o| o.input_options.max_double_click_delay = 2.0);
+    for pressed in [true, false, true, false] {
+        s.button(p, pressed);
+    }
+    s.run();
+    s.type_text("Away");
+    s.key(Modifiers::NONE, Key::Enter);
+    s.type_text("we go");
+    let text = |s: &mut Stage| s.app().ed.project().seq().clip(id).unwrap().text().unwrap().text.clone();
+    assert_eq!(text(&mut s), "Away\nwe go");
+    // letters are no shortcuts meanwhile
+    assert!(!s.app().transport.playing());
+    s.picture("viewer-typing");
+    s.key(Modifiers::NONE, Key::Escape);
+    s.key(Modifiers::CTRL, Key::Z);
+    assert_eq!(text(&mut s), "Wander");
+}
+
+#[test]
+fn zoom_pan_and_the_time_field() {
+    let mut s = Stage::new(logo);
+    let before = s.app().ui.viewer.view().unwrap();
+    s.key(Modifiers::CTRL, Key::Num1);
+    let v = s.app().ui.viewer.view().unwrap();
+    assert_eq!((v.zoom(), v.mid().0.round()), (1.0, 960.0));
+    let p = pos2(v.area.center().x, v.area.center().y);
+    let middle = |pressed| Event::PointerButton {
+        pos: p,
+        button: PointerButton::Middle,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    s.hover(p.x, p.y);
+    s.harness().event(middle(true));
+    s.harness().step();
+    for i in 1..=6 {
+        s.hover(p.x - 10.0 * i as f32, p.y);
+    }
+    s.harness().event(middle(false));
+    s.run();
+    assert!((s.app().ui.viewer.view().unwrap().mid().0 - 1020.0).abs() < 8.0);
+    s.key(Modifiers::CTRL, Key::Num0);
+    assert_eq!(s.app().ui.viewer.view().unwrap(), before);
+    s.app().seek(Time::ZERO);
+    s.run();
+    s.click("Playhead");
+    s.type_text("1:02");
+    s.key(Modifiers::NONE, Key::Enter);
+    assert_eq!(s.app().playhead, Time::from_secs(62.0));
+    s.click("Playhead");
+    s.type_text("-2s");
+    s.key(Modifiers::NONE, Key::Enter);
+    assert_eq!(s.app().playhead, Time::from_secs(60.0));
+}
+
+/// Nothing is drawn anew while nothing moves.
+#[test]
+fn it_rests_when_nothing_happens() {
+    let mut s = Stage::new(logo);
+    settle(&mut s);
+    s.harness().step();
+    let ctx = s.app().ctx.clone();
+    assert!(!ctx.has_requested_repaint(), "{:?}", ctx.repaint_causes());
+}
+
+/// Pictures to look at; they need the demo footage: QEDIT_DEMO.
+#[test]
+#[ignore]
+fn pictures() {
+    let mut s = Stage::with_gpu(vec2(1600.0, 950.0), 1.0, logo);
+    let id = clip(s.app(), 1, 1);
+    s.app().ed.live(|p| {
+        let c = p.seq_mut().clip_mut(id).unwrap();
+        let from = c.offset;
+        c.props.param_mut(Prop::PosX).set_key(from, -500.0);
+        c.props.param_mut(Prop::PosX).set_key(from + Time::from_secs(3.0), 420.0);
+        c.props.param_mut(Prop::PosY).set_key(from, 0.0);
+        c.props.param_mut(Prop::PosY).set_key(from + Time::from_secs(1.5), 260.0);
+        c.props.param_mut(Prop::PosY).set_key(from + Time::from_secs(3.0), -100.0);
+    });
+    s.app().sel.set_clips([id]);
+    settle(&mut s);
+    let p = at(&mut s, 470.0, 500.0);
+    s.hover(p.0, p.1);
+    s.picture("viewer");
+    s.app().run("guide-thirds");
+    s.app().run("compare");
+    s.app().ed.live(|p| p.seq_mut().video[0].clips[4].props.set(Prop::Saturation, Time::ZERO, -90.0));
+    s.app().ed.live(|p| {
+        let id = ClipId(p.new_id());
+        let hide = Source::Hide { style: HideStyle::Blur, ellipse: false, color: qedit_core::Color::BLACK };
+        let c = qedit_core::Clip::new(id, hide, Time::from_secs(20.0), Time::from_secs(3.0));
+        p.seq_mut().video[1].clips.insert(1, c);
+    });
+    let id = clip(s.app(), 1, 1);
+    s.app().seek(Time::from_secs(21.5));
+    s.app().sel.set_clips([id]);
+    s.app().dock.maximize(Some(Panel::Viewer));
+    settle(&mut s);
+    s.picture("viewer-compare");
+    let mut s = Stage::with_gpu(vec2(1100.0, 700.0), 1.5, logo);
+    s.app().seek(Time::from_secs(9.0));
+    s.run();
+    s.app().run("crop");
+    settle(&mut s);
+    s.click("4:5");
+    let (a, b) = (at(&mut s, 960.0, 540.0), at(&mut s, 800.0, 540.0));
+    s.hover(a.0, a.1);
+    s.button(a, true);
+    s.hover((a.0 + b.0) / 2.0, a.1);
+    s.hover(b.0, b.1);
+    settle(&mut s);
+    s.picture("viewer-crop");
+}

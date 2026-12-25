@@ -33,6 +33,7 @@ use qedit_core::{ClipId, Meta, Project, SeqId, Time, TrackRef};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
+pub(super) use view::time_text;
 use view::{Area, Map, View};
 
 /// What the mouse does on the tracks.

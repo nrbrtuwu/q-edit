@@ -153,3 +153,16 @@ fn font_list() {
     assert!(fonts.windows(2).all(|w| w[0].family.to_lowercase() <= w[1].family.to_lowercase()));
     assert!(inked(&e.sample(&mine.name, &mine.sample, 24.0)) > 50);
 }
+
+#[test]
+fn the_cursor_has_a_place_for_every_letter() {
+    let e = TextEngine::new();
+    let text = Text { text: "Hi you\n\nab ".into(), ..Text::default() };
+    let (at, h) = e.carets(&text, (1920, 1080));
+    assert_eq!(at.len(), text.text.chars().count() + 1);
+    assert!(at[..6].windows(2).all(|w| w[0].0 < w[1].0 && w[0].1 == w[1].1));
+    let (w, _) = e.measure(&text, (1920, 1080));
+    assert!((at[0].0 + w / 2.0).abs() < h * 0.1 && (at[6].0 - w / 2.0).abs() < h * 0.1, "{at:?}");
+    assert!(at[7].0.abs() < 1.0 && at[7].1 > at[6].1 && at[8].1 > at[7].1, "the empty line, then the last");
+    assert!(at[11].0 > at[10].0, "a space at the end counts");
+}

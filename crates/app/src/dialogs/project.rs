@@ -5,7 +5,7 @@ use crate::settings::Memory;
 use crate::theme::{self, theme};
 use crate::widgets::{self as w, Combo, NumberField, number};
 use egui::{Align, Rect, Response, Sense, Stroke, StrokeKind, Ui, vec2};
-use qedit_core::{Color, Fps, Meta, Project, Prop, SeqId, Time, Unit, parse_time};
+use qedit_core::{Color, Fps, Meta, Project, Prop, SeqId, Time, Unit};
 use std::borrow::Cow;
 
 /// Shapes of the picture: name, ratio, what it is for.
@@ -242,7 +242,7 @@ impl Dialog for GoTo {
             r.request_focus();
         }
         w::note(ui, "A time, a frame number, or + and - for frames from here.");
-        let t: Option<Time> = parse_time(&self.0, app.fps(), app.playhead);
+        let t: Option<Time> = crate::panels::viewer::bar::position(&self.0, app.fps(), app.playhead);
         match buttons(ui, "Go", t.is_some(), &["Cancel"]) {
             Some(0) => {
                 app.seek(t.unwrap_or(app.playhead));
