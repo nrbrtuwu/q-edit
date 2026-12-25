@@ -30,7 +30,8 @@ pub struct Scopes {
     gpu: Gpu,
     count: wgpu::ComputePipeline,
     peak: wgpu::ComputePipeline,
-    draw: wgpu::RenderPipeline,
+    /// Waveform and parade, vectorscope, histogram.
+    draw: [wgpu::RenderPipeline; 3],
     numbers: wgpu::Buffer,
     drawn: HashMap<Scope, wgpu::Texture>,
 }
@@ -52,26 +53,28 @@ impl Scopes {
                 cache: None,
             })
         };
-        let draw = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("scope"),
-            layout: None,
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs_scope"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs_scope"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::TextureFormat::Rgba8Unorm.into())],
-            }),
-            multiview_mask: None,
-            cache: None,
+        let draw = ["fs_wave", "fs_vector", "fs_histogram"].map(|entry| {
+            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(entry),
+                layout: None,
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("vs_scope"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::TextureFormat::Rgba8Unorm.into())],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
         });
         let numbers = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("scope"),
@@ -135,7 +138,8 @@ impl Scopes {
             pass.dispatch_workgroups(1, 1, 1);
         }
         drop(pass);
-        let shown = bind(self.draw.get_bind_group_layout(0), &[entry(0, size), entry(3, numbers)]);
+        let draw = &self.draw[(what as usize).saturating_sub(1)];
+        let shown = bind(draw.get_bind_group_layout(0), &[entry(0, size), entry(3, numbers)]);
         let to = out.create_view(&Default::default());
         let ops = wgpu::Operations {
             load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
@@ -148,7 +152,7 @@ impl Scopes {
             color_attachments: &[Some(attachment)],
             ..Default::default()
         });
-        pass.set_pipeline(&self.draw);
+        pass.set_pipeline(draw);
         pass.set_bind_group(0, &shown, &[]);
         pass.draw(0..3, 0..1);
         drop(pass);

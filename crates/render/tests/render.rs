@@ -12,7 +12,9 @@ const BLACK: Px = [0, 0, 0, 255];
 
 fn renderer() -> MutexGuard<'static, Renderer> {
     static ONE: OnceLock<Mutex<Renderer>> = OnceLock::new();
-    let gpu = || qedit_render::Gpu::headless(None).expect("a graphics card");
+    // DX12=1 tests the other way to the graphics card
+    let backend = std::env::var("DX12").is_ok().then_some(wgpu::Backends::DX12);
+    let gpu = || qedit_render::Gpu::headless(backend).expect("a graphics card");
     ONE.get_or_init(|| Mutex::new(Renderer::new(&gpu()))).lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -660,4 +662,82 @@ fn scopes_measure() {
     assert!(parade.at(40, 128)[0] > parade.at(40, 128)[2] && parade.at(210, 128)[2] > parade.at(210, 128)[0]);
     assert!(lit(&draw(Scope::Vectorscope), 128, 128));
     assert!(lit(&draw(Scope::Histogram), 128, 200));
+}
+
+#[test]
+fn text_is_as_sharp_at_any_size() {
+    // the same title at sizes the text engine has a step for (1080p) and hasn't (900p)
+    let mut s = Stage::new(1920, 1080);
+    s.add(Source::Text(Box::new(Text { text: "Illinois hill".into(), size: 5.0, ..Text::default() })));
+    let steep = |h: u32| {
+        let i = s.draw_scene(&s.scene(2.0), h * 16 / 9, h);
+        let step = |x: usize, y: usize| i.at(x, y)[1].abs_diff(i.at(x + 1, y)[1]) as f64;
+        let steps = (0..i.h).flat_map(|y| (0..i.w - 1).map(move |x| (x, y))).map(|(x, y)| step(x, y));
+        // how much of all change happens in steps of more than half the range
+        let (mut large, mut all) = (0.0, 0.0);
+        steps.for_each(|v| {
+            all += v;
+            large += if v > 127.0 { v } else { 0.0 };
+        });
+        large / all
+    };
+    let (fits, between) = (steep(1080), steep(900));
+    assert!(between > fits * 0.8, "{between} instead of {fits}");
+}
+
+/// Mean colours of 16 x 9 fields.
+fn fields(i: &Image) -> Vec<[f64; 3]> {
+    let (fw, fh) = (i.w / 16, i.h / 9);
+    let mut sums = vec![[0.0; 3]; 16 * 9];
+    for (x, y, p) in i.pixels() {
+        (0..3).for_each(|c| sums[y / fh * 16 + x / fw][c] += p[c] as f64 / (fw * fh) as f64);
+    }
+    sums
+}
+
+#[test]
+fn a_small_viewer_shows_what_the_export_will_look_like() {
+    let mut s = Stage::new(1280, 720);
+    let wide = |x: u32, y: u32| photo(x / 4, y / 4);
+    let id = s.picture(1280, 720, wide);
+    let compare = |s: &Stage, now: &qedit_render::Scene, name: &str| {
+        let (large, small) = (fields(&s.draw_scene(now, 1280, 720)), fields(&s.draw_scene(now, 640, 360)));
+        let far = large.iter().zip(&small).flat_map(|(a, b)| (0..3).map(move |c| (a[c] - b[c]).abs()));
+        let (mut most, mut all) = (0f64, 0.0);
+        far.for_each(|d| (most, all) = (most.max(d), all + d));
+        let mean = all / (16.0 * 9.0 * 3.0);
+        assert!(mean < 1.5 && most < 14.0, "{name}: {mean:.2} off, at most {most:.1}");
+    };
+    for meta in EFFECTS.iter().filter(|m| !m.file) {
+        s.clip(id).effects.clear();
+        s.effect(id, meta.kind, &[]);
+        compare(&s, &s.scene(1.0), meta.name);
+    }
+    s.clip(id).effects.clear();
+    for p in [Prop::Sharpen, Prop::Vignette, Prop::Grain] {
+        s.clip(id).props = Props::default();
+        s.set(id, &[(p, 50.0)]);
+        compare(&s, &s.scene(1.0), p.meta().name);
+    }
+    s.clip(id).props = Props::default();
+    s.picture(1280, 720, |x, y| wide(y, x));
+    let mut next = s.p.seq_mut().video[1].clips.remove(0);
+    next.start = Time::from_secs(4.0);
+    let next = s.p.seq_mut().video[0].clips.push_mut(next);
+    next.trans_in =
+        Some(Transition { kind: TransitionKind::Spin, dur: Time::from_secs(1.0), ease: Ease::Linear });
+    let mut now = s.scene(4.4);
+    for (new, _, name) in TransitionKind::ALL {
+        let qedit_render::Item::Transition { kind, .. } = &mut now.items[0] else { panic!() };
+        *kind = *new;
+        compare(&s, &now, name);
+    }
+}
+
+#[test]
+fn can_work_on_another_thread() {
+    fn sent<T: Send>() {}
+    sent::<Renderer>();
+    sent::<Readback>();
+    sent::<Scopes>();
 }

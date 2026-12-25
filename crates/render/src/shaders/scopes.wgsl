@@ -9,7 +9,7 @@ struct Scope {
 }
 const COLS = 512u;     // most columns of a waveform
 const PEAKS = 1024u;   // of the histogram, behind its 4 x 256 numbers
-const REACH = 0.64;    // of the vectorscope, from its centre to its edge
+const REACH = 0.6;     // of the vectorscope, from its centre to its edge: just beyond pure green
 
 @group(0) @binding(0) var<uniform> s: Scope;
 @group(0) @binding(1) var picture: texture_2d<f32>;
@@ -107,86 +107,88 @@ fn over(a: vec4f, b: vec4f) -> vec4f {
     return a + b * (1.0 - a.a);
 }
 
+const GRID = vec4f(0.13);
+
+// Waveform (kind 0) and parade (kind 1). One function for each scope, and no constant arrays: the
+// compiler of Direct3D 12 gives up otherwise.
 @fragment
-fn fs_scope(@builtin(position) f: vec4f) -> @location(0) vec4f {
+fn fs_wave(@builtin(position) f: vec4f) -> @location(0) vec4f {
     let k = s.scale;
     let cols = columns();
-    let grid = vec4f(1.0) * 0.13;
-    var o = vec4f(0.0);
-    switch s.kind {
-        case 0u, 1u: {
-            let edge = 6.0 * k;
-            let y = 1.0 - (f.y - edge) / (s.out.y - 2.0 * edge);
-            for (var i = 0; i <= 4; i++) {
-                o = max(o, grid * line((y - f32(i) * 0.25) * (s.out.y - 2.0 * edge), k));
-            }
-            var part = 0u;
-            var x = f.x / s.out.x;
-            var ink = vec3f(0.86, 0.9, 0.88);
-            if s.kind == 1u {
-                part = min(u32(x * 3.0), 2u);
-                let gap = 4.0 * k * 3.0 / s.out.x;
-                x = (x * 3.0 - f32(part) - gap * 0.5) / (1.0 - gap);
-                ink = array<vec3f, 3>(vec3f(1.0, 0.36, 0.33), vec3f(0.36, 0.9, 0.45), vec3f(0.4, 0.62, 1.0))[part];
-            }
-            if x >= 0.0 && x <= 1.0 && y > -0.01 && y < 1.01 {
-                // as a share of all pixels of its columns
-                let wide = f32(cols.w) / s.out.x * select(1.0, 3.0, s.kind == 1u);
-                let f = vec2f(256.0 / (s.out.y - 2.0 * edge), wide);
-                let n = sum(part * COLS * 256u, vec2f(y * 255.0 + 0.5, x * f32(cols.w)), f, cols.w);
-                let t = 1.0 - exp(-n / (f32(cols.y * cols.z) * max(wide, 1.0)) * 24.0);
-                o = over(vec4f(ink * t, t), o);
-            }
-        }
-        case 2u: {
-            let half = min(s.out.x, s.out.y) * 0.5 - 3.0 * k;
-            let q = (f.xy - s.out * 0.5) / half * vec2f(1.0, -1.0);   // -1..1, blue to the right, red up
-            let r = length(q);
-            o = grid * max(line((r - 1.0) * half, k), step(r, 1.0) * max(line(q.x * half, k), line(q.y * half, k)));
-            // where 75 % red, magenta, blue, cyan, green and yellow lie
-            for (var i = 0; i < 6; i++) {
-                let c = 0.75 * array<vec3f, 6>(vec3f(1.0, 0.0, 0.0), vec3f(1.0, 0.0, 1.0), vec3f(0.0, 0.0, 1.0),
-                    vec3f(0.0, 1.0, 1.0), vec3f(0.0, 1.0, 0.0), vec3f(1.0, 1.0, 0.0))[i];
-                let l = luma(c);
-                let at = vec2f((c.b - l) / 1.8556, (c.r - l) / 1.5748) / REACH;
-                let e = abs(q - at) * half;
-                let box = line(max(e.x, e.y) - 6.0 * k, 1.2 * k);
-                o = max(o, vec4f(mix(vec3f(0.5), c / 0.75, 0.55), 1.0) * box * 0.75);
-            }
-            // skin of any shade lies along this line
-            let skin = vec2f(-0.5446, 0.8387);
-            let along = dot(q, skin);
-            let far = abs(q.x * skin.y - q.y * skin.x) * half;
-            o = max(o, vec4f(0.95, 0.78, 0.62, 1.0) * 0.42 * line(far, k) * step(0.0, along) * step(r, 1.0));
-            if r < 1.0 {
-                let n = sum(0u, (q * 0.5 + 0.5) * 256.0, vec2f(128.0 / half), 256u);
-                let t = 1.0 - exp(-n / f32(cols.x * cols.y) * 2600.0);
-                let c = q * REACH;
-                let red = 0.62 + 1.5748 * c.y;
-                let blue = 0.62 + 1.8556 * c.x;
-                let ink = clamp(vec3f(red, (0.62 - 0.2126 * red - 0.0722 * blue) / 0.7152, blue), vec3f(0.12), vec3f(1.0));
-                o = over(vec4f(ink * t, t), o);
-            }
-        }
-        default: {
-            let edge = 4.0 * k;
-            let x = (f.x / s.out.x) * 255.0;
-            let y = (s.out.y - edge - f.y) / (s.out.y - 2.0 * edge);
-            for (var i = 0; i <= 4; i++) {
-                o = max(o, grid * line(f.x - f32(i) * 0.25 * (s.out.x - 1.0) - 0.5, k));
-            }
-            let i = min(u32(x), 254u);
-            var c = vec3f(0.0);
-            for (var j = 0u; j < 3u; j++) {
-                let n = mix(f32(counted[j * 256u + i]), f32(counted[j * 256u + i + 1u]), fract(x));
-                let high = sqrt(n / f32(counted[PEAKS + j])) * 0.94;
-                c[j] = clamp((high - y) * s.out.y + 0.5, 0.0, 1.0);
-            }
-            let some = max(c.r, max(c.g, c.b));
-            let every = min(c.r, min(c.g, c.b));
-            let ink = c * vec3f(0.86, 0.72, 0.95) * mix(0.75, 0.72, every);
-            o = over(vec4f(ink * step(0.0, y), some * 0.8 * step(0.0, y)), o);
-        }
+    let edge = 6.0 * k;
+    let high = s.out.y - 2.0 * edge;
+    let y = 1.0 - (f.y - edge) / high;
+    var o = GRID * line((y * 4.0 - round(clamp(y * 4.0, 0.0, 4.0))) * 0.25 * high, k);
+    var part = 0u;
+    var x = f.x / s.out.x;
+    var ink = vec3f(0.86, 0.9, 0.88);
+    var parts = 1.0;
+    if s.kind == 1u {
+        parts = 3.0;
+        part = min(u32(x * 3.0), 2u);
+        let gap = 4.0 * k * 3.0 / s.out.x;
+        x = (x * 3.0 - f32(part) - gap * 0.5) / (1.0 - gap);
+        ink = select(select(vec3f(0.4, 0.62, 1.0), vec3f(0.36, 0.9, 0.45), part == 1u), vec3f(1.0, 0.36, 0.33), part == 0u);
+    }
+    if x >= 0.0 && x <= 1.0 && y > -0.01 && y < 1.01 {
+        // as a share of all pixels of its columns
+        let wide = f32(cols.w) / s.out.x * parts;
+        let n = sum(part * COLS * 256u, vec2f(y * 255.0 + 0.5, x * f32(cols.w)), vec2f(256.0 / high, wide), cols.w);
+        let t = 1.0 - exp(-n / (f32(cols.y * cols.z) * max(wide, 1.0)) * 45.0);
+        o = over(vec4f(ink * t, t), o);
     }
     return o;
+}
+
+@fragment
+fn fs_vector(@builtin(position) f: vec4f) -> @location(0) vec4f {
+    let k = s.scale;
+    let cols = columns();
+    let half = min(s.out.x, s.out.y) * 0.5 - 3.0 * k;
+    let q = (f.xy - s.out * 0.5) / half * vec2f(1.0, -1.0);   // -1..1, blue to the right, red up
+    let r = length(q);
+    var o = GRID * max(line((r - 1.0) * half, k), step(r, 1.0) * max(line(q.x * half, k), line(q.y * half, k)));
+    // where 75 % blue, green, cyan, red, magenta and yellow lie
+    for (var i = 1u; i < 7u; i++) {
+        let c = vec3f(f32(i >> 2u), f32((i >> 1u) & 1u), f32(i & 1u));
+        let l = 0.75 * luma(c);
+        let at = vec2f((0.75 * c.b - l) / 1.8556, (0.75 * c.r - l) / 1.5748) / REACH;
+        let e = abs(q - at) * half;
+        let box = line(max(e.x, e.y) - 6.0 * k, 1.2 * k);
+        o = max(o, vec4f(mix(vec3f(0.5), c, 0.55), 1.0) * box * 0.75);
+    }
+    // skin of any shade lies along this line
+    let skin = vec2f(-0.5446, 0.8387);
+    let far = abs(q.x * skin.y - q.y * skin.x) * half;
+    o = max(o, vec4f(0.95, 0.78, 0.62, 1.0) * 0.42 * line(far, k) * step(0.0, dot(q, skin)) * step(r, 1.0));
+    if r < 1.0 {
+        let n = sum(0u, (q * 0.5 + 0.5) * 256.0, vec2f(128.0 / half), 256u);
+        let t = 1.0 - exp(-n / f32(cols.x * cols.y) * 2600.0);
+        let red = 0.62 + 1.5748 * q.y * REACH;
+        let blue = 0.62 + 1.8556 * q.x * REACH;
+        let ink = clamp(vec3f(red, (0.62 - 0.2126 * red - 0.0722 * blue) / 0.7152, blue), vec3f(0.12), vec3f(1.0));
+        o = over(vec4f(ink * t, t), o);
+    }
+    return o;
+}
+
+// How much of a pixel is under the curve of a channel.
+fn under(j: u32, x: f32, y: f32) -> f32 {
+    let i = min(u32(x), 254u);
+    let n = mix(f32(counted[j * 256u + i]), f32(counted[j * 256u + i + 1u]), x - f32(i));
+    let high = sqrt(n / f32(counted[PEAKS + j])) * 0.94;
+    return clamp((high - y) * s.out.y + 0.5, 0.0, 1.0) * step(0.0, y);
+}
+
+@fragment
+fn fs_histogram(@builtin(position) f: vec4f) -> @location(0) vec4f {
+    let k = s.scale;
+    let edge = 4.0 * k;
+    let x = f.x / s.out.x;
+    let y = (s.out.y - edge - f.y) / (s.out.y - 2.0 * edge);
+    let o = GRID * line((x * 4.0 - round(x * 4.0)) * 0.25 * s.out.x, k);
+    let c = vec3f(under(0u, x * 255.0, y), under(1u, x * 255.0, y), under(2u, x * 255.0, y));
+    // where all three are it is grey
+    let ink = c.r * vec3f(0.5, 0.14, 0.14) + c.g * vec3f(0.1, 0.4, 0.14) + c.b * vec3f(0.12, 0.2, 0.52);
+    return over(vec4f(ink, max(c.r, max(c.g, c.b)) * 0.8), o);
 }

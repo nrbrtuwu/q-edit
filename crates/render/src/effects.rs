@@ -199,7 +199,7 @@ impl Renderer {
                 self.work.pass(Pipe::Bright, &mut bright, &[&c.view()], &n);
                 let near = self.blurred(&bright, v[1] * u * 0.14);
                 let wide = self.blur(bright, v[1] * u * 0.5);
-                let out = self.step(Pipe::Glow, c, &[&near, &wide], time, &[[part[0], 0.0, 0.0, 0.0]]);
+                let out = self.step(Pipe::Glow, c, &[&near, &wide], time, &[[part[0], part[2], 0.0, 0.0]]);
                 self.work.give(near);
                 self.work.give(wide);
                 out

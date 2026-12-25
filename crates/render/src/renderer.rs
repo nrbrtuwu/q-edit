@@ -341,7 +341,7 @@ impl Draw {
         if grain > 0.0 {
             self.flags |= GRAIN;
             // grains smaller than a pixel would even out
-            self.lift[3] = grain / 100.0 * 0.16 * (self.unit * 1.5).clamp(0.4, 1.0);
+            self.lift[3] = grain / 100.0 * 0.1 * (self.unit * 1.5).clamp(0.4, 1.0);
             self.seed = (GRAIN_FPS.frame(Time::from_secs(l.time)) % 65536) as f32;
         }
     }
@@ -651,7 +651,7 @@ impl Renderer {
     }
 
     /// A canvas for a part of a layer, and its texels per layer pixel: 1, or less when the part is
-    /// much larger than the output. Its texels lie on pixels of `to` when the layer isn't turned.
+    /// much larger than the output and than 4K. Its texels lie on pixels of `to` when the layer isn't turned.
     fn region(&mut self, a: Area, spot: &Spot, to: &Canvas, unit: f64, open: bool) -> Option<(Canvas, f64)> {
         if a.empty() {
             return None;
@@ -667,7 +667,7 @@ impl Renderer {
             }
         };
         let (w, h) = (a.r - a.l, a.b - a.t);
-        let most = 1.7 * to.w as f64 * to.h as f64 + 250_000.0;
+        let most = (1.7 * to.w as f64 * to.h as f64).max(3840.0 * 2160.0);
         let k = (most / (w * h)).sqrt().min(self.work.max() as f64 / w.max(h)).min(1.0);
         let mut c = self.work.canvas((w * k).ceil() as u32, (h * k).ceil() as u32);
         c.at = (a.l * k, a.t * k);
@@ -705,10 +705,23 @@ impl Renderer {
             }
             Content::Text { text, source, clip } => {
                 let want = cx.view.unit() * l.motion.scale.0.abs().max(l.motion.scale.1.abs());
-                // the text engine works in these steps; the rest is scaled here
-                let k = 1.02f64.powi((want.clamp(0.01, 40.0).ln() / 1.02f64.ln()).round() as i32);
+                // The text engine works in steps of 2 %. When none fits, one twice as large, made smaller
+                // here, is as sharp as text of the right size.
+                let step = |k: f64| 1.02f64.powi((k.clamp(0.01, 40.0).ln() / 1.02f64.ln()).round() as i32);
+                let mut k = step(want);
+                let fits = (k / want - 1.0).abs() < 2e-4;
+                if !fits {
+                    k = step(want * 2.0);
+                }
                 let frame = (cx.frame.0 as u32, cx.frame.1 as u32);
-                let p = text_engine().picture(text, *source, *clip, frame, k);
+                let p = loop {
+                    let p = text_engine().picture(text, *source, *clip, frame, k);
+                    let long = p.width.max(p.height);
+                    if long <= self.work.max() {
+                        break p;
+                    }
+                    k = step(k * 0.95 * self.work.max() as f64 / long as f64);
+                };
                 if p.width == 0 || p.height == 0 || p.size.0 <= 0.0 || p.size.1 <= 0.0 {
                     return None;
                 }
@@ -720,7 +733,7 @@ impl Renderer {
                 };
                 let (x0, x1) = side(p.x, p.width, one.0, l.flip.0);
                 let (y0, y1) = side(p.y, p.height, one.1, l.flip.1);
-                if l.still && !spot.turned {
+                if l.still && fits && !spot.turned {
                     spot.x += (spot.x + x0).round() - (spot.x + x0);
                     spot.y += (spot.y + y0).round() - (spot.y + y0);
                 }
@@ -886,7 +899,33 @@ impl Renderer {
     fn frame(&mut self, f: &Frame) -> Key {
         let key = Key::Frame(f.id);
         let form = if f.layout == Layout::Yuv420 { Form::Yuv } else { Form::Straight };
-        self.upload(key, form, f.width, f.height, &f.data);
+        let most = self.work.max();
+        if f.width.max(f.height) <= most {
+            self.upload(key, form, f.width, f.height, &f.data);
+        } else if !self.uploads.contains_key(&key) {
+            // larger than the card can: every second (third, ...) pixel
+            let n = f.width.max(f.height).div_ceil(most);
+            let (w, h) = (f.width / n, f.height / n);
+            let mut small = Vec::with_capacity(Frame::bytes(w, h, f.layout));
+            let mut plane = |from: usize, row: usize, w: u32, h: u32, size: usize| {
+                for y in 0..h as usize {
+                    for x in 0..w as usize {
+                        let at = from + (y * row + x) * n as usize * size;
+                        small.extend_from_slice(&f.data[at..at + size]);
+                    }
+                }
+            };
+            if form == Form::Yuv {
+                let (row, all) = (f.width.div_ceil(2) as usize, (f.width * f.height) as usize);
+                let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+                plane(0, f.width as usize, w, h, 1);
+                plane(all, row, cw, ch, 1);
+                plane(all + row * f.height.div_ceil(2) as usize, row, cw, ch, 1);
+            } else {
+                plane(0, f.width as usize, w, h, 4);
+            }
+            self.upload(key, form, w, h, &small);
+        }
         key
     }
 

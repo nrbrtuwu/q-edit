@@ -115,17 +115,26 @@ fn curve(v: f32) -> f32 {
     x += 9.48 * z * q * (z * z * high * select(0.2, 0.1, high > 0.0) + q * q * low * select(0.1, 0.2, low > 0.0));
     let c = d.tone.y;
     const MID = 0.45;
-    if c > 0.0 {
-        let k = 1.0 + 1.2 * c;
+    if c != 0.0 {
+        let k = select(1.0 / (1.0 - 0.8 * c), 1.0 + 0.8 * c, c > 0.0);
+        let flat = MID + (x - MID) * (1.0 + 0.45 * c);
         if x < MID {
             x = MID * pow(max(x, 0.0) / MID, k);
         } else {
             x = 1.0 - (1.0 - MID) * pow(max(1.0 - x, 0.0) / (1.0 - MID), k);
         }
-    } else if c < 0.0 {
-        x = MID + (x - MID) * (1.0 + 0.65 * c);
+        // less contrast: half of it as a haze, which also lifts the blacks
+        x = select(x, mix(x, flat, 0.5), c < 0.0);
     }
     return x;
+}
+
+// How many times stronger a colour can get at this brightness until a channel is black or white.
+// q: its distance from grey
+fn room(l: f32, q: vec3f) -> f32 {
+    let hi = max(q.r, max(q.g, q.b));
+    let lo = min(q.r, min(q.g, q.b));
+    return min((1.0 - min(l, 1.0)) / max(hi, 1e-5), max(l, 0.0) / max(-lo, 1e-5));
 }
 
 fn grade(rgb: vec3f) -> vec3f {
@@ -140,7 +149,13 @@ fn grade(rgb: vec3f) -> vec3f {
         let lo = min(c.r, min(c.g, c.b));
         let a = curve(lo);
         if hi - lo > 1e-5 {
-            c = a + (c - lo) * (curve(hi) - a) / (hi - lo);
+            let b = curve(hi);
+            c = a + (c - lo) * (b - a) / (hi - lo);
+            // half of what this does to the saturation is taken back: lifted shadows don't turn
+            // grey, contrast doesn't make colours glaring
+            let change = (hi - lo) / max(hi, 1e-4) * max(b, 1e-4) / max(b - a, 1e-4);
+            let l = luma(c);
+            c = l + (c - l) * clamp(sqrt(change), 0.5, clamp(room(l, c - l), 1.0, 1.8));
         } else {
             c = vec3f(a);
         }
@@ -157,8 +172,7 @@ fn grade(rgb: vec3f) -> vec3f {
         }
         let hi = max(q.r, max(q.g, q.b));
         let lo = min(q.r, min(q.g, q.b));
-        // as much as fits between black and white at this brightness
-        let room = min((1.0 - min(l, 1.0)) / max(hi, 1e-5), max(l, 0.0) / max(-lo, 1e-5));
+        let most = room(l, q);
         var k = d.chroma.x;
         let v = d.chroma.y;
         if v > 0.0 {
@@ -171,10 +185,10 @@ fn grade(rgb: vec3f) -> vec3f {
             k *= 1.0 + 0.85 * v;
         }
         if k > 1.0 {
-            let more = max(room - 1.0, 0.0);
+            let more = max(most - 1.0, 0.0);
             k = 1.0 + more * (1.0 - exp(-(k - 1.0) / max(more, 1e-4)));
         }
-        c = l + q * min(k, max(room, 0.0));
+        c = l + q * min(k, max(most, 0.0));
     }
     return c;
 }
@@ -241,7 +255,7 @@ fn fs_draw(v: V) -> @location(0) vec4f {
             if f > 0.0 {
                 rgb *= 1.0 - f;
             } else {
-                rgb = 1.0 - (1.0 - rgb) * (1.0 + f);
+                rgb = 1.0 - (1.0 - rgb) * (1.0 + 0.7 * f);
             }
         }
         if has(GRAIN) {

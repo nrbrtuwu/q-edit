@@ -84,20 +84,25 @@ fn fs_squares(@builtin(position) f: vec4f) -> @location(0) vec4f {
 
 // ---- light
 
-// p[0].x = how bright something must be to shine
-@fragment
-fn fs_bright(@builtin(position) f: vec4f) -> @location(0) vec4f {
-    let c = here(f.xy);
-    let k = smoothstep(u.p[0].x - 0.12, u.p[0].x + 0.28, max(c.r, max(c.g, c.b)));
+fn shine(c: vec4f, least: f32) -> vec4f {
+    let k = smoothstep(least - 0.08, least + 0.32, max(c.r, max(c.g, c.b)));
     return c * k * k;
 }
 
-// t1, t2: the light close to its source and far around it
+// p[0].x = how bright something must be to shine
+@fragment
+fn fs_bright(@builtin(position) f: vec4f) -> @location(0) vec4f {
+    return shine(here(f.xy), u.p[0].x);
+}
+
+// t1, t2: the light close to its source and far around it; p[0] = amount, the number above
 @fragment
 fn fs_glow(@builtin(position) f: vec4f) -> @location(0) vec4f {
     let c = here(f.xy);
-    let g = tap(t1, f.xy, u.size).rgb * 0.45 + tap(t2, f.xy, u.size).rgb * 0.75;
-    let l = 1.0 - exp(-1.5 * u.p[0].x * g);
+    // what shines itself gets little of it: light spreads into the dark, but clouds keep their shape
+    let light = tap(t1, f.xy, u.size).rgb * 0.9 + tap(t2, f.xy, u.size).rgb * 1.5;
+    let g = max(light - 1.8 * shine(c, u.p[0].y).rgb, vec3f(0.0));
+    let l = 1.0 - exp(-u.p[0].x * g);
     let a = c.a + max(l.r, max(l.g, l.b)) * (1.0 - c.a);
     return vec4f(c.rgb + l * (1.0 - clamp(c.rgb, vec3f(0.0), vec3f(1.0))), a);
 }
@@ -110,17 +115,21 @@ fn fs_leak(@builtin(position) f: vec4f) -> @location(0) vec4f {
     let x = (f.xy + u.at) / max(u.pic.y, 1.0);
     let t = u.time * u.p[0].y * 1.6 + 1.0;
     let k = u.p[1].rgb;
-    let hot = mix(k, vec3f(1.0, 0.9, 0.6), 0.6);
-    let deep = k * vec3f(1.0, 0.5, 0.75);
-    let a = x - vec2f(-wide * (1.0 + 0.25 * sin(t * 0.7)), 0.35 * sin(t * 0.53));
-    let b = x - vec2f(wide * (1.02 + 0.2 * cos(t * 0.41)), 0.4 * cos(t * 0.37 + 1.0));
+    let hot = mix(k, vec3f(1.0, 0.92, 0.6), 0.65);
+    let deep = k * vec3f(1.0, 0.55, 0.3);
+    // both are higher than wide, like light through a gap of the camera's back
+    let a = (x - vec2f(-wide * (1.05 + 0.2 * sin(t * 0.7)), 0.35 * sin(t * 0.53))) * vec2f(1.35, 0.8);
+    let b = (x - vec2f(wide * (1.1 + 0.2 * cos(t * 0.41)), 0.4 * cos(t * 0.37 + 1.0))) * vec2f(1.2, 0.7);
     let turn = 0.5 + 0.25 * sin(t * 0.3);
-    let s = dot(x, vec2f(cos(turn), sin(turn))) - wide * 1.3 * sin(t * 0.45 + 0.6);
-    var l = k * 0.95 * exp(-dot(a, a) * 5.0) + hot * 0.55 * exp(-dot(a, a) * 16.0);
-    l += deep * 0.9 * exp(-dot(b, b) * 6.0) + k * 0.35 * exp(-dot(b, b) * 20.0);
-    l += hot * 0.3 * exp(-s * s * 60.0) + deep * 0.25 * exp(-s * s * 9.0);
-    l = 1.0 - exp(-1.35 * u.p[0].x * (1.0 + 0.08 * sin(t * 3.3)) * l);
-    return vec4f(c.rgb + l * max(c.a - c.rgb, vec3f(0.0)), c.a);
+    let s = dot(x, vec2f(cos(turn), sin(turn))) - wide * 1.2 * sin(t * 0.45 + 0.9);
+    let r = vec2f(dot(a, a), dot(b, b));
+    var l = deep * 1.5 * exp(-r.x * 1.8) + k * 1.4 * exp(-r.x * 4.5) + hot * 1.5 * exp(-r.x * 14.0);
+    l += deep * 1.3 * exp(-r.y * 2.2) + k * 0.9 * exp(-r.y * 6.0) + hot * 0.7 * exp(-r.y * 18.0);
+    l += deep * 0.3 * exp(-s * s * 7.0) + hot * 0.22 * exp(-s * s * 45.0);
+    l = 1.0 - exp(-1.05 * u.p[0].x * (1.0 + 0.08 * sin(t * 3.3)) * l);
+    // it covers some of what is under it, or orange over a blue sky would be pink
+    let under = c.rgb * (1.0 - 0.45 * l.r * (vec3f(1.0) - k));
+    return vec4f(under + l * max(c.a - under, vec3f(0.0)), c.a);
 }
 
 // ---- colour
@@ -279,11 +288,12 @@ fn fs_glitch(@builtin(position) f: vec4f) -> @location(0) vec4f {
     }
     let x = f.xy + vec2f(shift * g * u.pic.x, 0.0);
     var c = split(x, vec2f(g * 18.0 * u.unit * (0.4 + rand(now, 8, 8).x), 0.0));
-    // a few blocks with the wrong colours
-    let cell = vec2i(floor(q / (u.unit * vec2f(150.0, 26.0))));
-    let r = rand(cell.x, cell.y, now + 51);
-    if r.x < 0.05 * g {
-        c = vec4f(mix(c.gbr, vec3f(c.a) - c.rgb, step(0.5, r.y)), c.a);
+    // a few blocks from somewhere else, some with their colours mixed up
+    let row = i32(floor(y / 24.0));
+    let r = rand(i32(floor(q.x / u.unit / 90.0 + rand(row, now, 21).x)), row, now + 51);
+    if r.x < 0.06 * g {
+        let o = split(x + vec2f((r.y - 0.5) * 0.4 * u.pic.x, (r.z - 0.5) * 0.3 * u.pic.y), vec2f(14.0 * u.unit, 0.0));
+        c = vec4f(select(o.rgb, mix(o.rgb, o.brg, 0.5), r.z > 0.75), o.a);
     }
     // and lines of noise
     let line = rand(i32(floor(y / 3.0)), now, 77);
@@ -319,13 +329,22 @@ fn fs_tube(@builtin(position) f: vec4f) -> @location(0) vec4f {
     return vec4f(c.rgb * k * glass, c.a);
 }
 
-// How much ink there is at x: dots on a turned grid that grow and flow into each other.
+// How much of a pixel is ink: dots on a turned grid that grow and flow into each other.
 fn ink(x: vec2f, turn: f32, cell: f32, want: f32) -> f32 {
     let a = radians(turn);
-    let q = vec2f(cos(a) * x.x + sin(a) * x.y, cos(a) * x.y - sin(a) * x.x) * 2.0 * PI / cell;
-    let s = 0.5 - 0.25 * (cos(q.x) + cos(q.y));   // 0 in the middle of a dot
-    let edge = min(2.4 / cell, 0.6);
-    return clamp((want * (1.0 + edge) - 0.5 * edge - s) / edge + 0.5, 0.0, 1.0);
+    let step_ = 2.0 * PI / cell;
+    // the height up to which the dots cover as much of the paper as wanted
+    let low = 0.5 - 0.5 * pow(1.0 - 2.0 * min(want, 1.0 - want), 1.571);
+    let high = select(low, 1.0 - low, want > 0.5);
+    var sum = 0.0;
+    for (var i = 0; i < 4; i++) {   // four points of the pixel
+        let p = x + vec2f(f32(i & 1) - 0.5, f32(i >> 1) - 0.5) * 0.5;
+        let q = vec2f(cos(a) * p.x + sin(a) * p.y, cos(a) * p.y - sin(a) * p.x) * step_;
+        let s = 0.5 - 0.25 * (cos(q.x) + cos(q.y));   // 0 in the middle of a dot
+        let slope = 0.25 * step_ * max(length(sin(q)), 0.25);
+        sum += 0.25 * clamp((high - s) / slope + 0.5, 0.0, 1.0);
+    }
+    return mix(sum * smoothstep(0.0, 0.04, want), 1.0, smoothstep(0.96, 1.0, want));
 }
 
 // Four inks on white paper. t1: the picture with only what a dot can show; p[0] = size, amount
@@ -335,7 +354,7 @@ fn fs_dots(@builtin(position) f: vec4f) -> @location(0) vec4f {
     let m = tap(t1, f.xy, u.size);
     let want = 1.0 - clamp(m.rgb / max(m.a, 1e-5), vec3f(0.0), vec3f(1.0));
     let least = min(want.r, min(want.g, want.b));
-    let black = least * least;
+    let black = least * smoothstep(0.2, 0.8, least);   // none on skin, much in the dark
     let cmy = (want - black) / max(1.0 - black, 1e-4);
     let x = f.xy + u.at;
     let s = u.p[0].x;

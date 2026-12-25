@@ -1,5 +1,8 @@
 //! All effects, transitions, colour settings and blend modes on one labelled picture, to look at:
 //! `cargo run --release -p qedit-render --example sheet -- out.png first.mp4 second.mp4 [logo.png]`
+//!
+//! PART=effects, transitions, colour or blend draws only these, ONLY=Glow,Hue only those whose label
+//! begins like this.
 use qedit_core::*;
 use qedit_media::{Frame, Layout, tools};
 use qedit_render::{Gpu, Need, Renderer, Scene, Scope, Scopes, read_rgba, scene, text_engine};
@@ -91,7 +94,10 @@ impl Sheet {
         s.view = Rect { x: 960.0 - w / 2.0, y: 620.0 - h / 2.0, w, h };
         self.draw(&format!("{name}, 1:1"), &s);
     }
-    fn write(&self, path: &str) {
+    fn write(&mut self, path: &str) {
+        if let Ok(only) = std::env::var("ONLY") {
+            self.cells.retain(|(name, _)| only.split(',').any(|o| name.starts_with(o)));
+        }
         let (w, h) = (CELL.0 + GAP, CELL.1 + LABEL + GAP);
         let (all_w, all_h) = (w * COLUMNS + GAP, h * self.cells.len().div_ceil(COLUMNS) + GAP);
         let mut all: Vec<u8> = [24, 25, 28, 255].repeat(all_w * all_h);
