@@ -71,7 +71,7 @@ fn pictures() {
         s.app().sel.clips.only(id);
         settle(&mut s);
         s.picture(name);
-        assert!(!s.app().ctx.has_requested_repaint(), "the workspace comes to rest");
+        assert!(s.harness().try_run().is_ok(), "the workspace comes to rest");
         s.click("Looks");
         settle(&mut s);
         s.picture(&format!("{name}-looks"));

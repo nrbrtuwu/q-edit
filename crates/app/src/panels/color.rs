@@ -387,6 +387,9 @@ const WHEELS: [(&str, Prop, [Prop; 3]); 3] = [
     ("Gain", Prop::GainY, [Prop::GainR, Prop::GainG, Prop::GainB]),
 ];
 
+/// Narrowest column of a wheel.
+const COLUMN: f32 = 156.0;
+
 fn wheel(app: &mut App, ui: &mut Ui, id: ClipId, k: usize, side: f32) {
     let (name, master, channels) = WHEELS[k];
     let Some(c) = app.ed.project().seq().clip(id) else { return };
@@ -394,9 +397,11 @@ fn wheel(app: &mut App, ui: &mut Ui, id: ClipId, k: usize, side: f32) {
     let rgb = channels.map(|p| c.props.at(p, src));
     let mut light = c.props.at(master, src);
     ui.vertical(|ui| {
-        ui.set_width(side);
+        // wide enough for the three numbers under a small disc
+        let column = side.max(COLUMN);
+        ui.set_width(column);
         ui.vertical_centered(|ui| ui.label(egui::RichText::new(name).font(theme::bold(12.5))));
-        let r = wheels::disc(ui, &format!("{name} wheel"), side, rgb);
+        let r = ui.vertical_centered(|ui| wheels::disc(ui, &format!("{name} wheel"), side, rgb)).inner;
         let ids = targets(app);
         let at = app.playhead;
         let set = |p: &mut Project, rgb: [f64; 3]| {
@@ -428,12 +433,12 @@ fn wheel(app: &mut App, ui: &mut Ui, id: ClipId, k: usize, side: f32) {
                 app.ed.end();
             }
         }
-        let e = w::slider_bar(ui, &mut light, master.meta(), side);
+        let e = w::slider_bar(ui, &mut light, master.meta(), column);
         app.change(&e, &format!("Change {}", name.to_lowercase()), |p| put(p, &ids, at, &[(master, light)]));
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             for (channel, mut v) in channels.into_iter().zip(rgb) {
-                let e = w::NumberField::new(&mut v, channel.meta()).width((side - 4.0) / 3.0).show(ui);
+                let e = w::NumberField::new(&mut v, channel.meta()).width((column - 4.0) / 3.0).show(ui);
                 app.change(&e, &format!("Change {}", name.to_lowercase()), |p| put(p, &ids, at, &[(channel, v)]));
             }
         });
@@ -537,11 +542,12 @@ fn grade_page(app: &mut App, ui: &mut Ui, id: ClipId) {
     // wheels beside the sliders when there is room, else above them
     let beside = width > 720.0;
     let room = if beside { width - 320.0 } else { width };
-    let side = ((room - 48.0) / 3.0).clamp(84.0, 170.0).min((ui.available_height() - 74.0).max(84.0));
+    let side = ((room - 48.0) / 3.0).clamp(72.0, 170.0).min((ui.available_height() - 96.0).max(72.0));
+    let column = side.max(COLUMN);
     let all_wheels = |app: &mut App, ui: &mut Ui| {
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 16.0;
-            ui.add_space(((room - 3.0 * side - 32.0) / 2.0 - 8.0).max(0.0));
+            ui.add_space(((room - 3.0 * column - 32.0) / 2.0 - 8.0).max(0.0));
             for k in 0..3 {
                 wheel(app, ui, id, k, side);
             }
@@ -834,7 +840,7 @@ pub const CMDS: &[Cmd] = &[
         help: "Puts this clip's colours on the one after it and goes there.",
         menu: "Clip/Colour",
         at: 602,
-        keys: &["Ctrl+Alt+N"],
+        keys: &["Ctrl+Shift+Alt+N"],
         on: |app| has_clip(app) && current(app).and_then(|id| next_clip(app, id)).is_some(),
         run: |app| {
             let Some(id) = current(app) else { return };
