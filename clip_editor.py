@@ -8,20 +8,7 @@ Needs:  Python 3, FFmpeg on PATH (ffplay too, for preview sound), Pillow, tkinte
         pip install pillow tkinterdnd2
 Run:    python clip_editor.py
 
-Shortcuts:
-  Ctrl+N        new project (blank or from a template)
-  Ctrl+O        open a project, or start one from a video
-  Ctrl+S        save project   (Ctrl+Shift+S: save as)
-  Space         play / pause
-  Left/Right    step 1 s   (hold Shift for 5 s)
-  I / O         mark in / out at the playhead (export and loop range)
-  Home / End    jump to in / out
-  Ctrl+B        split clips at the playhead
-  T             add text at the playhead
-  Ctrl+C / X / V  copy / cut / paste clips (paste goes in at the playhead)
-  Del           delete selected clips   (Shift+Del: ripple delete, closes the gap)
-  Ctrl+Z / Y    undo / redo
-  Ctrl+wheel    zoom timeline   (wheel scrolls it)
+Shortcuts: Help > Keyboard shortcuts (F1), listed in App.shortcuts().
 """
 
 import copy
@@ -369,6 +356,16 @@ def fmt_time(t):
     m, s = divmod(max(t, 0), 60)
     h, m = divmod(int(m), 60)
     return f"{h}:{m:02d}:{s:05.2f}" if h else f"{m}:{s:05.2f}"
+
+
+def parse_time(text, now=0.0):
+    """'1:02:03.5', '2:03', '83' or '83,5' -> seconds; '+5' / '-5' = from now. None if it isn't a
+    time."""
+    m = re.fullmatch(r"\s*([+-]?)(?:(?:(\d+):)?(\d+):)?(\d+(?:[.,]\d*)?)\s*", text)
+    if not m:
+        return None
+    t = int(m[2] or 0) * 3600 + int(m[3] or 0) * 60 + float(m[4].replace(",", "."))
+    return max(0.0, now + (t if m[1] == "+" else -t) if m[1] else t)
 
 
 def probe(path):
@@ -1631,6 +1628,40 @@ class CaptionDialog(tk.Toplevel):
                                 WHISPER_MODELS[choice["model"]][0], CAPTION_LENGTHS[choice["length"]])
 
 
+class ShortcutsDialog(tk.Toplevel):
+    """Help > Keyboard shortcuts: App.shortcuts() in two columns."""
+
+    def __init__(self, app):
+        super().__init__(app.root)
+        self.title("Keyboard shortcuts")
+        self.configure(bg=BG)
+        self.transient(app.root)
+        self.resizable(False, False)
+        body = ttk.Frame(self, padding=(20, 14, 20, 16))
+        body.pack(fill="both", expand=True)
+        groups = app.shortcuts()
+        for col, part in enumerate((groups[:1] + groups[2:4], groups[1:2] + groups[4:])):
+            side = ttk.Frame(body)
+            side.grid(row=0, column=col, sticky="n", padx=(0 if col == 0 else 36, 0))
+            r = 0
+            for title, rows in part:
+                ttk.Label(side, text=title, style="Head.TLabel").grid(
+                    row=r, column=0, columnspan=2, sticky="w", pady=(12 if r else 0, 4))
+                r += 1
+                for keys, text, _ in rows:
+                    if text:
+                        ttk.Label(side, text=keys, font=("Segoe UI Semibold", 9)).grid(
+                            row=r, column=0, sticky="w", padx=(0, 18), pady=1)
+                        ttk.Label(side, text=text, style="Muted.TLabel", font=SMALL_FONT).grid(
+                            row=r, column=1, sticky="w", pady=1)
+                        r += 1
+        self.bind("<Escape>", lambda e: self.destroy())
+        self.bind("<F1>", lambda e: self.destroy())
+        dark_titlebar(self)
+        center_on(self, app.root)
+        self.focus_set()
+
+
 def ask_resolution(parent, initial):
     """Small dialog: a resolution from RESOLUTIONS or typed. (w, h) or None."""
     win = tk.Toplevel(parent)
@@ -1872,6 +1903,7 @@ class App:
         self.drop = None   # files being dragged in from Explorer: {"key", "paths", "target"}
         self.tl_job = None   # pending draw_timeline_soon()
         self.clipboard = []   # copied clips, start relative to the earliest one
+        self.nudged = None    # ((selection, undo steps), time) of the last nudge
         self.thumbs, self.peaks, self.tiles = {}, {}, {}   # timeline filmstrips and waveforms
         self.crop = [0.0, 0.0, 0.0, 0.0]
         self.frame = self.frame_photo = self.photo_key = None
@@ -1990,10 +2022,14 @@ class App:
                       ("Add text", "T", self.add_text),
                       ("Auto captions…", "", self.auto_captions), None,
                       ("Split at playhead", "Ctrl+B", self.split),
+                      ("Trim start to playhead", "Q", lambda: self.trim_to_playhead("left")),
+                      ("Trim end to playhead", "W", lambda: self.trim_to_playhead("right")),
+                      ("Duplicate", "Ctrl+D", self.duplicate),
                       ("Delete", "Del", self.delete_sel),
                       ("Ripple delete", "Shift+Del", lambda: self.delete_sel(True)),
                       ("Link / unlink clips", "", self.toggle_link), None,
                       ("Select all", "Ctrl+A", lambda: self.select(c["id"] for c in self.clips)),
+                      ("Select from playhead on", "Ctrl+Shift+A", self.select_after),
                       ("Deselect", "Esc", lambda: self.select(set())), None,
                       ("Mark in", "I", self.set_start), ("Mark out", "O", self.set_end),
                       ("Clear marks", "", self.clear_marks)])
@@ -2004,9 +2040,10 @@ class App:
                           ("Zoom to fit", "Shift+Z", self.zoom_fit), None,
                           ("Project resolution…", "", self.change_resolution), None,
                           ("check", "Snapping", "N", self.snap),
+                          ("check", "Ripple all tracks", "", self.ripple_all, self.save_ripple),
                           ("check", "Loop playback", "", self.loop),
                           ("check", "Mute preview", "", self.mute, self.restart_if_playing)])
-        menu("Help", [("Keyboard shortcuts", "", self.show_shortcuts)])
+        menu("Help", [("Keyboard shortcuts", "F1", self.show_shortcuts)])
 
         self.export_btn = self.btn(bar, "Export", self.export, style="Small.Accent.TButton",
                                    tip="Export video  (Ctrl+E)")
@@ -2025,14 +2062,18 @@ class App:
         cb.bind("<<ComboboxSelected>>", lambda e: (self.apply_ratio(), self.root.focus_set()))
         ttk.Label(bar, text="Crop", style="Muted.TLabel").pack(side="right")
 
+    def save_ripple(self):
+        self.settings["ripple_all"] = self.ripple_all.get()
+        save_settings(self.settings)
+
     def show_shortcuts(self):
-        messagebox.showinfo("Keyboard shortcuts", __doc__.split("Shortcuts:")[1].strip("\n"),
-                            parent=self.root)
+        ShortcutsDialog(self)
 
     def build_ui(self):
         self.snap = tk.BooleanVar(value=True)
         self.loop = tk.BooleanVar(value=True)
         self.mute = tk.BooleanVar(value=False)
+        self.ripple_all = tk.BooleanVar(value=self.settings.get("ripple_all", False))
         self.build_menu()
 
         # status bar at the very bottom: export progress
@@ -2081,6 +2122,9 @@ class App:
         self.tool(tb, "next", lambda: self.seek(self.render_range()[1]), "Go to out  (End)")
         self.time_lbl = ttk.Label(tb, text="0:00.00 / 0:00.00", style="Time.TLabel")
         self.time_lbl.pack(side="left", padx=(10, 4))
+        self.time_lbl.config(cursor="hand2")
+        self.time_lbl.bind("<Button-1>", lambda e: self.type_time())
+        Tip(self.time_lbl, "Click to type a time to go to  (G)")
         self.sep(tb)
         for text, cmd, tip in (("In", self.set_start, "Mark in  (I)"),
                                ("Out", self.set_end, "Mark out  (O)"),
@@ -2141,54 +2185,93 @@ class App:
         self.tl.bind("<Leave>", lambda e: self.set_hover(None))
         self.tl.bind("<MouseWheel>", self.on_tl_wheel)
 
-        for key, fn in (("<space>", lambda e: self.toggle_play()),
-                        ("<Left>", lambda e: self.step(-1)), ("<Right>", lambda e: self.step(1)),
-                        ("<Shift-Left>", lambda e: self.step(-5)),
-                        ("<Shift-Right>", lambda e: self.step(5)),
-                        ("<KeyPress-i>", lambda e: self.set_start()),
-                        ("<KeyPress-o>", lambda e: self.set_end()),
-                        ("<KeyPress-t>", lambda e: self.add_text()),
-                        ("<KeyPress-n>", lambda e: self.snap.set(not self.snap.get())),
-                        ("<KeyPress-Z>", lambda e: self.zoom_fit()),
-                        ("<KeyPress-plus>", lambda e: self.zoom(1.5)),
-                        ("<KeyPress-equal>", lambda e: self.zoom(1.5)),
-                        ("<KeyPress-minus>", lambda e: self.zoom(1 / 1.5)),
-                        ("<Home>", lambda e: self.seek(self.render_range()[0])),
-                        ("<End>", lambda e: self.seek(self.render_range()[1])),
-                        ("<Control-o>", lambda e: self.open_any()),
-                        ("<Control-n>", lambda e: self.new_project()),
-                        ("<Control-s>", lambda e: self.save_project()),
-                        ("<Control-S>", lambda e: self.save_project(True)),
-                        ("<Control-i>", lambda e: self.add_media()),
-                        ("<Control-e>", lambda e: self.export()),
-                        ("<Control-a>", lambda e: self.select(c["id"] for c in self.clips)),
-                        ("<Control-b>", lambda e: self.split()),
-                        ("<Control-c>", lambda e: self.copy_sel()),
-                        ("<Control-x>", lambda e: self.copy_sel(True)),
-                        ("<Control-v>", lambda e: self.paste()),
-                        ("<Control-B>", lambda e: self.split()),
-                        ("<Delete>", lambda e: self.delete_sel()),
-                        ("<BackSpace>", lambda e: self.delete_sel()),
-                        ("<Shift-Delete>", lambda e: self.delete_sel(True)),
-                        ("<Shift-BackSpace>", lambda e: self.delete_sel(True)),
-                        ("<Control-z>", lambda e: self.undo()),
-                        ("<Control-y>", lambda e: self.redo()),
-                        ("<Control-Z>", lambda e: self.redo()),
-                        ("<Escape>", lambda e: self.select(set()))):
-            self.root.bind(key, self.guard(fn))
+        self.keys = {k: fn for _, rows in self.shortcuts() for names, _, fn in rows if fn
+                     for k in names.split(" / ")}
+        self.root.bind("<KeyPress>", self.on_key)
         self.update_range()
         self.setup_dnd()
 
-    def guard(self, fn):
-        """Window shortcuts, except while typing: in any text box (the Caption box is a
-        tk.Text) keys like Backspace, the arrows and Space edit the text instead."""
-        def handler(e):
-            if isinstance(e.widget, (tk.Entry, ttk.Entry, tk.Text, tk.Spinbox, ttk.Spinbox)) \
-                    or self.export_proc:
-                return None
-            fn(e)
-            return "break"
-        return handler
+    def shortcuts(self):
+        """[(group, [(keys, what they do, function)])]: the key bindings and the help window. Keys
+        are written like "Ctrl+Shift+S", several for one action with " / " between them;
+        function None = a mouse gesture, only listed."""
+        return [
+            ("Playback", [
+                ("Space", "Play / pause", self.toggle_play),
+                (", / .", "Back / forward one frame", None),
+                (",", "", lambda: self.step_frames(-1)), (".", "", lambda: self.step_frames(1)),
+                ("Left / Right", "Back / forward 1 s   (Shift: 5 s)", None),
+                ("Left", "", lambda: self.step(-1)), ("Right", "", lambda: self.step(1)),
+                ("Shift+Left", "", lambda: self.step(-5)), ("Shift+Right", "", lambda: self.step(5)),
+                ("Up / Down", "Previous / next cut", None),
+                ("Up", "", lambda: self.goto_cut(-1)), ("Down", "", lambda: self.goto_cut(1)),
+                ("Home", "Go to the in mark or the start", lambda: self.seek(self.render_range()[0])),
+                ("End", "Go to the out mark or the end", lambda: self.seek(self.render_range()[1])),
+                ("I", "Mark in: export and loop from here", self.set_start),
+                ("O", "Mark out: export and loop to here", self.set_end),
+                ("G", "Type a time to go to", self.type_time)]),
+            ("Editing", [
+                ("Ctrl+B", "Split at the playhead", self.split),
+                ("Q", "Cut away the clip's start up to the playhead", lambda: self.trim_to_playhead("left")),
+                ("W", "Cut away the clip's end from the playhead on", lambda: self.trim_to_playhead("right")),
+                ("Del / Backspace", "Delete the selected clips", self.delete_sel),
+                ("Shift+Del / Shift+Backspace", "Ripple delete: also closes the gap",
+                 lambda: self.delete_sel(True)),
+                ("Alt+Left / Alt+Right", "Nudge clips one frame   (with Shift: 10)", None),
+                ("Alt+Left", "", lambda: self.nudge(-1)), ("Alt+Right", "", lambda: self.nudge(1)),
+                ("Alt+Shift+Left", "", lambda: self.nudge(-10)),
+                ("Alt+Shift+Right", "", lambda: self.nudge(10)),
+                ("T", "Add text at the playhead", self.add_text),
+                ("Ctrl+D", "Duplicate the selected clips", self.duplicate),
+                ("Ctrl+C", "Copy", self.copy_sel),
+                ("Ctrl+X", "Cut", lambda: self.copy_sel(True)),
+                ("Ctrl+V", "Paste at the playhead", self.paste),
+                ("Ctrl+Z", "Undo", self.undo),
+                ("Ctrl+Y / Ctrl+Shift+Z", "Redo", self.redo)]),
+            ("Selecting", [
+                ("Click", "Select a clip and what it is linked to   (Alt: only it)", None),
+                ("Shift+click", "Add to the selection", None),
+                ("Ctrl+A", "Select everything", lambda: self.select(c["id"] for c in self.clips)),
+                ("Ctrl+Shift+A", "Select everything from the playhead on", self.select_after),
+                ("Esc", "Deselect", lambda: self.select(set()))]),
+            ("Timeline", [
+                ("+ / -", "Zoom in / out", None),
+                ("+", "", lambda: self.zoom(1.5)), ("-", "", lambda: self.zoom(1 / 1.5)),
+                ("Ctrl+wheel", "Zoom at the mouse", None),
+                ("Wheel", "Scroll   (Shift: up and down through the tracks)", None),
+                ("Shift+Z", "Zoom to fit", self.zoom_fit),
+                ("N", "Snapping on / off", lambda: self.snap.set(not self.snap.get()))]),
+            ("Project", [
+                ("Ctrl+N", "New project", self.new_project),
+                ("Ctrl+O", "Open a project or a video", self.open_any),
+                ("Ctrl+S", "Save", self.save_project),
+                ("Ctrl+Shift+S", "Save as", lambda: self.save_project(True)),
+                ("Ctrl+I", "Import media", self.add_media),
+                ("Ctrl+E", "Export", self.export),
+                ("F1", "This list", self.show_shortcuts)]),
+        ]
+
+    KEY_NAMES = {"space": "Space", "comma": ",", "period": ".", "plus": "+", "equal": "+",
+                 "KP_Add": "+", "minus": "-", "KP_Subtract": "-", "Delete": "Del",
+                 "BackSpace": "Backspace", "Escape": "Esc"}
+
+    def on_key(self, e):
+        """Window shortcuts, except while typing: in any text box (the Caption box is a tk.Text)
+        keys like Backspace, the arrows and Space edit the text instead."""
+        if isinstance(e.widget, (tk.Entry, ttk.Entry, tk.Text, tk.Spinbox, ttk.Spinbox)) \
+                or self.export_proc:
+            return None
+        # the letter is compared without case and Shift is read from the key itself, so Caps Lock
+        # doesn't turn Ctrl+Z into Ctrl+Shift+Z
+        key = self.KEY_NAMES.get(e.keysym, e.keysym.upper() if len(e.keysym) == 1 else e.keysym)
+        mods = ("Ctrl+" if e.state & 0x4 else "") + ("Alt+" if e.state & 0x20000 else "")
+        fn = self.keys.get(mods + ("Shift+" if e.state & 0x1 else "") + key)
+        if not fn and key in "+-,.":   # Shift is only how some keyboards type these
+            fn = self.keys.get(mods + key)
+        if not fn:
+            return None
+        fn()
+        return "break"
 
     # ---------- coordinates ----------
     def layout(self):
@@ -2422,13 +2505,160 @@ class App:
         before = self.snapshot()
         self.clips = [c for c in self.clips if c["id"] not in self.sel]
         if ripple:
-            for g in sorted(gone, key=lambda c: c["start"], reverse=True):
-                for c in self.clips:
-                    if (c["kind"], c["track"]) == (g["kind"], g["track"]) \
-                            and c["start"] >= g["start"] + g["dur"] - 1e-6:
-                        c["start"] -= g["dur"]
+            self.close_gaps([(g, g["start"], g["start"] + g["dur"]) for g in gone])
             self.cur = min(gone, key=lambda c: c["start"])["start"]
         self.sel.clear()
+        self.commit(before)
+
+    def close_gaps(self, holes):
+        """Ripple: holes = [(clip that was there, from, to)], already empty on that clip's track;
+        what comes after moves up. Tracks with only captions / text go along with the video (the
+        words belong to what is said), and with Timeline > Ripple all tracks every track does."""
+        own = {(g["kind"], g["track"]) for g, _, _ in holes}
+        for g, s, e in sorted(holes, key=lambda h: h[1], reverse=True):
+            for c in self.clips:
+                if (c["kind"], c["track"]) == (g["kind"], g["track"]) and c["start"] >= e - 1e-6:
+                    c["start"] -= e - s
+        spans = []   # the time taken out, overlapping holes (a video and its sound) merged
+        for _, s, e in sorted((h for h in holes if "caption" not in h[0]), key=lambda h: h[1]):
+            if spans and s <= spans[-1][1] + 1e-6:
+                spans[-1][1] = max(spans[-1][1], e)
+            else:
+                spans.append([s, e])
+        others = {}
+        for c in self.clips:
+            others.setdefault((c["kind"], c["track"]), []).append(c)
+        for track, clips in others.items():
+            if track in own or not (self.ripple_all.get() or all("caption" in c for c in clips)):
+                continue
+            for s, e in reversed(spans):
+                for c in clips:
+                    cs, ce = c["start"], c["start"] + c["dur"]
+                    if cs >= e - 1e-6:
+                        c["start"] -= e - s
+                    elif cs < s and ce > e:   # e.g. music under the cut: it just gets shorter
+                        c["dur"] -= e - s
+                    elif cs < s:
+                        c["dur"] = min(c["dur"], s - cs)
+                    else:                     # starts in the hole: only what is after it stays
+                        c["inp"] += (min(e, ce) - cs) * spd(c)
+                        c["dur"], c["start"] = max(ce - e, 0.0), s
+            gone = {c["id"] for c in clips if c["dur"] < MIN_CLIP / 2}
+            self.clips = [c for c in self.clips if c["id"] not in gone]
+
+    def under_playhead(self):
+        """What a cut at the playhead is about: the selected clips there, else the lowest video
+        and what is linked to it, else whatever is there."""
+        t = self.cur
+        hit = [c for c in self.clips if c["start"] + 0.01 < t < c["start"] + c["dur"] - 0.01]
+        chosen = [c for c in hit if c["id"] in self.sel]
+        if chosen:
+            return chosen
+        video = sorted((c for c in hit if c["kind"] == "v" and "caption" not in c),
+                       key=lambda c: c["track"])
+        return [c for c in hit if c["id"] in self.linked(video[0])] if video else hit
+
+    def trim_to_playhead(self, side):
+        """Q / W: takes away the clip's part before / after the playhead and closes the gap."""
+        t, targets = self.cur, self.under_playhead()
+        if not targets:
+            self.status.config(text="Put the playhead inside a clip first")
+            return
+        self.pause()
+        before, holes = self.snapshot(), []
+        for c in targets:
+            c.pop("fill", None)
+            if side == "left":
+                holes.append((c, c["start"], t))
+                c["inp"] += (t - c["start"]) * spd(c)
+                c["dur"] -= t - c["start"]
+                c["start"] = t
+            else:
+                holes.append((c, t, c["start"] + c["dur"]))
+                c["dur"] = t - c["start"]
+        self.close_gaps(holes)
+        if side == "left":
+            self.cur = min(s for _, s, _ in holes)
+        self.commit(before)
+        self.follow_playhead()
+
+    def nudge(self, frames):
+        """Alt+arrows: moves the selected clips by frames, up to their neighbours. A run of key
+        presses is one undo step."""
+        chosen = [c for c in self.clips if c["id"] in self.sel]
+        if not chosen:
+            return
+        self.pause()
+        dt = frames / self.pfps
+        for c in chosen:
+            dt = max(dt, -c["start"])
+            for o in self.clips:
+                if o["id"] in self.sel or (o["kind"], o["track"]) != (c["kind"], c["track"]):
+                    continue
+                if dt < 0 and o["start"] < c["start"]:
+                    dt = min(0.0, max(dt, o["start"] + o["dur"] - c["start"]))
+                elif dt > 0 and o["start"] > c["start"]:
+                    dt = max(0.0, min(dt, o["start"] - c["start"] - c["dur"]))
+        if abs(dt) < 1e-6:
+            return
+        before = self.snapshot()
+        for c in chosen:
+            c["start"] += dt
+        run = (frozenset(self.sel), len(self.undo_stack))
+        if self.nudged and self.nudged[0] == run and time.monotonic() - self.nudged[1] < 1:
+            self.redo_stack.clear()
+            self.after_edit()
+        else:
+            self.commit(before)
+        self.nudged = ((frozenset(self.sel), len(self.undo_stack)), time.monotonic())
+
+    def duplicate(self):
+        """Ctrl+D: a copy of the selected clips right after them, over nothing: what is in the
+        way on those tracks moves back."""
+        chosen = [c for c in self.clips if c["id"] in self.sel]
+        if not chosen:
+            return
+        self.pause()
+        before = self.snapshot()
+        s, e = min(c["start"] for c in chosen), max(c["start"] + c["dur"] for c in chosen)
+        tracks, links, new = {(c["kind"], c["track"]) for c in chosen}, {}, []
+        late = [c["start"] for c in self.clips
+                if (c["kind"], c["track"]) in tracks and c["start"] >= e - 1e-6]
+        push = max(0.0, 2 * e - s - min(late)) if late else 0.0
+        for c in self.clips:
+            if (c["kind"], c["track"]) in tracks and c["start"] >= e - 1e-6:
+                c["start"] += push
+        for c in chosen:
+            n = dict(copy.deepcopy(c), id=self.new_id(), start=c["start"] + e - s)
+            n["link"] = links.setdefault(c["link"], self.new_id()) if c["link"] else None
+            self.clear_range(n["kind"], n["track"], n["start"], n["start"] + n["dur"], set())
+            new.append(n)
+        self.clips += new
+        self.sel = {n["id"] for n in new}
+        self.insp_focus = new[0]["id"]
+        self.commit(before)
+
+    def select_after(self):
+        self.select(c["id"] for c in self.clips if c["start"] >= self.cur - 0.01)
+
+    def gap_at(self, kind, track, t):
+        """(from, to) of the empty stretch around t on a track, None after its last clip."""
+        clips = [c for c in self.clips if (c["kind"], c["track"]) == (kind, track)]
+        after = [c["start"] for c in clips if c["start"] >= t - 1e-6]
+        s = max([c["start"] + c["dur"] for c in clips if c["start"] < t] + [0.0])
+        return (s, min(after)) if after and min(after) - s > 1e-3 and s <= t else None
+
+    def close_gap(self, kind, track, t):
+        gap = self.gap_at(kind, track, t)
+        if not gap:
+            return
+        self.pause()
+        before = self.snapshot()
+        moving = {i for c in self.clips if (c["kind"], c["track"]) == (kind, track)
+                  and c["start"] >= gap[1] - 1e-6 for i in self.linked(c)}
+        for c in self.clips:   # linked sound goes along, or it would no longer be in sync
+            if c["id"] in moving:
+                c["start"] = max(0.0, c["start"] - (gap[1] - gap[0]))
         self.commit(before)
 
     def copy_sel(self, cut=False):
@@ -3443,6 +3673,10 @@ class App:
                 vt = r[1] if r and r[0] == "v" else None
                 menu.add_command(label=f"Add text here   ({fmt_time(at)})",
                                  command=lambda: self.add_text(at, vt))
+                gap = r and self.gap_at(r[0], r[1], at)
+                if gap:
+                    menu.add_command(label=f"Close this gap   ({fmt_time(gap[1] - gap[0])})",
+                                     command=lambda: self.close_gap(r[0], r[1], at))
                 menu.tk_popup(e.x_root, e.y_root)
                 return
             if cl["id"] not in self.sel:
@@ -4037,6 +4271,50 @@ class App:
     def step(self, secs):
         self.seek(self.cur + secs)
         self.follow_playhead()
+
+    def step_frames(self, n):
+        """, and . : exactly onto the next / previous frame of the project."""
+        self.pause()
+        self.seek((round(self.cur * self.pfps) + n) / self.pfps)
+        self.follow_playhead()
+
+    def goto_cut(self, way):
+        """Up / Down: the nearest clip start / end (or mark) before or after the playhead."""
+        pts = {0.0} | {m for m in (self.mark_in, self.mark_out) if m is not None}
+        for c in self.clips:
+            pts |= {c["start"], c["start"] + c["dur"]}
+        pts = [p for p in pts if (p - self.cur) * way > 0.002]
+        if pts:
+            self.seek(min(pts, key=lambda p: abs(p - self.cur)))
+            self.follow_playhead()
+
+    def type_time(self):
+        """G or a click on the time: type where to go, like 1:23.5, 83, or +5 / -5 from here."""
+        if not self.clips:
+            return
+        lbl = self.time_lbl
+        en = tk.Entry(lbl.master, bg=FIELD, fg=FG, insertbackground=FG, relief="flat",
+                      font=("Consolas", 10), highlightthickness=1, highlightcolor=ACCENT,
+                      highlightbackground=ACCENT)
+        en.insert(0, fmt_time(self.cur))
+        en.select_range(0, "end")
+        en.place(in_=lbl, x=0, y=0, relwidth=1, relheight=1)
+        en.focus_set()
+
+        def done(go):
+            if not en.winfo_exists():
+                return
+            t = parse_time(en.get(), self.cur) if go else None
+            en.unbind("<FocusOut>")
+            en.destroy()
+            self.root.focus_set()
+            if t is not None:
+                self.seek(t)
+                self.follow_playhead()
+        en.bind("<Return>", lambda e: done(True))
+        en.bind("<KP_Enter>", lambda e: done(True))
+        en.bind("<Escape>", lambda e: done(False))
+        en.bind("<FocusOut>", lambda e: done(False))
 
     # ---------- files ----------
     def open_video(self, path):

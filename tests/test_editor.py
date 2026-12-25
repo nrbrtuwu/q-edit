@@ -203,6 +203,100 @@ class Editing(Case):
         self.assertEqual(self.track("v", 0), [(0, 2), (2, 6)])
         self.assertEqual(self.track("a", 0), [(0, 2), (2, 6)])
 
+    def key(self, name, state=0):
+        """A key press as Tk reports it (state: 1 Shift, 2 Caps Lock, 4 Ctrl, 0x20000 Alt)."""
+        e = tk.Event()
+        e.keysym, e.state, e.widget = name, state, self.root
+        return self.app.on_key(e)
+
+    def test_caps_lock_does_not_change_shortcuts(self):
+        self.add("wide30.mp4")
+        self.app.cur = 1.0
+        self.key("B", 2 | 4)
+        self.assertEqual(self.track("v", 0), [(0, 1), (1, 4)])
+        self.key("Z", 2 | 4)          # Ctrl+Z with Caps Lock: still undo
+        self.assertEqual(self.track("v", 0), [(0, 4)])
+        self.key("Z", 1 | 4)          # Ctrl+Shift+Z: redo
+        self.assertEqual(self.track("v", 0), [(0, 1), (1, 4)])
+        self.assertIsNone(self.key("q", 4))   # Ctrl+Q is not Q
+
+    def test_every_shortcut_is_unique(self):
+        names = [k for _, rows in self.app.shortcuts() for names, _, fn in rows if fn
+                 for k in names.split(" / ")]
+        self.assertEqual(len(names), len(set(names)))
+
+    def test_trim_to_playhead_takes_captions_along(self):
+        self.add("wide30.mp4", "wide30.mp4")
+        self.app.add_captions({"path": media("wide30.mp4")}, [
+            (0.2, 0.8, "gone", [(0.2, 0.8, "gone")]), (1.5, 2.0, "stays", [(1.5, 2.0, "stays")]),
+            (5.0, 6.0, "later", [(5.0, 6.0, "later")])])
+        self.app.sel = set()
+        self.app.cur = 1.0
+        self.key("q")
+        self.assertEqual(self.track("v", 0), [(0, 3), (3, 7)])
+        self.assertEqual(self.track("a", 0), [(0, 3), (3, 7)])
+        self.assertEqual(self.track("v", 1), [(0.5, 1), (4, 5)])
+        self.assertEqual(self.app.cur, 0)
+        self.app.cur = 2.0
+        self.key("w")
+        self.assertEqual(self.track("v", 0), [(0, 2), (2, 6)])
+        self.assertEqual(self.track("v", 1), [(0.5, 1), (3, 4)])
+
+    def test_ripple_leaves_music_unless_asked(self):
+        self.add("wide30.mp4", "wide30.mp4")
+        self.add("music.wav", drop=(0, 1))
+        first = [c for c in self.app.clips if c["start"] == 0 and c["link"]]
+        self.pick(*first)
+        self.app.delete_sel(True)
+        self.assertEqual(self.track("a", 1), [(0, 10)])
+        self.app.undo()
+        self.app.ripple_all.set(True)
+        self.pick(*[c for c in self.app.clips if c["start"] == 0 and c["link"]])
+        self.app.delete_sel(True)
+        self.app.ripple_all.set(False)
+        self.assertEqual(self.track("a", 1), [(0, 6)])
+
+    def test_nudge_stops_at_neighbours(self):
+        self.add("wide30.mp4", "logo.png")
+        logo = self.app.clips[-1]
+        self.pick(logo)
+        steps = len(self.app.undo_stack)
+        self.key("Left", 0x20000)
+        self.assertEqual(logo["start"], 4)
+        for _ in range(3):
+            self.key("Right", 0x20000)
+        self.assertAlmostEqual(logo["start"], 4.1, places=3)
+        self.assertEqual(len(self.app.undo_stack), steps + 1)
+        self.app.undo()
+        self.assertEqual(self.track("v", 0), [(0, 4), (4, 9)])
+
+    def test_duplicate_makes_room(self):
+        first = self.add("wide30.mp4", "logo.png")
+        self.pick(first[0], first[1])
+        self.key("d", 4)
+        self.assertEqual(self.track("v", 0), [(0, 4), (4, 8), (8, 13)])
+        self.assertEqual(self.track("a", 0), [(0, 4), (4, 8)])
+
+    def test_close_gap(self):
+        self.add("wide30.mp4")
+        self.add("wide30.mp4", drop=(6, 0))
+        self.assertIsNone(self.app.gap_at("v", 0, 11))
+        self.app.close_gap("v", 0, 5)
+        self.assertEqual(self.track("v", 0), [(0, 4), (4, 8)])
+        self.assertEqual(self.track("a", 0), [(0, 4), (4, 8)])
+
+    def test_playhead_keys(self):
+        self.add("wide30.mp4", "wide30.mp4")
+        self.app.cur = 0.0
+        self.key("period")
+        self.assertAlmostEqual(self.app.cur, 1 / 30)
+        self.key("Down")
+        self.assertEqual(self.app.cur, 4)
+        self.key("Up")
+        self.assertEqual(self.app.cur, 0)
+        self.assertEqual([ce.parse_time(x, 10) for x in ("1:23.5", "83", "+5", "-20", "1:00:01", "x")],
+                         [83.5, 83, 15, 0, 3601, None])
+
 
 class Projects(Case):
     def test_save_and_open(self):
