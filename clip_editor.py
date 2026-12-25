@@ -31,12 +31,13 @@ import urllib.request
 import wave
 import tkinter.font as tkfont
 from concurrent.futures import ThreadPoolExecutor
+from fractions import Fraction
 from io import BytesIO
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 try:
-    from PIL import Image, ImageDraw, ImageFont, ImageTk
+    from PIL import Image, ImageDraw, ImageFont, ImageOps, ImageTk
 except ImportError:
     print("Pillow is missing. Install it with:  pip install pillow")
     sys.exit(1)
@@ -369,29 +370,43 @@ def parse_time(text, now=0.0):
 
 
 def probe(path):
-    """Returns {"dur", "fps", "audio", "astreams" (how many audio streams), "video", "size"}."""
+    """Returns {"dur", "fps", "audio", "astreams" (how many audio streams), "video", "size" (as
+    shown: turned upright, square pixels), "vdur" (length of the picture, 0 = not known),
+    "alpha" (may be see-through), "hdr"}."""
     r = subprocess.run(
         ["ffprobe", "-v", "error", "-show_entries",
-         "format=duration:stream=codec_type,avg_frame_rate,r_frame_rate,width,height:"
+         "format=duration:stream=codec_type,avg_frame_rate,r_frame_rate,width,height,duration,"
+         "pix_fmt,color_transfer,sample_aspect_ratio:stream_disposition=attached_pic:"
          "stream_tags=rotate:stream_side_data=rotation",
          "-of", "json", path],
-        capture_output=True, text=True, creationflags=NOWIN)
+        capture_output=True, text=True, encoding="utf-8", errors="replace", creationflags=NOWIN)
     try:
         info = json.loads(r.stdout)
     except ValueError:
         return {"dur": 0.0, "fps": 30.0, "audio": False, "astreams": 0, "video": False}
-    try:
-        dur = float(info.get("format", {}).get("duration") or 0)
-    except ValueError:
-        dur = 0.0
-    fps, astreams, got_video, size = 30.0, 0, False, None
+
+    def num(v):
+        try:
+            return float(v or 0)
+        except ValueError:   # "N/A"
+            return 0.0
+    dur, vdur = num(info.get("format", {}).get("duration")), 0.0
+    fps, astreams, got_video, size, alpha, hdr = 30.0, 0, False, None, False, False
     for s in info.get("streams", []):
         if s.get("codec_type") == "audio":   # OBS & co. record game, mic, ... as separate streams
             astreams += 1
         elif s.get("codec_type") == "video" and not got_video:
+            if (s.get("disposition") or {}).get("attached_pic"):
+                continue   # a song's cover picture is not a video
             got_video = True
+            vdur = num(s.get("duration"))
+            alpha = bool(re.match(r"yuva|rgba|argb|bgra|abgr|gbrap|ya\d|pal8", s.get("pix_fmt") or ""))
+            hdr = s.get("color_transfer") in ("smpte2084", "arib-std-b67")
             if s.get("width") and s.get("height"):
-                size = (int(s["width"]), int(s["height"]))
+                w, h = int(s["width"]), int(s["height"])
+                n, _, d = (s.get("sample_aspect_ratio") or "1:1").partition(":")
+                sar = num(n) / num(d) if num(n) and num(d) else 1.0
+                size = (round(w * sar), h)
                 # phone videos are often stored sideways with a rotation flag; FFmpeg shows them
                 # upright, so the size has to be turned too
                 rot = (s.get("tags") or {}).get("rotate") or next(
@@ -410,20 +425,89 @@ def probe(path):
                 if 1 < v <= 240:
                     fps = v
                     break
+    if dur <= 0 and (got_video or astreams):   # browser recordings don't store their length
+        dur = measure_length(path)
     return {"dur": dur, "fps": fps, "audio": astreams > 0, "astreams": astreams, "video": got_video,
-            "size": size}
+            "size": size, "vdur": vdur, "alpha": alpha, "hdr": hdr}
+
+
+def measure_length(path):
+    """Reads through a file (without decoding it) to see how long it is."""
+    out = subprocess.run(["ffmpeg", "-v", "error", "-nostats", "-progress", "pipe:1", "-i", path,
+                          "-c", "copy", "-f", "null", "-"], capture_output=True, text=True,
+                         encoding="utf-8", errors="replace", creationflags=NOWIN).stdout
+    times = re.findall(r"out_time_us=(\d+)", out)
+    return int(times[-1]) / 1e6 if times else 0.0
+
+
+# phones film in HDR by default; without this it looks grey and washed out next to normal video
+HDR_TO_SDR = ("zscale=t=linear:npl=203,format=gbrpf32le,zscale=p=bt709,tonemap=mobius:desat=0,"
+              "zscale=t=bt709:m=bt709:r=tv,format=yuv420p")
+
+
+def open_picture(path):
+    """An image file upright (phones only note the rotation) as RGB, or RGBA if it is see-through."""
+    with Image.open(path) as im:
+        im = ImageOps.exif_transpose(im)
+        alpha = im.mode in ("RGBA", "LA", "PA") or "transparency" in im.info
+        return im.convert("RGBA" if alpha else "RGB")
+
+
+def fades(c):
+    """(fade in, fade out) in seconds, never longer than the clip: FFmpeg refuses that."""
+    return min(cp(c, "fade_in"), c["dur"]), min(cp(c, "fade_out"), c["dur"])
+
+
+def long_cmd(cmd):
+    """(command, working folder or None). Windows allows 32,767 characters per command, which a
+    timeline with many cuts goes past: then the filter graph goes into a file, and the media
+    files are named relative to the folder most of them are in."""
+    if len(subprocess.list2cmdline(cmd)) < 30000:
+        return cmd, None
+    cmd = list(cmd)
+    i = cmd.index("-filter_complex")
+    path = CACHE_DIR / f"graph_{hashlib.md5(cmd[i + 1].encode('utf-8')).hexdigest()[:16]}.txt"
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    path.write_text(cmd[i + 1], encoding="utf-8")
+    cmd[i:i + 2] = ["-/filter_complex", str(path)]
+    files = [k + 1 for k, a in enumerate(cmd[:-1]) if a == "-i" and os.path.isabs(cmd[k + 1])]
+    folders = [os.path.dirname(cmd[k]) for k in files]
+    if not folders:
+        return cmd, None
+    cwd = max(set(folders), key=folders.count)
+    for k, d in zip(files, folders):
+        if d == cwd:
+            cmd[k] = os.path.basename(cmd[k])
+    return cmd, cwd
+
+
+def run_chain(cmds, size, start):
+    """The output of several FFmpeg runs as one stream, in blocks of `size` bytes. The next run is
+    started as soon as the current one delivers, so there is no pause in between."""
+    nxt = start(cmds[0])
+    for i in range(len(cmds)):
+        p, nxt, ahead = nxt, None, False
+        while p:
+            buf = p.stdout.read(size)
+            if not ahead and i + 1 < len(cmds):
+                nxt, ahead = start(cmds[i + 1]), True
+            if buf:
+                yield buf
+            if len(buf) < size:
+                break
+        if p:
+            p.stdout.close()
 
 
 def read_media(path):
     """Media info for the timeline, or None if FFmpeg can't use it. Safe to call from a thread."""
     if Path(path).suffix.lower() in IMAGE_EXT:
         try:
-            with Image.open(path) as im:
-                size = im.size
-        except OSError:
+            im = open_picture(path)
+        except (OSError, ValueError, Image.DecompressionBombError):
             return None
         return {"dur": 0.0, "fps": 30.0, "audio": False, "astreams": 0, "video": True, "image": True,
-                "size": size}
+                "size": im.size, "alpha": im.mode == "RGBA"}
     info = probe(path)
     if info["dur"] > 0 and (info["video"] or info["audio"]):
         return dict(info, image=False)
@@ -434,16 +518,20 @@ def extract_thumbs(path, m):
     """(seconds per thumbnail, [images THUMB_H high]) for a clip's filmstrip; step 0 = a still."""
     if m["image"]:
         try:
-            with Image.open(path) as im:
-                im = im.convert("RGB")
-                im.thumbnail((THUMB_H * 4, THUMB_H))
-                return 0, [im]
-        except OSError:
+            im = open_picture(path)
+            im.thumbnail((THUMB_H * 4, THUMB_H))
+            if im.mode == "RGBA":   # see-through parts show the timeline's dark background
+                back = Image.new("RGB", im.size, CANVAS_BG)
+                back.paste(im, mask=im)
+                im = back
+            return 0, [im]
+        except (OSError, ValueError):
             return 0, []
     step = max(0.25, m["dur"] / 240)
     # long files: decode keyframes only, which is many times faster
     cmd = (["ffmpeg", "-v", "error"] + (["-skip_frame", "nokey"] if m["dur"] > 120 else []) +
-           ["-i", path, "-an", "-vf", f"fps=1/{step:.4f},scale=-2:{THUMB_H}",
+           ["-i", path, "-an", "-vf", f"fps=1/{step:.4f}," + (f"{HDR_TO_SDR}," if m.get("hdr") else "")
+            + f"scale=-2:{THUMB_H}",
             "-f", "image2pipe", "-c:v", "bmp", "-"])
     out = subprocess.run(cmd, capture_output=True, creationflags=BGWIN).stdout
     imgs, i = [], 0
@@ -703,7 +791,7 @@ def ass_time(t):
 
 def ff_path(path):
     """A path inside a filtergraph option ('C\\:/dir/file')."""
-    return str(path).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
+    return str(path).replace("\\", "/").replace(":", "\\:").replace("'", "'\\\\\\''")
 
 
 def audio_envelope(wav):
@@ -896,6 +984,9 @@ FPS_OPTS = ["Source", "24", "25", "30", "50", "60"]
 AUDIO_BR = ["96", "128", "160", "192", "256", "320"]
 
 
+DETECTING = "Detecting encoders..."
+
+
 def detect_encoders():
     """Returns (usable video codecs, opus encoder name or None)."""
     try:
@@ -986,56 +1077,90 @@ def audio_args(audio, abr, opus_enc):
 
 
 # ---------------------------------------------------------------- playback
-class Player:
-    """Reads raw RGB frames from an ffmpeg command in a thread.
-    Sound: a second ffmpeg mixes the audio to WAV and pipes it into ffplay. The picture's
-    graph can take a while to start (many clips, sped-up clips), so ffplay is only started
-    once the first frame is there; the sound's ffmpeg starts right away and waits in its pipe.
-    acmd starts SOUND_LEAD later than the picture, which covers ffplay's own start-up."""
+WAV_HEAD = (b"RIFF\xff\xff\xff\xffWAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 2, 48000, 192000, 4, 16)
+            + b"data\xff\xff\xff\xff")   # 48 kHz stereo 16 bit, length unknown
 
-    def __init__(self, vcmd, acmd, size, fps, volume=100):
+
+class Runs:
+    """A group of programs that are stopped together, from any thread."""
+
+    def __init__(self):
+        self.lock, self.procs, self.stopped = threading.Lock(), [], False
+
+    def start(self, cmd, **kw):
+        """Popen, or None once stopped."""
+        cmd, cwd = long_cmd(cmd)
+        with self.lock:
+            if self.stopped:
+                return None
+            kw = {"stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE,
+                  "stderr": subprocess.DEVNULL, "creationflags": NOWIN, "cwd": cwd, **kw}
+            p = subprocess.Popen(cmd, **kw)
+            self.procs = [q for q in self.procs if q.poll() is None] + [p]
+            return p
+
+    def stop(self):
+        with self.lock:
+            self.stopped = True
+            for p in self.procs:
+                try:
+                    p.kill()
+                except OSError:
+                    pass
+
+
+class Player:
+    """Reads raw RGB frames from ffmpeg in a thread and plays the sound with ffplay.
+    vcmds / acmds are commands for one stretch of the timeline each (App.windows()), played one
+    after another: a timeline with 200 cuts would take many seconds to open all at once.
+    The picture's graph can take a while to start, so ffplay is only started once the first frame
+    is there; the sound's ffmpeg starts right away and waits in its pipe. acmds start SOUND_LEAD
+    later than the picture, which covers ffplay's own start-up."""
+
+    def __init__(self, vcmds, acmds, size, fps, volume=100):
         self.w, self.h = size
         self.fps = fps
         self.stopped = False
         self.first_at = None   # perf_counter() when the first frame came in: the clock's zero
+        self.go = threading.Event()   # set with the first frame: the sound may start
         self.frames = queue.Queue(maxsize=8)
-        self.lock = threading.Lock()
-        self.proc = subprocess.Popen(vcmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                     stdin=subprocess.DEVNULL, creationflags=NOWIN)
-        self.feed = self.sound = None
+        self.errors = CACHE_DIR / "play_errors.txt"
+        self.runs, self.sound = Runs(), None
         self.volume = volume
-        self._open_feed(acmd)
-        threading.Thread(target=self._read, daemon=True).start()
+        self.start_sound(acmds)
+        threading.Thread(target=self._read, args=(vcmds,), daemon=True).start()
 
-    def _open_feed(self, acmd):
-        if acmd and self.volume >= 1 and shutil.which("ffplay"):
-            self.feed = subprocess.Popen(acmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                         stdin=subprocess.DEVNULL, creationflags=NOWIN)
+    def start_sound(self, acmds):
+        if acmds and self.volume >= 1 and shutil.which("ffplay"):
+            self.sound = Runs()
+            threading.Thread(target=self._play_sound, args=(self.sound, acmds, self.volume),
+                             daemon=True).start()
 
-    def _start_sound(self):
-        with self.lock:
-            if self.feed and not self.sound and not self.stopped:
-                self.sound = subprocess.Popen(
-                    ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet",
-                     "-volume", str(int(min(max(self.volume, 0), 100))), "-i", "-"],
-                    stdin=self.feed.stdout, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                    creationflags=NOWIN)
-                self.feed.stdout.close()
+    def _play_sound(self, runs, acmds, volume):
+        out = None
+        try:
+            for block in run_chain(acmds, 1 << 16, runs.start):
+                if not out:
+                    self.go.wait()
+                    out = runs.start(["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet",
+                                      "-volume", str(int(min(max(volume, 0), 100))), "-i", "-"],
+                                     stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+                    if not out:
+                        return
+                    out.stdin.write(WAV_HEAD)
+                out.stdin.write(block)
+            if out:
+                out.stdin.close()
+        except (OSError, ValueError):   # stopped while writing
+            pass
 
-    def set_sound(self, acmd, volume):
+    def set_sound(self, acmds, volume):
         """(Re)starts the sound; used for a volume change while the picture keeps playing."""
-        with self.lock:
-            for p in (self.feed, self.sound):
-                if p:
-                    try:
-                        p.kill()
-                    except OSError:
-                        pass
-            self.feed = self.sound = None
-            self.volume = volume
-            self._open_feed(acmd)
-        if self.first_at is not None:
-            self._start_sound()
+        if self.sound:
+            self.sound.stop()
+            self.sound = None
+        self.volume = volume
+        self.start_sound(acmds)
 
     def _put(self, item):
         while not self.stopped:
@@ -1045,28 +1170,42 @@ class Player:
             except queue.Full:
                 pass
 
-    def _read(self):
+    def _read(self, vcmds):
         n = self.w * self.h * 3
-        while not self.stopped:
-            buf = self.proc.stdout.read(n)
-            if len(buf) < n:
-                break
-            if self.first_at is None:
-                self.first_at = time.perf_counter()
-                self._start_sound()
-            self._put(buf)
-        self._start_sound()   # no picture at all: play the sound anyway
-        self._put(None)
+        try:
+            CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            log = open(self.errors, "wb")
+        except OSError:
+            log = subprocess.DEVNULL
+        try:
+            for buf in run_chain(vcmds, n, lambda cmd: self.runs.start(cmd, stderr=log)):
+                if self.stopped:
+                    return
+                if len(buf) == n:
+                    if self.first_at is None:
+                        self.first_at = time.perf_counter()
+                        self.go.set()
+                    self._put(buf)
+        except (OSError, ValueError):
+            pass
+        finally:
+            if log is not subprocess.DEVNULL:
+                log.close()
+            self.go.set()   # no picture at all: play the sound anyway
+            self._put(None)
+
+    def error(self):
+        try:
+            return self.errors.read_text(encoding="utf-8", errors="replace").strip()[-400:]
+        except OSError:
+            return ""
 
     def stop(self):
-        with self.lock:
-            self.stopped = True
-        for p in (self.proc, self.feed, self.sound):
-            if p:
-                try:
-                    p.kill()
-                except OSError:
-                    pass
+        self.stopped = True
+        self.runs.stop()
+        if self.sound:
+            self.sound.stop()
+        self.go.set()
 
 
 # ---------------------------------------------------------------- export dialog
@@ -2083,7 +2222,7 @@ class App:
         self.prog.pack(side="left")
         self.cap_btn = self.btn(st, "Cancel captions", self.cancel_captions,
                                 style="ToolText.TButton")   # shown while captions are made
-        self.status = ttk.Label(st, text="Detecting encoders...", style="PanelMuted.TLabel")
+        self.status = ttk.Label(st, text=DETECTING, style="PanelMuted.TLabel")
         self.status.pack(side="left", padx=10)
         self.cap_proc = None   # None = idle, False = starting, a Popen while whisper runs
         self.cap_cancel = False
@@ -2402,6 +2541,7 @@ class App:
         return next(c for c in self.clips if c["id"] == i)
 
     def snapshot(self):
+        self.cut_links = {}   # one edit: old link -> link of the pieces cut off it (clear_range)
         return copy.deepcopy((self.clips, self.vtracks, self.atracks, (self.vw, self.vh, self.crop)))
 
     def restore(self, snap):
@@ -2432,6 +2572,10 @@ class App:
 
     def after_edit(self):
         self.sel &= {c["id"] for c in self.clips}
+        for c in self.clips:
+            for k in ("fade_in", "fade_out"):
+                if cp(c, k) > c["dur"]:
+                    c[k] = c["dur"]
         self.cur = max(self.cur, 0.0)
         self.draw_timeline()
         self.update_range()
@@ -2451,10 +2595,14 @@ class App:
                 continue
             if cs >= s - 1e-6 and ce <= e + 1e-6:
                 self.clips.remove(c)
-            elif cs < s and ce > e:
-                self.clips.append(dict(c, id=self.new_id(), start=e,
-                                       inp=c["inp"] + (e - cs) * spd(c), dur=ce - e, link=None))
+            elif cs < s and ce > e:   # the pieces right of the cut stay linked to each other
+                link = self.cut_links.setdefault(c["link"], self.new_id()) if c["link"] else None
+                right = dict(c, id=self.new_id(), start=e, inp=c["inp"] + (e - cs) * spd(c),
+                             dur=ce - e, link=link)
+                right.pop("fade_in", None)
+                self.clips.append(right)
                 c["dur"] = s - cs
+                c.pop("fade_out", None)
             elif cs < s:
                 c["dur"] = s - cs
             else:
@@ -2492,9 +2640,12 @@ class App:
         for c in targets:
             k = t - c["start"]
             link = newlink.setdefault(c["link"], self.new_id()) if c["link"] else None
-            self.clips.append(dict(c, id=self.new_id(), start=t, inp=c["inp"] + k * spd(c),
-                                   dur=c["dur"] - k, link=link))
+            right = dict(c, id=self.new_id(), start=t, inp=c["inp"] + k * spd(c),
+                         dur=c["dur"] - k, link=link)
+            right.pop("fade_in", None)   # each fade stays at its own end; none at the cut
+            self.clips.append(right)
             c["dur"] = k
+            c.pop("fade_out", None)
         self.commit(before)
 
     def delete_sel(self, ripple=False):
@@ -3703,38 +3854,80 @@ class App:
     # ---------- render graph ----------
     def graph(self, t0, t1, W, H, fps, video=True, audio=True):
         """FFmpeg inputs + filter parts that render the timeline from t0 to t1 at W x H.
-        Returns (inputs, parts, video label, audio label, number of inputs)."""
-        inputs, parts, n = [], [], 0
-        length = t1 - t0
-        vout = aout = None
+        Returns (inputs, parts, video label, audio label, number of inputs).
+        Everything is placed by whole frames / samples counted from t0, so cuts have no black
+        frames or clicks. Clips that follow each other on a track and look alike (same size and
+        place) are joined into one stream first: an overlay per clip made long edits slow and took
+        gigabytes of memory."""
+        inputs, parts, seen = [], [], {}
+        rate = Fraction(fps)
+        tb = f"{rate.denominator}/{rate.numerator}"   # one frame
+
+        def frame(t):
+            return round((t - t0) * float(rate))
+
+        def source(c, s, e):
+            """(input number, seconds to skip at its start). A video and its linked sound share one
+            input. Reading starts 0.1 s early: compressed sound needs a moment to be right."""
+            if self.media[c["path"]]["image"]:
+                key, opts, skip = (c["path"], None, s, e), [], 0.0
+            else:
+                m, k = self.media[c["path"]], spd(c)
+                at = min(c["inp"] + (s - c["start"]) * k, max(m["dur"] - 0.05, 0.0))
+                skip = min(at, 0.1)
+                opts = ["-ss", f"{at - skip:.6f}", "-t", f"{skip + (e - s) * k + 0.02:.6f}"]
+                key = (c["path"], opts[1], opts[3], s, e)
+            if key not in seen:
+                seen[key] = len(seen)
+                inputs.extend(opts + ["-i", c["path"]])
+            return seen[key], skip
 
         def spans(kind, i):
             for c in sorted((c for c in self.clips if (c["kind"], c["track"]) == (kind, i)),
                             key=lambda c: c["start"]):
                 s, e = max(c["start"], t0), min(c["start"] + c["dur"], t1)
-                if e - s >= 0.01:
+                if e > s:
                     yield c, s, e
 
+        vout = aout = None
         if video:
-            parts.append(f"color=c=black:s={W}x{H}:r={fps}:d={length:.3f},format=yuv420p[base]")
-            vout = "[base]"
+            parts.append(f"color=c=black:s={W}x{H}:r={fps},trim=end_frame={max(1, frame(t1))},"
+                         f"format=yuv420p[base]")
+            vout, n = "[base]", 0
             for ti, tr in enumerate(self.vtracks):
                 if tr["hidden"]:
                     continue
-                caps = []
+                caps, runs = [], []
                 for c, s, e in spans("v", ti):
                     if "caption" in c:   # drawn by one ass filter per track, below
-                        caps.append((c, s, e))
+                        if e - s >= 0.01:
+                            caps.append((c, s, e))
                         continue
-                    if self.media[c["path"]]["image"]:
-                        inputs += ["-loop", "1", "-framerate", str(fps), "-t", f"{e - s:.3f}"]
+                    a, b = frame(s), frame(e)
+                    if b <= a:
+                        continue
+                    look = None if cp(c, "rotation") else (
+                        self.fit_size(c, W, H), cp(c, "pos_x"), cp(c, "pos_y"))
+                    if runs and look and runs[-1]["look"] == look and runs[-1]["end"] == a:
+                        runs[-1]["clips"].append((c, s, e, b - a))
+                        runs[-1]["end"] = b
                     else:
-                        inputs += ["-ss", f"{c['inp'] + (s - c['start']) * spd(c):.3f}",
-                                   "-t", f"{(e - s) * spd(c):.3f}"]
-                    inputs += ["-i", c["path"]]
-                    parts.append(f"[{n}:v]{self.video_chain(c, s, t0, W, H, fps)}[v{n}]")
+                        runs.append({"look": look, "start": a, "end": b, "clips": [(c, s, e, b - a)]})
+                for run in runs:
+                    alpha = any(self.see_through(c) for c, *_ in run["clips"])
+                    names = []
+                    for c, s, e, count in run["clips"]:
+                        i, skip = source(c, s, e)
+                        chain = self.video_chain(c, s, skip, count, W, H, fps, tb, alpha)
+                        parts.append(f"[{i}:v]{chain}")
+                        names.append(f"[s{n}_{len(names)}]")
+                    if len(names) > 1:
+                        for k, name in enumerate(names):
+                            parts[k - len(names)] += name
+                        parts.append(f"{''.join(names)}concat=n={len(names)}:v=1:a=0")
+                    parts[-1] += f",settb={tb},setpts=N+{run['start']}[v{n}]"
                     # position is in frame pixels (Y up, like DaVinci); scaled for small previews
-                    k = W / max(self.vw, 1)
+                    c, k = run["clips"][0][0], W / max(self.vw, 1)
                     parts.append(f"{vout}[v{n}]overlay=(W-w)/2+{cp(c, 'pos_x') * k:.2f}:"
                                  f"(H-h)/2-{cp(c, 'pos_y') * k:.2f}:eof_action=pass[o{n}]")
                     vout = f"[o{n}]"
@@ -3746,24 +3939,76 @@ class App:
                     vout = f"[cap{ti}]"
         if audio:
             labels = []
+
+            def sample(t):
+                return round((t - t0) * 48000)
             for ti, tr in enumerate(self.atracks):
                 if tr["muted"]:
                     continue
+                runs = []
                 for c, s, e in spans("a", ti):
-                    inputs += ["-ss", f"{c['inp'] + (s - c['start']) * spd(c):.3f}",
-                               "-t", f"{(e - s) * spd(c):.3f}", "-i", c["path"]]
-                    parts.append(f"[{n}:a:{c.get('stream', 0)}]aresample=48000,aformat=sample_fmts=fltp:channel_layouts="
-                                 f"stereo,{self.audio_chain(c, s)}apad,atrim=duration={e - s:.3f},"
-                                 f"adelay={int(round((s - t0) * 1000))}:all=1[a{n}]")
+                    a, b = sample(s), sample(e)
+                    if b - a < 48:
+                        continue
+                    i, skip = source(c, s, e)
+                    chain = (f"[{i}:a:{c.get('stream', 0)}]aresample=48000:async=1:first_pts=0,"
+                             f"atrim=start={skip:.6f},asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:"
+                             f"channel_layouts=stereo,{self.audio_chain(c, s)}apad,"
+                             f"atrim=end_sample={b - a}")
+                    if runs and runs[-1]["end"] == a:
+                        runs[-1]["chains"].append(chain)
+                        runs[-1]["end"] = b
+                    else:
+                        runs.append({"start": a, "end": b, "chains": [chain]})
+                for run in runs:
+                    n = len(labels)
+                    if len(run["chains"]) > 1:
+                        names = [f"[p{n}_{k}]" for k in range(len(run["chains"]))]
+                        parts += [x + name for x, name in zip(run["chains"], names)]
+                        parts.append(f"{''.join(names)}concat=n={len(names)}:v=0:a=1")
+                    else:
+                        parts.append(run["chains"][0])
+                    parts[-1] += f",asetpts=N/SR/TB,adelay={run['start']}S:all=1[a{n}]"
                     labels.append(f"[a{n}]")
-                    n += 1
-            parts.append(f"anullsrc=r=48000:cl=stereo,atrim=duration={length:.3f}[asil]")
+            parts.append(f"anullsrc=r=48000:cl=stereo,atrim=end_sample={max(1, sample(t1))}[asil]")
             aout = "[asil]"
             if labels:
                 parts.append(f"[asil]{''.join(labels)}amix=inputs={len(labels) + 1}:"
                              f"duration=first:normalize=0[amix]")
                 aout = "[amix]"
-        return inputs, parts, vout, aout, n
+        return inputs, parts, vout, aout, len(seen)
+
+    def windows(self, t0, t1, fps, kinds="va", first=6, most=12):
+        """Cuts t0..t1 into stretches that need only a few files open at a time (the first one
+        fewer, so playback starts quickly), at whole frames counted from t0."""
+        clips = sorted((c for c in self.clips if c["kind"] in kinds and "caption" not in c
+                        and not self.tracks(c["kind"])[c["track"]].get("hidden")
+                        and not self.tracks(c["kind"])[c["track"]].get("muted")
+                        and c["start"] < t1 and c["start"] + c["dur"] > t0),
+                       key=lambda c: c["start"])
+        out, a, limit = [], t0, first
+        while a < t1 - 1e-6:
+            clips = [c for c in clips if c["start"] + c["dur"] > a + 1e-6]
+            b = max(clips[limit]["start"], a + 2.0) if len(clips) > limit else t1
+            b = t0 + math.ceil((b - t0) * float(Fraction(fps)) - 1e-6) / float(Fraction(fps))
+            if t1 - b < 1.0:
+                b = t1
+            out.append((a, b))
+            a, limit = b, most
+        return out
+
+    def fit_size(self, c, W, H):
+        """Size of a clip's picture (after its cropping) in a W x H render: fit, times its zoom."""
+        iw, ih = (self.media.get(c["path"]) or {}).get("size") or (self.vw or W, self.vh or H)
+        iw *= max(1 - (cp(c, "crop_l") + cp(c, "crop_r")) / 100, 0.02)
+        ih *= max(1 - (cp(c, "crop_t") + cp(c, "crop_b")) / 100, 0.02)
+        r = min(W / iw, H / ih) * cp(c, "zoom")
+        return max(2, round(iw * r / 2) * 2), max(2, round(ih * r / 2) * 2)
+
+    def see_through(self, c):
+        """True when something under the clip can show through its picture."""
+        return bool(cp(c, "rotation") or cp(c, "opacity") < 100 or any(fades(c))
+                    or (self.media.get(c["path"]) or {}).get("alpha"))
 
     def write_ass(self, caps, t0):
         """An .ass file with these caption clips, timed from t0, in frame pixels (libass scales
@@ -3788,7 +4033,7 @@ class App:
                 base += f"\\frz{-cp(c, 'rotation'):.2f}"   # libass turns counterclockwise
             if cp(c, "opacity") < 100:
                 base += f"\\alpha&H{round(255 * (1 - cp(c, 'opacity') / 100)):02X}&"
-            fi, fo = cp(c, "fade_in"), cp(c, "fade_out")
+            fi, fo = fades(c)
             rows = [[w.replace("{", "(").replace("}", ")") for w in line.split(" ")]
                     for line in caption_lines(c["caption"], self.vw, self.vh, face)]
             # spoken-word highlight: one event per word, from its start to the next one's
@@ -3844,12 +4089,18 @@ class App:
             pass
         return path, fonts
 
-    def video_chain(self, c, s, t0, W, H, fps):
-        """Filters for one visual clip: crop, flip, fit * zoom, rotate, opacity, fades, timing.
-        The rgba path is only taken when a setting needs alpha, to keep playback fast."""
-        f = []
-        if abs(spd(c) - 1) > 1e-6:   # speed: file time -> timeline time
-            f.append(f"setpts=(PTS-STARTPTS)/{spd(c):.5f}")
+    def video_chain(self, c, s, skip, count, W, H, fps, tb, alpha):
+        """Filters that turn one clip's file into exactly `count` frames from timeline time s on:
+        speed, crop, flip, fit * zoom, rotate, opacity, fades. The rgba path is only taken when a
+        setting needs it, to keep playback fast. A file that ends early holds its last frame."""
+        m, f = self.media[c["path"]], []
+        if not m["image"]:
+            if skip > 0.002:   # the first frames are only there to be skipped (see graph())
+                f.append(f"trim=start={skip - 0.002:.6f}")
+            f.append(f"setpts=(PTS-STARTPTS)/{spd(c):.6f}")
+            f.append(f"fps={fps},tpad=stop_mode=clone:stop=-1,trim=end_frame={count}")
+            if m.get("hdr"):
+                f.append(HDR_TO_SDR)
         cl, cr, ct, cb = (cp(c, k) / 100 for k in ("crop_l", "crop_r", "crop_t", "crop_b"))
         if cl or cr or ct or cb:
             f.append(f"crop=w=iw*{max(1 - cl - cr, 0.02):.4f}:h=ih*{max(1 - ct - cb, 0.02):.4f}:"
@@ -3858,26 +4109,26 @@ class App:
             f.append("hflip")
         if cp(c, "flip_v"):
             f.append("vflip")
-        z = cp(c, "zoom")
-        f.append(f"fps={fps},scale={max(2, round(W * z))}:{max(2, round(H * z))}:"
-                 f"force_original_aspect_ratio=decrease:force_divisible_by=2")
+        w, h = self.fit_size(c, W, H)
+        f.append(f"scale={w}:{h},setsar=1")
         rot, op = math.radians(cp(c, "rotation")), cp(c, "opacity") / 100
-        fi, fo = cp(c, "fade_in"), cp(c, "fade_out")
+        fi, fo = fades(c)
         if rot or op < 1 or fi or fo:
             f.append("format=rgba")
-            if rot:
-                f.append(f"rotate=a={rot:.5f}:c=none:ow=rotw({rot:.5f}):oh=roth({rot:.5f})")
-            if op < 1:
-                f.append(f"colorchannelmixer=aa={op:.3f}")
-            if fi or fo:   # fades run on clip time (fade can't start before 0)
-                f.append(f"setpts=PTS-STARTPTS+{s - c['start']:.3f}/TB")
-            if fi:
-                f.append(f"fade=t=in:st=0:d={fi:.3f}:alpha=1")
-            if fo:
-                f.append(f"fade=t=out:st={c['dur'] - fo:.3f}:d={fo:.3f}:alpha=1")
-        else:
-            f.append("format=yuva420p")
-        f.append(f"setpts=PTS-STARTPTS+{s - t0:.3f}/TB")
+        if rot:
+            f.append(f"rotate=a={rot:.5f}:c=none:ow=rotw({rot:.5f}):oh=roth({rot:.5f})")
+        if op < 1:
+            f.append(f"colorchannelmixer=aa={op:.3f}")
+        if m["image"]:   # decoded and scaled once, then repeated
+            f.append(f"format={'rgba' if fi or fo else 'yuva420p' if alpha else 'yuv420p'}")
+            f.append(f"loop=loop=-1:size=1:start=0,trim=end_frame={count}")
+        if fi or fo:   # fades run on clip time (fade can't start before 0)
+            f.append(f"settb={tb},setpts=N+{round((s - c['start']) * float(Fraction(fps)))}")
+        if fi:
+            f.append(f"fade=t=in:st=0:d={fi:.3f}:alpha=1")
+        if fo:
+            f.append(f"fade=t=out:st={c['dur'] - fo:.3f}:d={fo:.3f}:alpha=1")
+        f.append("format=yuva420p" if alpha else "format=yuv420p")
         return ",".join(f)
 
     def audio_chain(self, c, s):
@@ -3888,7 +4139,7 @@ class App:
         pan = cp(c, "pan")
         if pan:
             f.append(f"pan=stereo|c0={min(1.0, 1 - pan):.3f}*c0|c1={min(1.0, 1 + pan):.3f}*c1")
-        fi, fo = cp(c, "fade_in"), cp(c, "fade_out")
+        fi, fo = fades(c)
         if fi or fo:   # on clip time, then back to 0 so adelay / amix line up as before
             f.append(f"asetpts=PTS-STARTPTS+{s - c['start']:.3f}/TB")
             if fi:
@@ -3971,13 +4222,10 @@ class App:
                     im = im.transpose(Image.FLIP_LEFT_RIGHT)
                 if cp(c, "flip_v"):
                     im = im.transpose(Image.FLIP_TOP_BOTTOM)
-                z = cp(c, "zoom")
-                r = min(W * z / im.width, H * z / im.height)
-                im = im.resize((max(2, round(im.width * r) // 2 * 2),
-                                max(2, round(im.height * r) // 2 * 2)), Image.BILINEAR)
+                im = im.resize(self.fit_size(c, W, H), Image.BILINEAR)
             local = t - c["start"]
             alpha = cp(c, "opacity") / 100
-            fi, fo = cp(c, "fade_in"), cp(c, "fade_out")
+            fi, fo = fades(c)
             if fi and local < fi:
                 alpha *= local / fi
             if fo and local > c["dur"] - fo:
@@ -4009,25 +4257,25 @@ class App:
             key = self.src_key(c, t)
             if key not in self.src_pending and key not in self.src_cache:
                 self.src_pending.add(key)
-                todo.append((key, self.media[c["path"]]["image"]))
+                m = self.media[c["path"]]
+                todo.append((key, m["image"], f"{HDR_TO_SDR}," if m.get("hdr") else ""))
         if not todo:
             return
         bw, bh = W * 2, H * 2
 
         def work():
-            for key, image in todo:
+            for key, image, pre in todo:
                 img = None
                 if image:
                     try:
-                        with Image.open(key[0]) as im:
-                            img = im.convert("RGB")
-                            img.thumbnail((bw, bh))
-                    except OSError:
+                        img = open_picture(key[0])
+                        img.thumbnail((bw, bh))
+                    except (OSError, ValueError):
                         pass
                 else:
                     img = run_bmp(["ffmpeg", "-v", "error", "-ss", f"{key[1]:.3f}", "-i", key[0],
                                    "-frames:v", "1", "-vf",
-                                   f"scale='min({bw},iw)':'min({bh},ih)':force_original_aspect_ratio="
+                                   f"{pre}scale='min({bw},iw)':'min({bh},ih)':force_original_aspect_ratio="
                                    f"decrease", "-f", "image2pipe", "-c:v", "bmp", "-"])
                 self.q.put(("src", key, img))
         threading.Thread(target=work, daemon=True).start()
@@ -4049,7 +4297,7 @@ class App:
         self.req += 1
         W, H = self.preview_size()
         t = self.frame_t()
-        inputs, parts, vout, _, _ = self.graph(t, t + 0.2, W, H, self.fps_str(self.pfps),
+        inputs, parts, vout, _, _ = self.graph(t, t + 1 / self.pfps, W, H, self.fps_str(self.pfps),
                                                audio=False)
         parts.append(f"{vout}format=rgb24[pv]")
         # one filter thread: for a single frame, starting a pool per filter takes longer than
@@ -4068,67 +4316,82 @@ class App:
         threading.Thread(target=work, daemon=True).start()
 
     def poll(self):
+        """Hands results from the background threads to the window. One bad message must not stop
+        this: every still, thumbnail, export and caption arrives here."""
         try:
             while True:
-                msg = self.q.get_nowait()
-                kind = msg[0]
-                if kind == "frame":
-                    _, token, img = msg
-                    if token == self.req and img is not None and not self.player:
-                        self.frame = img
-                        self.redraw()
-                    if token == self.still_token:
-                        self.still_busy = False
-                        if self.still_again and not self.player:
-                            self.fetch_frame()
-                elif kind == "dropinfo":
-                    if msg[2]:
-                        self.remember_media(msg[1], msg[2])
-                    if self.drop:   # the ghost clips get their real length
-                        self.draw_drop_layer()
-                elif kind in ("thumbs", "peaks"):
-                    (self.thumbs if kind == "thumbs" else self.peaks)[msg[1]] = msg[2]
-                    self.draw_timeline()
-                elif kind == "src":
-                    _, key, img = msg
-                    self.src_pending.discard(key)
-                    if img is not None:
-                        self.src_cache[key] = img
-                        while len(self.src_cache) > 40:   # oldest first
-                            self.src_cache.pop(next(iter(self.src_cache)))
-                        if self.live_wanted:
-                            self.live_preview()
-                elif kind == "encoders":
-                    _, codecs, opus = msg
-                    if codecs:
-                        self.codecs, self.opus_enc = codecs, opus
-                    gpus = sorted({c[0].split("(")[1].rstrip(")") for c in codecs
-                                   if c[2] in HW_FAMILIES})
-                    if not self.export_proc:
-                        self.status.config(text="Ready" + (f"   ·   GPU encoding: {', '.join(gpus)}"
-                                                           if gpus else "") +
-                                           (f"   ·   {self.dnd_off}" if self.dnd_off else ""))
-                elif kind == "cap":
-                    self.status.config(text=msg[1])
-                    if msg[2] is not None:
-                        self.prog["value"] = msg[2] * 100
-                elif kind == "capclips":
-                    self.add_captions(msg[1], msg[2])
-                elif kind == "capdone":
-                    self.finish_captions(msg[1], msg[2])
-                elif kind == "progress":
-                    self.prog["value"] = msg[1] * 100
-                    self.status.config(text=f"Exporting...  {msg[1]:.0%}")
-                elif kind == "done":
-                    self.finish_export(msg[1], msg[2])
-        except queue.Empty:
-            pass
-        self.title_tick += 1
-        if self.title_tick % 12 == 0:   # about twice a second
-            self.update_title()
-            if time.monotonic() - self.recovery_at > AUTOSAVE_SECS:
-                self.autosave()
-        self.root.after(40, self.poll)
+                try:
+                    msg = self.q.get_nowait()
+                except queue.Empty:
+                    break
+                try:
+                    self.on_message(msg[0], msg)
+                except Exception:
+                    self.on_error(*sys.exc_info())
+            self.title_tick += 1
+            if self.title_tick % 12 == 0:   # about twice a second
+                self.update_title()
+                if time.monotonic() - self.recovery_at > AUTOSAVE_SECS:
+                    self.autosave()
+        except Exception:
+            self.on_error(*sys.exc_info())
+        finally:
+            self.root.after(40, self.poll)
+
+    def on_message(self, kind, msg):
+        if kind == "frame":
+            _, token, img = msg
+            if token == self.req and not self.player:
+                if img is not None:
+                    self.frame = img
+                    self.redraw()
+                elif self.clips:
+                    self.status.config(text="The picture at this time could not be read. Is a file "
+                                            "missing or damaged?")
+            if token == self.still_token:
+                self.still_busy = False
+                if self.still_again and not self.player:
+                    self.fetch_frame()
+        elif kind == "dropinfo":
+            if msg[2]:
+                self.remember_media(msg[1], msg[2])
+            if self.drop:   # the ghost clips get their real length
+                self.draw_drop_layer()
+        elif kind in ("thumbs", "peaks"):
+            (self.thumbs if kind == "thumbs" else self.peaks)[msg[1]] = msg[2]
+            self.draw_timeline()
+        elif kind == "src":
+            _, key, img = msg
+            self.src_pending.discard(key)
+            if img is not None:
+                self.src_cache[key] = img
+                while len(self.src_cache) > 40:   # oldest first
+                    self.src_cache.pop(next(iter(self.src_cache)))
+                if self.live_wanted:
+                    self.live_preview()
+        elif kind == "encoders":
+            _, codecs, opus = msg
+            if codecs:
+                self.codecs, self.opus_enc = codecs, opus
+            gpus = sorted({c[0].split("(")[1].rstrip(")") for c in codecs
+                           if c[2] in HW_FAMILIES})
+            if self.status.cget("text") == DETECTING:   # nothing more important there by now
+                self.status.config(text="Ready" + (f"   ·   GPU encoding: {', '.join(gpus)}"
+                                                   if gpus else "") +
+                                   (f"   ·   {self.dnd_off}" if self.dnd_off else ""))
+        elif kind == "cap":
+            self.status.config(text=msg[1])
+            if msg[2] is not None:
+                self.prog["value"] = msg[2] * 100
+        elif kind == "capclips":
+            self.add_captions(msg[1], msg[2])
+        elif kind == "capdone":
+            self.finish_captions(msg[1], msg[2])
+        elif kind == "progress":
+            self.prog["value"] = msg[1] * 100
+            self.status.config(text=f"Exporting...  {msg[1]:.0%}")
+        elif kind == "done":
+            self.finish_export(msg[1], msg[2])
 
     # ---------- playback ----------
     def toggle_play(self):
@@ -4151,27 +4414,33 @@ class App:
             return
         W, H = self.preview_size()
         fps = min(self.pfps, PREVIEW_FPS_CAP)
-        inputs, parts, vout, _, _ = self.graph(self.cur, end, W, H, self.fps_str(fps), audio=False)
-        parts.append(f"{vout}format=rgb24[pv]")
-        vcmd = (["ffmpeg", "-v", "error"] + inputs +
-                ["-filter_complex", ";".join(parts), "-map", "[pv]",
-                 "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+        fps_s = self.fps_str(fps)
+        vcmds = []
+        for a, b in self.windows(self.cur, end, fps_s, "v"):
+            inputs, parts, vout, _, _ = self.graph(a, b, W, H, fps_s, audio=False)
+            vcmds.append(["ffmpeg", "-v", "error"] + inputs +
+                         ["-filter_complex", ";".join(parts + [f"{vout}format=rgb24[pv]"]),
+                          "-map", "[pv]", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
         self.play_end = end
-        self.player = Player(vcmd, self.sound_cmd(min(self.cur + SOUND_LEAD, end), end), (W, H),
-                             float(self.fps_str(fps)), self.pvol.get())
+        self.player = Player(vcmds, self.sound_cmds(min(self.cur + SOUND_LEAD, end), end), (W, H),
+                             float(fps_s), self.pvol.get())
         self.play_from, self.shown, self.t0 = self.cur, 0, None
         self.play_btn.config(text=ICON["pause"])
         self.tick()
 
-    def sound_cmd(self, start, end):
-        """ffmpeg command that mixes the timeline's audio from start to end as WAV, or None."""
-        if self.mute.get() or not any(c["kind"] == "a" and not self.atracks[c["track"]]["muted"]
-                                      and c["start"] < end and c["start"] + c["dur"] > start
-                                      for c in self.clips):
+    def sound_cmds(self, start, end, preview=True):
+        """ffmpeg commands that mix the timeline's audio from start to end as raw 48 kHz stereo,
+        one after another (see windows()); None when there is nothing to hear."""
+        if preview and self.mute.get() or not any(
+                c["kind"] == "a" and not self.atracks[c["track"]]["muted"]
+                and c["start"] < end and c["start"] + c["dur"] > start for c in self.clips):
             return None
-        inputs, parts, _, aout, _ = self.graph(start, end, 2, 2, "30", video=False)
-        return (["ffmpeg", "-v", "error"] + inputs +
-                ["-filter_complex", ";".join(parts), "-map", aout, "-f", "wav", "-"])
+        out = []
+        for a, b in self.windows(start, end, "100", "a", 12, 24):
+            inputs, parts, _, aout, _ = self.graph(a, b, 2, 2, "30", video=False)
+            out.append(["ffmpeg", "-v", "error"] + inputs +
+                       ["-filter_complex", ";".join(parts), "-map", aout, "-f", "s16le", "-"])
+        return out
 
     def set_pvol(self, v):
         self.pvol.set(round(min(max(v, 0), 100)))
@@ -4200,7 +4469,7 @@ class App:
         if self.player:
             # the new sound starts a little ahead, as ffplay needs a moment to open the device
             t = min(self.cur + SOUND_LEAD, self.play_end)
-            self.player.set_sound(self.sound_cmd(t, self.play_end), self.pvol.get())
+            self.player.set_sound(self.sound_cmds(t, self.play_end), self.pvol.get())
 
     def pause(self):
         if self.tick_id:
@@ -4246,6 +4515,11 @@ class App:
             self.update_time()
         if ended:
             self.pause()
+            if not self.shown:   # nothing came: don't try again and again
+                log_error("playback: " + p.error())
+                self.status.config(text="This part could not be played   ·   " +
+                                        (p.error().splitlines() or ["FFmpeg gave no picture"])[-1][:120])
+                return
             if self.loop.get():
                 self.cur = self.render_range()[0]
                 self.play()
@@ -5077,10 +5351,7 @@ class App:
     def export(self):
         if self.export_proc:
             self.cancelled = True
-            try:
-                self.export_proc.kill()
-            except OSError:
-                pass
+            self.export_proc.stop()
             return
         if not self.clips:
             messagebox.showinfo("q-edit", "Open a video first.")
@@ -5116,7 +5387,9 @@ class App:
                 continue
         return False
 
-    def build_cmd(self, out, settings, codec, kbps):
+    def export_plan(self, out, settings, codec, kbps):
+        """What run_export() has to run: {"cmd": the encoder, "length": seconds} and, for a
+        timeline with many cuts, "pictures" and "sound" commands that feed it."""
         x, y, w, h = self.crop
         cw, ch = max(2, int(w) // 2 * 2), max(2, int(h) // 2 * 2)
         W, H = (self.vw + 1) // 2 * 2, (self.vh + 1) // 2 * 2
@@ -5128,57 +5401,111 @@ class App:
         audio = AUDIO[settings["audio"]] if self.any_audio() else "none"
         fps = settings["fps"] if settings["fps"] != "Source" else self.fps_str(self.pfps)
 
-        inputs, parts, vout, aout, _ = self.graph(rs, re, W, H, fps, audio=audio != "none")
-        cmd = ["ffmpeg", "-y", "-v", "error", "-nostats", "-progress", "pipe:1"] + inputs
-        fc = ";".join(parts) + f";{vout}crop={cw}:{ch}:{cx}:{cy}"
         ow, oh = self.output_dims()
+        finish = f"crop={cw}:{ch}:{cx}:{cy}"
         if (ow, oh) != (cw, ch):
-            fc += f",scale={ow}:{oh}"
-        fc += ",setsar=1[out]"
-
-        cmd += ["-filter_complex", fc, "-map", "[out]"]
-        if audio != "none":
-            cmd += ["-map", aout]
-        cmd += video_args(codec, settings["speed"], settings["mode"], settings["quality"],
-                          kbps, container)
-        cmd += audio_args(audio, settings["abr"], self.opus_enc)
+            finish += f",scale={ow}:{oh}"
+        finish += ",setsar=1"
+        head = ["ffmpeg", "-y", "-v", "error", "-nostats", "-progress", "pipe:1"]
+        encode = video_args(codec, settings["speed"], settings["mode"], settings["quality"],
+                            kbps, container) + audio_args(audio, settings["abr"], self.opus_enc)
         if container in ("mp4", "mov"):
-            cmd += ["-movflags", "+faststart"]
-        cmd.append(out)
-        return cmd, length
+            encode += ["-movflags", "+faststart"]
+        plan = {"out": out, "length": length, "sound": None, "pictures": None}
+        windows = self.windows(rs, re, fps, "va", 50, 50)
+        if len(windows) == 1:
+            inputs, parts, vout, aout, _ = self.graph(rs, re, W, H, fps, audio=audio != "none")
+            parts.append(f"{vout}{finish}[out]")
+            plan["cmd"] = head + inputs + ["-filter_complex", ";".join(parts), "-map", "[out]"] + \
+                (["-map", aout] if audio != "none" else []) + encode + [out]
+            return plan
+        # many cuts: rendered a stretch at a time into one encoder, as opening hundreds of files
+        # at once would take gigabytes of memory; the sound is mixed to a temporary file first
+        plan["pictures"], plan["frames"] = [], 0
+        for a, b in windows:
+            inputs, parts, vout, _, _ = self.graph(a, b, W, H, fps, audio=False)
+            parts.append(f"{vout}{finish},format=yuv420p[out]")
+            plan["pictures"].append(["ffmpeg", "-v", "error"] + inputs +
+                                    ["-filter_complex", ";".join(parts), "-map", "[out]",
+                                     "-f", "rawvideo", "-"])
+            plan["frames"] += max(1, round((b - a) * float(Fraction(fps))))
+        plan["frame_bytes"] = ow * oh * 3 // 2
+        plan["cmd"] = head + ["-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", f"{ow}x{oh}",
+                              "-r", fps, "-i", "-"]
+        if audio != "none":
+            plan["sound"] = self.sound_cmds(rs, re, preview=False)
+            plan["mix"] = str(CACHE_DIR / f"export_{os.getpid()}.flac")
+            plan["cmd"] += ["-i", plan["mix"], "-map", "0:v", "-map", "1:a"]
+        plan["cmd"] += encode + [out]
+        return plan
 
     def start_export(self, out, settings, codec, kbps):
         # written next to the target under another name and moved there when it is complete, so
         # a cancelled or failed export never costs the file that was there before
         part = Path(out)
         part = part.with_name(f"{part.stem}.exporting{part.suffix}")
-        cmd, length = self.build_cmd(str(part), settings, codec, kbps)
+        plan = self.export_plan(str(part), settings, codec, kbps)
         self.export_out, self.export_part = out, str(part)
         self.cancelled = False
         self.prog["value"] = 0
         self.export_btn.config(text="Cancel export")
         self.status.config(text=f"Exporting with {codec[0]}...")
-        try:
-            p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                 stdin=subprocess.DEVNULL, text=True, creationflags=NOWIN)
-        except OSError as e:
-            self.finish_export(False, str(e))
-            return
-        self.export_proc = p
-        threading.Thread(target=self.run_export, args=(p, length), daemon=True).start()
+        self.export_proc = Runs()
+        threading.Thread(target=self.run_export, args=(self.export_proc, plan), daemon=True).start()
 
-    def run_export(self, p, length):
-        err = []
-        threading.Thread(target=lambda: err.append(p.stderr.read()), daemon=True).start()
-        for line in p.stdout:
-            if line.startswith("out_time_us="):
-                try:
-                    self.q.put(("progress", min(1.0, int(line.split("=", 1)[1]) / 1e6 / length)))
-                except ValueError:
-                    pass
-        p.wait()
-        time.sleep(0.1)
-        self.q.put(("done", p.returncode == 0, ("".join(err)).strip()[-700:]))
+    def run_export(self, runs, plan):
+        """Background thread: runs an export_plan()."""
+        ok, err, log = False, "", CACHE_DIR / f"export_{os.getpid()}.log"
+        try:
+            CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            with open(log, "wb") as errors:
+                def start(cmd, **kw):
+                    return runs.start(cmd, stderr=errors, **kw)
+                if plan["sound"]:
+                    mix = start(["ffmpeg", "-y", "-v", "error", "-f", "s16le", "-ar", "48000", "-ac", "2",
+                                 "-i", "-", "-c:a", "flac", plan["mix"]],
+                                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+                    for block in run_chain(plan["sound"], 1 << 20, start) if mix else ():
+                        mix.stdin.write(block)
+                    if mix:
+                        mix.stdin.close()
+                        mix.wait()
+                p = start(plan["cmd"], **({"stdin": subprocess.PIPE} if plan["pictures"] else {}))
+                fed = []
+
+                def feed():
+                    try:
+                        n = 0
+                        for frame in run_chain(plan["pictures"], plan["frame_bytes"], start):
+                            if len(frame) == plan["frame_bytes"]:
+                                p.stdin.write(frame)
+                                n += 1
+                        fed.append(n)
+                        p.stdin.close()
+                    except (OSError, ValueError):   # the encoder stopped; its message says why
+                        pass
+                if p and plan["pictures"]:
+                    threading.Thread(target=feed, daemon=True).start()
+                for line in p.stdout if p else ():
+                    if line.startswith(b"out_time_us="):
+                        try:
+                            done = int(line.split(b"=", 1)[1]) / 1e6 / plan["length"]
+                            self.q.put(("progress", min(1.0, max(0.0, done))))
+                        except ValueError:
+                            pass
+                ok = bool(p) and p.wait() == 0
+                if ok and plan["pictures"] and fed != [plan["frames"]]:
+                    ok = False   # a stretch failed: better no file than one with a hole
+            err = log.read_text(encoding="utf-8", errors="replace").strip()[-700:]
+        except OSError as e:
+            ok, err = False, str(e)
+        for f in (plan.get("mix"), log):
+            try:
+                if f:
+                    os.remove(f)
+            except OSError:
+                pass
+        self.q.put(("done", ok, err))
 
     def finish_export(self, ok, err):
         self.export_proc = None
@@ -5637,9 +5964,10 @@ class App:
         if self.export_proc:
             if not messagebox.askyesno("q-edit", "An export is running. Quit anyway?"):
                 return
+            self.export_proc.stop()
             try:
-                self.export_proc.kill()
-                self.export_proc.wait(5)
+                for p in self.export_proc.procs:
+                    p.wait(5)
                 os.remove(self.export_part)   # half a video is no use to anyone
             except (OSError, subprocess.TimeoutExpired):
                 pass
