@@ -253,3 +253,101 @@ pub fn fitted(svg: &[u8], px: u32) -> Vec<u8> {
     let y = sharpest(&|y| draw(x, y));
     draw(x, y)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    use super::*;
+
+    const HEAD: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 20 20\" fill=\"none\" stroke=\"#fff\" \
+                        stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\">";
+
+    fn assets() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets")
+    }
+
+    #[test]
+    fn every_icon_follows_the_rules() {
+        for icon in Icon::ALL {
+            let svg = std::str::from_utf8(icon.svg()).expect("text");
+            let shapes = svg.strip_prefix(HEAD).and_then(|s| s.trim_end().strip_suffix("</svg>"));
+            let shapes = shapes.unwrap_or_else(|| panic!("{icon:?} doesn't start and end like the others"));
+            for shape in shapes.split("/>").filter(|s| !s.is_empty()) {
+                let (tag, attributes) = shape.split_once(' ').expect("a shape with attributes");
+                assert!(["<path", "<rect", "<circle"].contains(&tag), "{icon:?} has {tag}");
+                for [name, value] in attributes.split('"').collect::<Vec<_>>().as_chunks::<2>().0 {
+                    match name.trim() {
+                        "fill=" | "stroke=" => assert!(["#fff", "none"].contains(value), "{icon:?}: {value}"),
+                        "d=" | "x=" | "y=" | "width=" | "height=" | "rx=" | "cx=" | "cy=" | "r="
+                        | "fill-rule=" => {}
+                        other => panic!("{icon:?} has {other}"),
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_icon_draws_inside_its_margin() {
+        const FINE: usize = 10;
+        for icon in Icon::ALL {
+            let mask = icon.mask(20 * FINE as u32);
+            let ink = |x: usize, y: usize| mask[y * 20 * FINE + x] > 128;
+            let all = (0..mask.len()).map(|i| (i % (20 * FINE), i / (20 * FINE))).filter(|&(x, y)| ink(x, y));
+            let (mut count, inside) = (0, 2 * FINE - 1..18 * FINE + 1);
+            for (x, y) in all {
+                count += 1;
+                assert!(inside.contains(&x) && inside.contains(&y), "{icon:?} draws at {x} {y}, in tenths");
+            }
+            assert!(count > 0, "{icon:?} is empty");
+        }
+    }
+
+    #[test]
+    fn no_file_is_left_over() {
+        let names: BTreeSet<String> = Icon::ALL.iter().map(|i| format!("{}.svg", i.name())).collect();
+        assert_eq!(names.len(), Icon::ALL.len(), "two icons share a file");
+        let files = fs::read_dir(assets().join("icons")).expect("the folder");
+        let files: BTreeSet<String> = files.map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
+        assert_eq!(files, names);
+    }
+
+    #[test]
+    fn lines_are_sharp_at_every_size() {
+        for px in [16, 20, 24, 28, 32, 40] {
+            let mask = Icon::Minus.mask(px as u32);
+            let across: Vec<u8> = mask.chunks(px).map(|row| row[px / 2]).collect();
+            let blurred = across.iter().filter(|a| (65..255).contains(*a)).count();
+            assert!(across.contains(&255) && blurred <= 1, "{px} pixels: {across:?}");
+        }
+    }
+
+    #[test]
+    fn logos_can_be_read_and_the_windows_icons_hold_all_sizes() {
+        for file in ["logo", "logo-mark", "logo-wide", "project", "small/logo-16", "small/project-24"] {
+            let svg = fs::read(assets().join(format!("{file}.svg"))).expect(file);
+            Tree::from_data(&svg, &Options::default()).expect(file);
+        }
+        for name in ["q-edit.ico", "project.ico"] {
+            let file = fs::read(assets().join(name)).expect(name);
+            assert_eq!(file[..6], [0, 0, 1, 0, 9, 0], "{name}");
+            let entries: Vec<&[u8]> = file[6..].chunks(16).take(9).collect();
+            // 256 is written as 0
+            assert_eq!(
+                entries.iter().map(|e| e[0]).collect::<Vec<_>>(),
+                [16, 20, 24, 32, 40, 48, 64, 128, 0],
+                "{name}"
+            );
+            let number =
+                |entry: &[u8], at: usize| u32::from_le_bytes(entry[at..at + 4].try_into().unwrap()) as usize;
+            let end = entries.iter().fold(6 + 9 * 16, |at, entry| {
+                assert_eq!(number(entry, 12), at, "{name}");
+                at + number(entry, 8)
+            });
+            assert_eq!(end, file.len(), "{name}");
+        }
+    }
+}

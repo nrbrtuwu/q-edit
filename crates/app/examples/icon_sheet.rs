@@ -61,8 +61,8 @@ fn picture(icon: &str, px: u32) -> Pixmap {
 
 /// All icons at twice their normal size, with names, in groups.
 fn overview() {
-    const COLUMNS: usize = 11;
-    const CELL: (f32, f32) = (156.0, 108.0);
+    const COLUMNS: usize = 12;
+    const CELL: (f32, f32) = (146.0, 108.0);
     const MARGIN: f32 = 44.0;
     const HEADING: f32 = 64.0;
     let first = |i: usize| GROUPS.get(i).map_or(Icon::ALL.len(), |g| g.1 as usize);
