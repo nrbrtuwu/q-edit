@@ -9,7 +9,8 @@ use qedit_core::autosave::{self, Recovery};
 use qedit_core::{Time, paths};
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::time::{Duration, Instant, SystemTime};
 
 /// Tasks shorter than this end without a sound.
 const LONG: f32 = 8.0;
@@ -21,6 +22,8 @@ pub(crate) struct Keeping {
     recovery: Option<Arc<Recovery>>,
     /// The open project was left behind by a crash; the copy goes when it is saved.
     pub recovered: Option<autosave::Leftover>,
+    /// A copy is being written right now.
+    writing: Arc<AtomicBool>,
     /// The revision of the project that was written last.
     written: u64,
     next: f64,
@@ -36,7 +39,10 @@ pub(crate) fn tick(app: &mut App, ctx: &Context) {
         app.keeping.next = now + app.settings.general.autosave.max(1) as f64;
     }
     if !app.ed.dirty() || app.start.is_some() {
-        if app.keeping.written != 0 {
+        if app.keeping.writing.load(SeqCst) {
+            // else the copy would be there after it was deleted
+            ctx.request_repaint_after_secs(0.1);
+        } else if app.keeping.written != 0 {
             app.keeping.written = 0;
             if let Some(r) = &app.keeping.recovery {
                 r.clear();
@@ -57,9 +63,15 @@ pub(crate) fn tick(app: &mut App, ctx: &Context) {
     if app.settings.general.save_automatically && app.file.is_some() {
         app.save(false, |_| {});
     } else if let Some(r) = app.keeping.recovery.clone() {
-        let (p, file) = (app.ed.project().clone(), app.file.clone());
+        let (p, file, writing) = (app.ed.project().clone(), app.file.clone(), app.keeping.writing.clone());
+        writing.store(true, SeqCst);
         app.jobs.quietly(
-            move |_| Ok(r.write(&p, file.as_deref())?),
+            move |_| {
+                let done = r.write(&p, file.as_deref());
+                drop(r);
+                writing.store(false, SeqCst);
+                Ok(done?)
+            },
             |_, r| {
                 if let Err(e) = r {
                     log::error!("autosave: {e:#}");
@@ -198,6 +210,10 @@ pub(crate) fn quit(app: &mut App) {
 /// The very last thing before the program ends.
 pub(crate) fn close(app: &mut App) {
     crate::panels::queue::close(app);
+    let end = Instant::now() + Duration::from_secs(3);
+    while app.keeping.writing.load(SeqCst) && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(5));
+    }
     if let Some(r) = app.keeping.recovery.take().and_then(Arc::into_inner) {
         r.close();
     }
@@ -269,6 +285,42 @@ mod tests {
         assert!(!dir.path().join("a/f").exists());
         std::fs::write(dir.path().join("a/f"), [0; 7]).unwrap();
         assert_eq!(prune(dir.path(), Duration::ZERO), 7);
+    }
+
+    #[test]
+    fn unsaved_work_is_copied_until_it_is_saved() {
+        let mut app = testing::app(testing::sample());
+        app.settings.files.cache_days = 0;
+        let ctx = app.ctx.clone();
+        let at = |app: &mut App, t: f64| {
+            let input = egui::RawInput { time: Some(t), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| tick(app, ui.ctx()));
+            out.textures_delta.clear();
+            while app.keeping.writing.load(SeqCst) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        let name = format!("Copy {}", std::process::id());
+        let copies = || {
+            let all = std::fs::read_dir(paths::recovery_dir()).into_iter().flatten().flatten();
+            all.filter(|f| f.path().extension().is_some_and(|e| e == "qedit"))
+                .filter(|f| std::fs::read_to_string(f.path()).is_ok_and(|t| t.contains(&name)))
+                .count()
+        };
+        at(&mut app, 0.0);
+        app.ed.edit("Rename", |p| p.seq_mut().name = name.clone());
+        at(&mut app, 5.0);
+        assert_eq!(copies(), 0);
+        at(&mut app, 25.0);
+        assert_eq!(copies(), 1);
+        app.ed.mark_saved();
+        at(&mut app, 26.0);
+        assert_eq!(copies(), 0);
+        app.ed.edit("Rename", |p| p.seq_mut().name = format!("{name} again"));
+        at(&mut app, 50.0);
+        assert_eq!(copies(), 1);
+        close(&mut app);
+        assert_eq!(copies(), 0, "q-edit was closed in order");
     }
 
     #[test]
