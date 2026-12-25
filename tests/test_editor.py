@@ -1747,21 +1747,20 @@ class Sound(Case):
             self.assertAlmostEqual(len(data) / 4 / 48000, 4 / rate, delta=0.001)
         a.mute.set(True)
         a.loop.set(False)
-        for attempt in range(3):   # the computer may be busy with the other tests
-            a.cur = 0.0
-            self.key("l")
-            self.key("l")
-            self.key("l")
-            self.assertEqual(a.rate, 2.0)
-            self.wait(lambda: a.cur > 0.3)
-            t, at = time.perf_counter(), a.cur
-            self.pump(0.8)
-            speed = (a.cur - at) / (time.perf_counter() - t)
-            self.key("k")
-            self.assertIsNone(a.player)
-            if abs(speed - 2.0) < 0.5:
-                break
-        self.assertAlmostEqual(speed, 2.0, delta=0.5)
+        while a.tl_end() < 20:   # long enough not to end before a busy computer gets to measure
+            self.add("wide30.mp4")
+        a.cur = 0.0
+        self.key("l")
+        self.key("l")
+        self.key("l")
+        self.assertEqual(a.rate, 2.0)
+        self.wait(lambda: a.cur > 0.3)
+        t, at = time.perf_counter(), a.cur
+        self.pump(1.0)
+        self.assertAlmostEqual((a.cur - at) / (time.perf_counter() - t), 2.0, delta=0.5)
+        self.assertIsNotNone(a.player)
+        self.key("k")
+        self.assertIsNone(a.player)
         a.loop.set(True)
         a.mute.set(False)
 
