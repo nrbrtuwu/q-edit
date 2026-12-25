@@ -1875,8 +1875,11 @@ class App:
         self.thumbs, self.peaks, self.tiles = {}, {}, {}   # timeline filmstrips and waveforms
         self.crop = [0.0, 0.0, 0.0, 0.0]
         self.frame = self.frame_photo = self.photo_key = None
-        self.req = 0
+        self.req = self.still_token = 0
         self.after_id = self.tick_id = None
+        # while scrubbing: one still at a time, and the newest playhead position right after it
+        self.still_busy = self.still_again = False
+        self.trim_t = None    # the frame shown while a clip's edge is dragged
         # live inspector preview: source frames decoded once, then edited in memory
         self.src_cache, self.src_pending = {}, set()
         self.live_job = self.live_wanted = self.replay_job = self.vol_job = None
@@ -2284,6 +2287,8 @@ class App:
     def frame_t(self):
         """Time of the preview still: the playhead, kept just inside the last clip when it sits
         on its very end (past the end there is nothing, so the frame is black)."""
+        if self.trim_t is not None:
+            return self.trim_t
         end = self.tl_end()
         return min(self.cur, max(end - 0.05, 0.0)) if end - 0.05 <= self.cur <= end else self.cur
 
@@ -3387,6 +3392,10 @@ class App:
                                                       o["dur"] - dt)
                 else:
                     c["dur"] = o["dur"] + dt
+            c = self.by_id(d["id"])   # the preview shows the first / last frame that stays
+            self.trim_t = c["start"] if d["mode"] == "left" else max(
+                c["start"], c["start"] + c["dur"] - 1 / max(self.pfps, 1))
+            self.scrub_frame()
         self.draw_timeline_soon()
 
     def on_tl_release(self, e):
@@ -3397,7 +3406,10 @@ class App:
             if self.resume:
                 self.resume = False
                 self.play()
+            else:
+                self.schedule_frame()
             return
+        self.trim_t = None
         if d.get("moved"):
             if d["mode"] in ("left", "right"):   # trimmed by hand: stop stretching it
                 for i in d["orig"]:
@@ -3667,6 +3679,18 @@ class App:
             self.root.after_cancel(self.after_id)
         self.after_id = self.root.after(delay, self.fetch_frame)
 
+    def scrub_frame(self):
+        """A still for a playhead that keeps moving: fetched right away, or as soon as the one on
+        its way is there, so the picture follows the mouse instead of waiting for it to rest."""
+        if not self.clips or self.player:
+            return
+        if self.still_busy:
+            self.still_again = True
+        else:
+            if self.after_id:
+                self.root.after_cancel(self.after_id)
+            self.fetch_frame()
+
     # ---------- live preview ----------
     def visible_layers(self, t):
         """Visual clips under time t, bottom track first: what graph() overlays there."""
@@ -3785,19 +3809,29 @@ class App:
         self.after_id = None
         if not self.clips:
             return
-        self.prefetch_sources()
+        if not self.tdrag:   # not on every step of a scrub, that would double the work
+            self.prefetch_sources()
+        self.still_busy, self.still_again = True, False
         self.req += 1
         W, H = self.preview_size()
         t = self.frame_t()
         inputs, parts, vout, _, _ = self.graph(t, t + 0.2, W, H, self.fps_str(self.pfps),
                                                audio=False)
         parts.append(f"{vout}format=rgb24[pv]")
-        cmd = (["ffmpeg", "-v", "error"] + inputs +
+        # one filter thread: for a single frame, starting a pool per filter takes longer than
+        # the work (measured: 0.10 s instead of 0.54 s a still for 720p60, 0.19 / 0.30 for 1080p)
+        cmd = (["ffmpeg", "-v", "error", "-filter_complex_threads", "1"] + inputs +
                ["-filter_complex", ";".join(parts), "-map", "[pv]", "-frames:v", "1",
                 "-f", "image2pipe", "-c:v", "bmp", "-"])
-        token = self.req
-        threading.Thread(target=lambda: self.q.put(("frame", token, run_bmp(cmd))),
-                         daemon=True).start()
+        token = self.still_token = self.req
+
+        def work():
+            img = None
+            try:
+                img = run_bmp(cmd)
+            finally:   # always answered, or scrubbing would wait for it forever
+                self.q.put(("frame", token, img))
+        threading.Thread(target=work, daemon=True).start()
 
     def poll(self):
         try:
@@ -3809,6 +3843,10 @@ class App:
                     if token == self.req and img is not None and not self.player:
                         self.frame = img
                         self.redraw()
+                    if token == self.still_token:
+                        self.still_busy = False
+                        if self.still_again and not self.player:
+                            self.fetch_frame()
                 elif kind == "dropinfo":
                     if msg[2]:
                         self.remember_media(msg[1], msg[2])
@@ -3991,6 +4029,8 @@ class App:
         self.draw_playhead()
         if playing:
             self.play()
+        elif self.tdrag:
+            self.scrub_frame()
         else:
             self.schedule_frame()
 
