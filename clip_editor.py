@@ -245,6 +245,7 @@ EDGE, SNAP_PX = 6, 8
 LANE, HEAD_BG, PLAYHEAD = "#1a1a20", "#25252d", "#ff4d4d"
 CLIP_V, CLIP_V_D, CLIP_A, CLIP_A_D = "#3b5f8f", "#2a4468", "#2f7a55", "#1f553b"
 CLIP_C, CLIP_C_D = "#9a6a2a", "#6e4b1c"   # captions
+CLIP_B, CLIP_B_D = "#6b4a94", "#4c346b"   # blur boxes
 TICKS = [0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800]
 TRACK_MIN_H, TRACK_MAX_H = 24, 160
 # per-clip settings edited in the inspector; stored flat on the clip dict, missing = default
@@ -252,7 +253,8 @@ CLIP_DEFAULTS = {"zoom": 1.0, "pos_x": 0.0, "pos_y": 0.0, "rotation": 0.0, "flip
                  "flip_v": False, "crop_l": 0.0, "crop_r": 0.0, "crop_t": 0.0, "crop_b": 0.0,
                  "opacity": 100.0, "fade_in": 0.0, "fade_out": 0.0, "volume": 0.0, "pan": 0.0,
                  "bright": 0.0, "contrast": 0.0, "satur": 0.0, "temp": 0.0, "blur_bg": False,
-                 "slow_zoom": 0.0, "trans": 0.0, "trans_kind": "Dissolve", "clean": False, "speed": 100.0, "keep_pitch": True, "highlight": True, "hl_color": "Yellow",
+                 "slow_zoom": 0.0, "hide": "Blur", "box_w": 30.0, "box_h": 20.0, "strength": 50.0,
+                 "trans": 0.0, "trans_kind": "Dissolve", "clean": False, "speed": 100.0, "keep_pitch": True, "highlight": True, "hl_color": "Yellow",
                  "font": "Montserrat SemiBold", "text_color": "#FFFFFF", "outline": 100.0,
                  "outline_color": "#000000", "box": 0.0, "box_color": "#000000", "upper": False}
 THUMB_H = 72          # height thumbnails are extracted at
@@ -434,6 +436,32 @@ def tint(im, c):
     if alpha:
         im.putalpha(alpha)
     return im
+
+
+def hidden_spot(c, vw, vh, W, H):
+    """A blur box in a W x H render: (x, y, width, height, strength) in whole even pixels, inside the
+    frame; None when it is outside. Strength is a blur radius or the size of the squares."""
+    k = W / max(vw, 1)
+    w, h = (cp(c, key) / 100 * side * cp(c, "zoom") for key, side in (("box_w", W), ("box_h", H)))
+    cx, cy = W / 2 + cp(c, "pos_x") * k, H / 2 - cp(c, "pos_y") * k
+    x0, x1 = (min(max(round(v / 2) * 2, 0), W // 2 * 2) for v in (cx - w / 2, cx + w / 2))
+    y0, y1 = (min(max(round(v / 2) * 2, 0), H // 2 * 2) for v in (cy - h / 2, cy + h / 2))
+    if x1 - x0 < 2 or y1 - y0 < 2:
+        return None
+    size = (0.1 + 0.9 * cp(c, "strength") / 100) * min(W, H) * (0.05 if cp(c, "hide") == "Blur" else 0.09)
+    return x0, y0, x1 - x0, y1 - y0, max(1 if cp(c, "hide") == "Blur" else 2, round(size))
+
+
+def hide_spot(im, spot, kind):
+    """Blurs / pixelates that part of a PIL picture in place, like graph() does."""
+    x, y, w, h, n = spot
+    part = im.crop((x, y, x + w, y + h))
+    if kind == "Blur":
+        part = part.filter(ImageFilter.BoxBlur(n)).filter(ImageFilter.BoxBlur(n))
+    else:
+        part = part.resize((max(1, round(w / n)), max(1, round(h / n))), Image.BOX).resize(
+            (w, h), Image.NEAREST)
+    im.paste(part, (x, y))
 
 
 def backdrop_size(W, H):
@@ -2877,6 +2905,7 @@ class App:
                       ("Paste and make room", "Ctrl+Shift+V", lambda: self.paste(insert=True)),
                       ("Paste only the settings", "Ctrl+Alt+V", self.paste_settings), None,
                       ("Add text", "T", self.add_text),
+                      ("Add blur box", "B", self.add_blur),
                       ("Auto captions…", "", self.auto_captions),
                       ("Edit all captions…", "", self.edit_captions), None,
                       ("Add / remove a transition", "Ctrl+T", self.add_transition),
@@ -3108,6 +3137,7 @@ class App:
                 ("Alt+Shift+Left", "", lambda: self.nudge(-10)),
                 ("Alt+Shift+Right", "", lambda: self.nudge(10)),
                 ("T", "Add text at the playhead", self.add_text),
+                ("B", "Add a blur box: hides a face or a name", self.add_blur),
                 ("Ctrl+D", "Duplicate the selected clips", self.duplicate),
                 ("Ctrl+C", "Copy", self.copy_sel),
                 ("Ctrl+X", "Cut", lambda: self.copy_sel(True)),
@@ -3990,6 +4020,11 @@ class App:
               ("Composite", [("opacity", "Opacity", 0, 100, 0.5, "{:.0f}%", True)]),
               ("Fade", [("fade_in", "Fade in", 0, 10, 0.02, "{:.2f} s", True),
                         ("fade_out", "Fade out", 0, 10, 0.02, "{:.2f} s", True)])],
+        "b": [("Blur box", [("box_w", "Width", 1, 100, 0.2, "{:.0f}%", True),
+                            ("box_h", "Height", 1, 100, 0.2, "{:.0f}%", True),
+                            ("strength", "Strength", 0, 100, 0.5, "{:.0f}%", True),
+                            ("pos_x", "Position X", -10000, 10000, 1, "{:.0f}", False),
+                            ("pos_y", "Position Y", -10000, 10000, 1, "{:.0f}", False)])],
         "a": [("Audio", [("volume", "Volume", -60, 12, 0.1, "{:+.1f} dB", True),
                          ("pan", "Pan", -1, 1, 0.01, "{:+.2f}", True)]),
               ("Fade", [("fade_in", "Fade in", 0, 10, 0.02, "{:.2f} s", True),
@@ -4008,7 +4043,7 @@ class App:
         ttk.Label(head, text="Inspector", style="Panel.TLabel",
                   font=("Segoe UI Semibold", 11)).pack(side="left")
         self.insp_tabs = {}
-        for kind in ("a", "v", "c"):
+        for kind in ("a", "v", "c", "b"):
             self.insp_tabs[kind] = self.btn(head, "", lambda k=kind: self.set_insp_tab(k),
                                             style="ToolText.TButton")
         self.insp_name = ttk.Label(box, text="", style="PanelMuted.TLabel", font=SMALL_FONT)
@@ -4147,6 +4182,21 @@ class App:
                                                            self.insp_end())).pack(side="left", padx=4)
                     self.fields[("v", "blur_bg")] = var
                     r += 1
+                if title == "Blur box":
+                    ttk.Label(body, text="Look", style="PanelMuted.TLabel").grid(row=r, column=0,
+                                                                                 sticky="w")
+                    self.hide_var = tk.StringVar(value="Blur")
+                    hb = ttk.Combobox(body, textvariable=self.hide_var, values=["Blur", "Squares"],
+                                      state="readonly", width=20)
+                    hb.grid(row=r, column=1, columnspan=3, sticky="ew", pady=(4, 0))
+                    hb.bind("<<ComboboxSelected>>", lambda e: (
+                        self.insp_set("b", "hide", self.hide_var.get()), self.insp_end()))
+                    r += 1
+                    ttk.Label(body, text="Hides what is under it: a face, a name, a number plate. Drag it "
+                                         "in the preview; its track must be above the video.",
+                              style="PanelMuted.TLabel", font=SMALL_FONT, wraplength=300,
+                              justify="left").grid(row=r, column=0, columnspan=4, sticky="w", pady=(8, 0))
+                    r += 1
                 if title == "Audio":
                     var = tk.BooleanVar()
                     ttk.Checkbutton(body, text="Clean up voice (less noise, evenly loud)",
@@ -4214,8 +4264,8 @@ class App:
 
     @staticmethod
     def ikind(c):
-        """Inspector tab of a clip: "c" for captions, else its kind."""
-        return "c" if "caption" in c else c["kind"]
+        """Inspector tab of a clip: "c" for captions, "b" for blur boxes, else its kind."""
+        return "b" if "blur" in c else "c" if "caption" in c else c["kind"]
 
     def insp_clips(self, kind):
         """Selected clips the inspector edits on this tab; the clicked one comes first."""
@@ -4234,7 +4284,7 @@ class App:
                 tuple(sorted(clips[0].items())) if clips else None)
 
     def refresh_inspector(self, force=False):
-        kinds = [k for k in ("c", "v", "a") if self.insp_clips(k)]
+        kinds = [k for k in ("c", "b", "v", "a") if self.insp_clips(k)]
         if kinds and self.insp_kind not in kinds:
             self.insp_kind = kinds[0]
         sig = self.insp_signature()
@@ -4246,7 +4296,7 @@ class App:
             if kind in kinds:
                 vc = self.insp_clips("v")
                 image = kind == "v" and self.media.get(vc[0]["path"], {}).get("image")
-                b.config(text="Caption" if kind == "c" else "Image" if image else
+                b.config(text="Caption" if kind == "c" else "Blur box" if kind == "b" else "Image" if image else
                          ("Video" if kind == "v" else "Audio"),
                          style="ToolTextOn.TButton" if kind == self.insp_kind else "ToolText.TButton")
                 b.pack(side="right", padx=(2, 0))
@@ -4262,7 +4312,8 @@ class App:
         self.insp_empty.pack_forget()
         c = clips[0]
         more = f"   (+{len(clips) - 1} more)" if len(clips) > 1 else ""
-        self.insp_name.config(text=(("Caption at " if "words" in c else "Text at ") +
+        self.insp_name.config(text=("Blur box at " + fmt_time(c["start"]) if "blur" in c else
+                                    ("Caption at " if "words" in c else "Text at ") +
                                     fmt_time(c["start"]) if "caption" in c
                                     else Path(c["path"]).name[:40]) + more)
         if self.insp_shown != self.insp_kind:   # layout work only when the tab changes
@@ -4284,6 +4335,8 @@ class App:
             self.trans_var.set(cp(c, "trans_kind"))
             self.filter_var.set(next((n for n, f in FILTERS.items()
                                       if all(cp(c, k) == f.get(k, 0.0) for k in COLOURS)), "Own"))
+        if self.insp_kind == "b":
+            self.hide_var.set(cp(c, "hide"))
         if self.insp_kind == "c":
             for key, sw in self.swatches.items():
                 sw.show(hl_color(c) if key == "hl_color" else cp(c, key))
@@ -4344,7 +4397,7 @@ class App:
             if self.replay_job:
                 self.root.after_cancel(self.replay_job)
             self.replay_job = self.root.after(300, self.replay)
-        elif kind in ("v", "c"):
+        elif kind in ("v", "c", "b"):
             self.queue_live()
 
     def pick_transition(self):
@@ -4411,7 +4464,7 @@ class App:
         src, before = clips[0], self.snapshot()
         src = self.by_id(src["id"])
         keys = TEXT_LOOK + ("zoom",) + (("pos_x", "pos_y") if "words" in src else ())
-        others = [c for c in self.clips if "caption" in c and ("words" in c) == ("words" in src)]
+        others = [c for c in self.clips if self.ikind(c) == "c" and ("words" in c) == ("words" in src)]
         for c in others:
             for k in keys:
                 self.set_prop(c, k, cp(src, k))
@@ -4610,7 +4663,7 @@ class App:
             x0 = max(x0, HEAD_W)
             video = cl["kind"] == "v"
             caption = "caption" in cl
-            body, dark = ((CLIP_C, CLIP_C_D) if caption else (CLIP_V, CLIP_V_D) if video
+            body, dark = ((CLIP_B, CLIP_B_D) if "blur" in cl else (CLIP_C, CLIP_C_D) if caption else (CLIP_V, CLIP_V_D) if video
                           else (CLIP_A, CLIP_A_D))
             off = self.track_off(cl["kind"], cl["track"])
             lost = self.offline(cl)
@@ -5211,6 +5264,7 @@ class App:
                 vt = r[1] if r and r[0] == "v" else None
                 menu.add_command(label=f"Add text here   ({fmt_time(at)})",
                                  command=lambda: self.add_text(at, vt))
+                menu.add_command(label="Add blur box here", command=lambda: self.add_blur(at, vt))
                 gap = r and self.gap_at(r[0], r[1], at)
                 if gap:
                     menu.add_command(label=f"Close this gap   ({fmt_time(gap[1] - gap[0])})",
@@ -5355,8 +5409,11 @@ class App:
             for ti, tr in enumerate(self.vtracks):
                 if tr["hidden"]:
                     continue
-                caps, runs = [], []
+                caps, runs, spots = [], [], []
                 for c, s, e in spans("v", ti):
+                    if "blur" in c:
+                        spots.append((c, frame(s), frame(e)))
+                        continue
                     if "caption" in c:   # drawn by one ass filter per track, below
                         if e - s >= 0.01:
                             caps.append((c, s, e))
@@ -5397,6 +5454,22 @@ class App:
                                  f"y='(H-h)/2-{py * k:.2f}{sy}':eof_action=pass[o{n}]")
                     vout = f"[o{n}]"
                     n += 1
+                for k, (c, a, b) in enumerate(spots):
+                    spot = hidden_spot(c, self.vw, self.vh, W, H)
+                    if not spot or b <= a:
+                        continue
+                    x, y, w, h, size = spot
+                    on = f"enable='between(t,{(a - 0.5) / float(rate):.4f},{(b - 0.5) / float(rate):.4f})'"
+                    if cp(c, "hide") == "Blur":   # 4:4:4: colours are blurred as far as brightness
+                        how = f"format=yuv444p,avgblur={size}:{on},avgblur={size}:{on}"
+                    else:
+                        how = (f"scale={max(1, round(w / size))}:{max(1, round(h / size))}:flags=area,"
+                               f"scale={w}:{h}:flags=neighbor")
+                    t = f"{ti}_{k}"
+                    parts += [f"{vout}split[ba{t}][bb{t}]",
+                              f"[bb{t}]crop={w}:{h}:{x}:{y},{how},format=yuv420p[bc{t}]",
+                              f"[ba{t}][bc{t}]overlay={x}:{y}:{on}[bd{t}]"]
+                    vout = f"[bd{t}]"
                 if caps:
                     ass, fonts = self.write_ass(caps, t0)
                     parts.append(f"{vout}ass=filename='{ff_path(ass)}':fontsdir='{ff_path(fonts)}'"
@@ -5759,6 +5832,11 @@ class App:
         out = Image.new("RGB", (W, H), "black")
         k = W / max(self.vw, 1)
         for c in layers:
+            if "blur" in c:
+                spot = hidden_spot(c, self.vw, self.vh, W, H)
+                if spot:
+                    hide_spot(out, spot, cp(c, "hide"))
+                continue
             if "caption" in c:   # drawn with the export's font, size and outline
                 im = caption_image(c, self.vw, self.vh, k * cp(c, "zoom"),
                                    active_word(c, t) if cp(c, "highlight") else None)
@@ -6564,6 +6642,10 @@ class App:
     def clip_geom(self, c):
         """(center x, center y, width, height, rotation) of a visual clip in frame pixels,
         placed the way graph() places it."""
+        if "blur" in c:
+            z = cp(c, "zoom") / 100
+            return (self.vw / 2 + cp(c, "pos_x"), self.vh / 2 - cp(c, "pos_y"),
+                    cp(c, "box_w") * self.vw * z, cp(c, "box_h") * self.vh * z, 0.0)
         if "caption" in c:
             w, h = caption_size(c, self.vw, self.vh)
             z = cp(c, "zoom")
@@ -7110,7 +7192,7 @@ class App:
 
     def caption_list(self):
         """The captions in order of time; only if there are none, the typed texts."""
-        caps = [c for c in self.clips if "caption" in c]
+        caps = [c for c in self.clips if self.ikind(c) == "c"]
         return sorted([c for c in caps if "words" in c] or caps, key=lambda c: (c["start"], c["track"]))
 
     def export_subtitles(self, path=None):
@@ -7142,20 +7224,20 @@ class App:
             return
         CaptionsWindow(self)
 
-    def add_text(self, at=None, track=None, look=None):
-        """A text element: a caption clip (same renderer, inspector and font) typed by hand,
-        IMAGE_DUR long at the playhead (or `at`), centred, on the lowest video track that is
-        above every video under it and free there (a new top track if none is)."""
+    def put_over(self, at, track, dur=IMAGE_DUR):
+        """A new clip without a file for something drawn over the videos: `dur` s long at the playhead
+        (or `at`), on that track or, when there is no room, on the lowest one that is above every
+        video under it and free there (a new top track if none is)."""
         self.pause()
-        before = self.snapshot()
         if not self.vw:
             self.set_frame((1920, 1080))
         start = self.cur if at is None else at
-        end = start + IMAGE_DUR
+        end = start + dur
 
         def busy(i):
-            return any(c["kind"] == "v" and c["track"] == i and c["start"] < end - 1e-6
-                       and c["start"] + c["dur"] > start + 1e-6 for c in self.clips)
+            return self.locked("v", i) or any(
+                c["kind"] == "v" and c["track"] == i and c["start"] < end - 1e-6
+                and c["start"] + c["dur"] > start + 1e-6 for c in self.clips)
         if track is None or busy(track):
             under = [c["track"] for c in self.clips if c["kind"] == "v" and "caption" not in c
                      and c["start"] < end and c["start"] + c["dur"] > start]
@@ -7163,9 +7245,32 @@ class App:
                           if not busy(i)), len(self.vtracks))
         while len(self.vtracks) <= track:
             self.vtracks.append({"hidden": False})
-        c = {"id": self.new_id(), "kind": "v", "track": track, "path": self.caption_media(),
-             "start": start, "inp": 0.0, "dur": IMAGE_DUR, "link": None, "caption": "Text",
-             "highlight": False}
+        return {"id": self.new_id(), "kind": "v", "track": track, "path": self.caption_media(),
+                "start": start, "inp": 0.0, "dur": dur, "link": None}
+
+    def add_blur(self, at=None, track=None):
+        """Edit > Add blur box: hides a part of the picture, for as long as the video under it."""
+        t = self.cur if at is None else at
+        under = [c["start"] + c["dur"] - t for c in self.clips if self.ikind(c) == "v"
+                 and c["start"] <= t < c["start"] + c["dur"]]
+        before = self.snapshot()
+        c = dict(self.put_over(at, track, max(max(under, default=IMAGE_DUR), 0.5)), caption="Blur box",
+                 blur=True)
+        self.clips.append(c)
+        self.sel = {c["id"]}
+        self.insp_focus, self.insp_kind = c["id"], "b"
+        self.commit(before)
+        self.refresh_inspector(force=True)
+        self.schedule_frame()
+        self.status.config(text="Blur box added   ·   drag it over what should be hidden; its corners "
+                                "make it bigger")
+
+    def add_text(self, at=None, track=None, look=None):
+        """A text element: a caption clip (same renderer, inspector and font) typed by hand,
+        IMAGE_DUR long at the playhead (or `at`), centred, on the lowest video track that is
+        above every video under it and free there (a new top track if none is)."""
+        before = self.snapshot()
+        c = dict(self.put_over(at, track), caption="Text", highlight=False)
         self.clips.append(c)
         self.sel = {c["id"]}
         self.insp_focus, self.insp_kind = c["id"], "c"

@@ -961,6 +961,38 @@ class Picture(Case):
         self.app.fit_frame(False)
         self.assertNotIn("zoom", self.app.clips[0])
 
+    def test_blur_box_matches_the_export(self):
+        self.add("wide60_two_sounds.mp4")
+        self.app.cur = 0.5
+        self.app.add_blur()
+        c = self.app.clips[-1]
+        self.assertEqual((c["track"], round(c["dur"], 2)), (1, 5.5))
+        for look in ({}, {"strength": 100.0, "pos_x": 100.0, "pos_y": 60.0}, {"hide": "Squares"},
+                     {"hide": "Squares", "strength": 0.0, "zoom": 2.0}, {"pos_x": -300.0}, {"pos_x": -9000.0}):
+            for k in ("strength", "pos_x", "pos_y", "hide", "zoom"):
+                c.pop(k, None)
+            c.update(look)
+            with self.subTest(look):
+                self.assertSamePicture(1.0, limit=4.0)
+        c.pop("pos_x")
+        c.update(box_w=100.0, box_h=100.0, strength=100.0)
+
+        def detail(t):
+            im = self.ffmpeg_frame(t).convert("L")
+            return ImageStat.Stat(ImageChops.difference(im, ImageChops.offset(im, 1, 0))).mean[0]
+        self.assertGreater(detail(0.4), 1.5 * detail(1.0))   # only while the box is there
+        self.assertEqual(self.app.caption_list(), [])
+
+    def test_blur_box_in_the_inspector(self):
+        self.add("wide30.mp4")
+        self.key("b")
+        self.assertEqual(self.app.insp_kind, "b")
+        self.app.insp_set("b", "box_w", 50)
+        self.app.insp_end()
+        self.assertEqual(self.app.clip_geom(self.app.clips[-1]), (320, 180, 320, 72, 0.0))
+        p = self.export("blurred.mp4")
+        self.assertAlmostEqual(p["dur"], 4.0, delta=0.05)
+
 
 class Export(Case):
     def test_export(self):
