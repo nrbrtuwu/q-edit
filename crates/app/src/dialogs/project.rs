@@ -37,10 +37,10 @@ fn even(v: f64) -> f64 {
 }
 
 impl FrameForm {
-    /// For a new project, as the last one was.
-    pub fn new(memory: &Memory) -> FrameForm {
-        let (w, h) = memory.frame.map_or((1920, 1080), |f| (f.0, f.1));
-        FrameForm { w: w as f64, h: h as f64, fps: None, open: true }
+    /// For a new project, as the last one was. `first_sets_fps`: the first video says how many frames it has.
+    pub fn new(memory: &Memory, first_sets_fps: bool) -> FrameForm {
+        let (w, h, fps) = memory.frame.unwrap_or((1920, 1080, Fps::default()));
+        FrameForm { w: w as f64, h: h as f64, fps: (!first_sets_fps).then_some(fps), open: true }
     }
     pub fn frame(&self) -> (u32, u32, Fps) {
         (self.w as u32, self.h as u32, self.fps.unwrap_or_default())
@@ -132,8 +132,8 @@ fn shape_tile(ui: &mut Ui, width: f32, name: &str, ratio_text: &str, ratio: f64,
 pub struct NewProject(FrameForm);
 
 impl NewProject {
-    pub fn new(memory: &Memory) -> NewProject {
-        NewProject(FrameForm::new(memory))
+    pub fn new(memory: &Memory, first_sets_fps: bool) -> NewProject {
+        NewProject(FrameForm::new(memory, first_sets_fps))
     }
 }
 
@@ -260,7 +260,7 @@ mod tests {
 
     #[test]
     fn shapes_and_sizes_go_together() {
-        let mut f = FrameForm::new(&Memory::default());
+        let mut f = FrameForm::new(&Memory::default(), true);
         assert_eq!((f.shape(), f.frame().0), (Some(0), 1920));
         for (i, s) in SHAPES.iter().enumerate() {
             for (_, short) in SIZES {

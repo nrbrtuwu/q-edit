@@ -19,6 +19,8 @@ const LONG: f32 = 8.0;
 pub(crate) struct Keeping {
     started: bool,
     recovery: Option<Arc<Recovery>>,
+    /// The open project was left behind by a crash; the copy goes when it is saved.
+    pub recovered: Option<autosave::Leftover>,
     /// The revision of the project that was written last.
     written: u64,
     next: f64,

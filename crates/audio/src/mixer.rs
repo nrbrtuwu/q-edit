@@ -77,6 +77,8 @@ struct Strip {
     /// Sorted by start.
     voices: Vec<Voice>,
     duck: bool,
+    /// How much it makes room: the power of the usual gain.
+    duck_by: f32,
     /// Left and right, from track volume and pan.
     target: [f32; 2],
     gain: [f32; 2],
@@ -342,6 +344,7 @@ impl Bus {
                 id: track.id,
                 voices,
                 duck: track.duck,
+                duck_by: (track.duck_by / 100.0).clamp(0.0, 4.0) as f32,
                 target: [g * l, g * r],
                 gain: [g * l, g * r],
                 glide: 0,
@@ -421,7 +424,7 @@ impl Bus {
                             }
                             s.glide -= 1;
                         }
-                        let d = if ducked { self.duck[i] } else { 1.0 };
+                        let d = if ducked { self.duck[i].powf(s.duck_by) } else { 1.0 };
                         for ch in 0..2 {
                             x[ch] *= s.gain[ch] * d;
                             out[i][ch] += x[ch];

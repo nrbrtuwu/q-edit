@@ -28,7 +28,7 @@ pub const CMD: Cmd = Cmd {
     menu: "Add",
     at: 420,
     icon: Some(Icon::Mic),
-    keys: &["Ctrl+Alt+R"],
+    keys: &["R"],
     on: |app| app.start.is_none(),
     run: |app| {
         // without a window (tests) no real microphone is ever touched

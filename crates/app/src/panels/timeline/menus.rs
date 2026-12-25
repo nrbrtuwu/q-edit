@@ -213,6 +213,15 @@ fn track(app: &mut App, ui: &mut Ui, r: TrackRef) {
         if MenuItem::new("Duck under voice").checked(t.duck).show(ui).clicked() {
             set(app, "Duck", &|t| t.duck ^= true);
         }
+        if t.duck {
+            w::submenu(ui, None, "Ducking", |ui| {
+                for (name, by) in [("A little quieter", 50.0), ("Quieter", 100.0), ("Much quieter", 170.0)] {
+                    if MenuItem::new(name).checked(t.duck_by == by).show(ui).clicked() {
+                        set(app, "Ducking of", &|t| t.duck_by = by);
+                    }
+                }
+            });
+        }
     }
     if MenuItem::new("Locked").checked(t.lock).show(ui).clicked() {
         set(app, "Lock", &|t| t.lock ^= true);

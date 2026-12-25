@@ -80,7 +80,7 @@ impl App {
     /// The program with these settings. `persist`: they are written to the disk when they change.
     pub fn new(ctx: &Context, settings: Settings, memory: Memory, persist: bool) -> App {
         w::kept(ctx, |k| *k = memory.widgets.clone());
-        let start = start::State::new(&memory);
+        let start = start::State::new(&memory, settings.editing.first_sets_fps);
         App {
             ed: Editor::new(start.form.project()),
             file: None,

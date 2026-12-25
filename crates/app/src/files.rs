@@ -9,7 +9,7 @@ use crate::settings::Recent;
 use crate::widgets::{self as w, MenuItem};
 use crate::{pictures, safety, start};
 use egui::Ui;
-use qedit_core::{Editor, MediaInfo, MediaKind, Project, Time, file, paths, templates};
+use qedit_core::{Editor, MediaInfo, MediaKind, Project, Time, autosave, file, paths, templates};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -64,6 +64,7 @@ impl App {
     /// Shows this project instead of the one that is open, which is gone: see [`App::leave`].
     pub fn set_project(&mut self, p: Project, file: Option<PathBuf>) {
         self.pause();
+        self.keeping.recovered = None;
         self.opened += 1;
         self.ed = Editor::new(p);
         self.file = file;
@@ -131,6 +132,9 @@ impl App {
             Ok(()) => {
                 self.ed.mark_saved();
                 self.file = Some(f.to_owned());
+                if let Some(l) = self.keeping.recovered.take() {
+                    autosave::discard(&l);
+                }
                 self.remember_project(f);
                 self.keep_backup(f);
                 pictures::forget(&self.ctx, &poster(f));
@@ -174,8 +178,17 @@ impl App {
             },
             move |app, r| match r {
                 Ok(((p, notes), old, unsaved)) => {
-                    app.set_project(p, (!unsaved).then(|| f.clone()));
-                    safety::opened(app, (!unsaved).then_some(f.as_path()));
+                    // work that was recovered belongs to its project again as soon as it is saved
+                    let left = autosave::leftovers().into_iter().find(|l| l.file == f);
+                    let file =
+                        if unsaved { left.as_ref().and_then(|l| l.project.clone()) } else { Some(f.clone()) };
+                    app.set_project(p, file.clone());
+                    safety::opened(app, file.as_deref());
+                    if left.is_some() {
+                        app.ed.mark_unsaved();
+                        app.toasts.info("This is what was open when q-edit stopped. Save it to keep it.");
+                    }
+                    app.keeping.recovered = left;
                     if !unsaved || old {
                         app.remember_project(&f);
                     }
@@ -227,7 +240,7 @@ impl App {
     /// Back to the start screen.
     pub fn close_project(&mut self) {
         self.leave(|app| {
-            let s = start::State::new(&app.memory);
+            let s = start::State::new(&app.memory, app.settings.editing.first_sets_fps);
             app.set_project(s.form.project(), None);
             app.start = Some(s);
         });
@@ -359,7 +372,7 @@ pub const CMDS: &[Cmd] = &[
         keys: &["Ctrl+N"],
         typing: true,
         run: |app| {
-            let d = NewProject::new(&app.memory);
+            let d = NewProject::new(&app.memory, app.settings.editing.first_sets_fps);
             app.open(d);
         },
         ..Cmd::NEW
@@ -514,6 +527,33 @@ mod tests {
         assert_eq!(p.seq().name, "Main");
         std::fs::write(&f, "{}").unwrap();
         assert!(file::open(&f, &probe).is_err());
+    }
+
+    #[test]
+    fn recovered_work_is_offered_until_it_is_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("film.qedit");
+        let left = autosave::Recovery::new().unwrap();
+        let mut p = testing::sample();
+        p.seq_mut().name = "Recovered".into();
+        left.write(&p, Some(&project)).unwrap();
+        drop(left); // as after a crash
+        let find = || autosave::leftovers().into_iter().find(|l| l.project.as_ref() == Some(&project));
+        let file = find().unwrap().file;
+        let mut s = testing::Stage::new(move |app| app.open_project(&file));
+        for _ in 0..400 {
+            if s.app().start.is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            s.run();
+        }
+        let app = s.app();
+        assert_eq!((app.ed.project().seq().name.as_str(), app.ed.dirty()), ("Recovered", true));
+        assert_eq!(app.file.as_ref(), Some(&project));
+        assert!(find().is_some(), "it isn't saved yet");
+        assert!(app.run("save") && !app.ed.dirty() && project.exists());
+        assert!(find().is_none(), "it is offered again");
     }
 
     #[test]

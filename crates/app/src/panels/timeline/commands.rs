@@ -67,7 +67,7 @@ pub const CMDS: &[Cmd] = &[
     tool!("tool-hand", "Hand", 105, Hand, &["H"], Hand, "Moves the view. The middle mouse button always does."),
     tool!("tool-zoom", "Zoom", 106, ZoomTool, &["Z"], Zoom, "Click to zoom in, Alt+click to zoom out."),
     Cmd { checked: Some(|app| app.settings.timeline.snap),
-        ..cmd("snap", "Snapping", ("Timeline", 200), Icon::Snap, &["S"],
+        ..cmd("snap", "Snapping", ("Timeline", 200), Icon::Snap, &["S", "N"],
             "What you drag sticks to cuts, markers and the playhead. Shift turns it off while you drag.", open,
             |app| app.settings.timeline.snap ^= true) },
     Cmd { checked: Some(|app| app.settings.timeline.linked),

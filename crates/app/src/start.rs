@@ -44,7 +44,7 @@ fn entries(dir: PathBuf) -> impl Iterator<Item = PathBuf> {
 }
 
 impl State {
-    pub fn new(memory: &Memory) -> State {
+    pub fn new(memory: &Memory, first_sets_fps: bool) -> State {
         // a template is a folder with project.qedit and preview.png
         let templates = entries(paths::user_dir().join("templates3"))
             .map(|d| Offer {
@@ -62,7 +62,7 @@ impl State {
             file: l.file,
         });
         let mut s = State {
-            form: FrameForm::new(memory),
+            form: FrameForm::new(memory, first_sets_fps),
             templates: templates.collect(),
             recovered: recovered.collect(),
         };
