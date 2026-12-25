@@ -256,7 +256,6 @@ fn words(cx: &Cx, paint: &Painter, r: Rect, seen: Rect, x: &Text, ink: Color32) 
     let text = if text.is_empty() { "Empty text".to_owned() } else { text };
     let mut job = LayoutJob::simple(text, theme::small(), ink, area.width());
     job.wrap.max_rows = ((area.height() + 2.0) / 14.0).floor().max(1.0) as usize;
-    job.wrap.break_anywhere = area.width() < 40.0;
     let g = paint.layout_job(job);
     let y = if g.rows.len() < 2 && r.height() < 36.0 {
         w::middle(paint, r, g.size().y)

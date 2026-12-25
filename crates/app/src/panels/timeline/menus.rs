@@ -2,7 +2,6 @@
 use super::{Rename, commands, tabs};
 use crate::App;
 use crate::commands as cmds;
-use crate::icons::Icon;
 use crate::theme::theme;
 use crate::widgets::{self as w, MenuItem};
 use egui::Ui;
@@ -44,7 +43,7 @@ pub(super) const LABELS: &[(Label, &str)] = &[
 fn colours(ui: &mut Ui, now: Label) -> Option<Label> {
     let t = theme(ui);
     let mut chosen = None;
-    w::submenu(ui, Some(Icon::Palette), "Colour", |ui| {
+    w::submenu(ui, None, "Colour", |ui| {
         for (l, name) in LABELS {
             let mut item = MenuItem::new(name).checked(*l == now);
             if let Some(c) = t.label(*l) {
@@ -69,7 +68,7 @@ pub(super) fn show(app: &mut App, ui: &mut Ui) {
             w::menu_line(ui);
             cmds::menu(ui, app, &["clip-on", "link", "unlink", "detach-audio", "nest", "unnest"]);
             w::menu_line(ui);
-            if MenuItem::new("Open").icon(Icon::Open).show(ui).clicked()
+            if MenuItem::new("Open").show(ui).clicked()
                 && let Some(id) = app.sel.clips.lead()
             {
                 commands::open_clip(app, id);
@@ -102,17 +101,17 @@ pub(super) fn show(app: &mut App, ui: &mut Ui) {
         Menu::Track(r) => track(app, ui, r),
         Menu::Ruler => {
             let at = app.ui.timeline.menu_at;
-            if MenuItem::new("Go here").icon(Icon::ArrowRight).show(ui).clicked() {
+            if MenuItem::new("Go here").show(ui).clicked() {
                 app.seek(at);
             }
-            if MenuItem::new("Add marker here").icon(Icon::Marker).show(ui).clicked() {
+            if MenuItem::new("Add marker here").show(ui).clicked() {
                 let id = app.ed.edit("Add marker", |p| edit::add_marker(p, at, ""));
                 commands::edit_marker(app, id);
             }
             cmds::menu(ui, app, &["marker-previous", "marker-next", "markers-delete"]);
             w::menu_line(ui);
-            for (text, icon, start) in [("Mark in here", Icon::MarkIn, true), ("Mark out here", Icon::MarkOut, false)] {
-                if MenuItem::new(text).icon(icon).show(ui).clicked() {
+            for (text, start) in [("Mark in here", true), ("Mark out here", false)] {
+                if MenuItem::new(text).show(ui).clicked() {
                     app.seek(at);
                     app.run(if start { "mark-in" } else { "mark-out" });
                 }
@@ -131,10 +130,10 @@ pub(super) fn show(app: &mut App, ui: &mut Ui) {
             cmds::menu(ui, app, &["marker-previous", "marker-next", "markers-delete"]);
         }
         Menu::Sequence(id) => {
-            if MenuItem::new("Rename").icon(Icon::Edit).show(ui).clicked() {
+            if MenuItem::new("Rename").show(ui).clicked() {
                 app.ui.timeline.rename = Some(Rename::Sequence(id));
             }
-            if MenuItem::new("Close tab").icon(Icon::Close).show(ui).clicked() {
+            if MenuItem::new("Close tab").show(ui).clicked() {
                 tabs::close_tab(app, id);
             }
             w::menu_line(ui);
@@ -145,7 +144,7 @@ pub(super) fn show(app: &mut App, ui: &mut Ui) {
 
 fn here(app: &mut App, ui: &mut Ui, track: Option<TrackRef>) {
     let full = !app.ui.timeline.clipboard.clips.is_empty();
-    if MenuItem::new("Paste here").icon(Icon::Paste).enabled(full).show(ui).clicked() {
+    if MenuItem::new("Paste here").enabled(full).show(ui).clicked() {
         commands::paste_here(app, track);
     }
     cmds::menu(ui, app, &["paste", "paste-insert"]);
@@ -169,7 +168,7 @@ fn transition(app: &mut App, ui: &mut Ui) {
         }
     }
     w::menu_line(ui);
-    w::submenu(ui, Some(Icon::Clock), "Length", |ui| {
+    w::submenu(ui, None, "Length", |ui| {
         for secs in [0.25, 0.5, 1.0, 1.5, 2.0, 3.0] {
             let d = Time::from_secs(secs);
             let same = (d - now.dur).abs() < Time::from_secs(0.02);
@@ -180,7 +179,7 @@ fn transition(app: &mut App, ui: &mut Ui) {
         }
     });
     w::menu_line(ui);
-    if MenuItem::new("Remove").icon(Icon::Delete).show(ui).clicked() {
+    if MenuItem::new("Remove").show(ui).clicked() {
         app.sel.transition = None;
         app.ed.edit("Remove transition", |p| commands::remove_transition(p, cut));
     }
@@ -196,7 +195,7 @@ fn track(app: &mut App, ui: &mut Ui, r: TrackRef) {
             }
         });
     };
-    if MenuItem::new("Rename").icon(Icon::Edit).show(ui).clicked() {
+    if MenuItem::new("Rename").show(ui).clicked() {
         app.ui.timeline.rename = Some(Rename::Track(r));
     }
     if let Some(l) = colours(ui, t.label) {
@@ -220,23 +219,23 @@ fn track(app: &mut App, ui: &mut Ui, r: TrackRef) {
     }
     w::menu_line(ui);
     let (up, down) = (r.kind == TrackKind::Video, r.kind == TrackKind::Audio);
-    for (text, icon, outward) in [("Move up", Icon::ArrowUp, up), ("Move down", Icon::ArrowDown, down)] {
+    for (text, outward) in [("Move up", up), ("Move down", down)] {
         let to = if outward { Some(r.index + 1) } else { r.index.checked_sub(1) };
         let to = to.filter(|i| *i < p.seq().tracks(r.kind).len());
-        if MenuItem::new(text).icon(icon).enabled(to.is_some()).show(ui).clicked()
+        if MenuItem::new(text).enabled(to.is_some()).show(ui).clicked()
             && let Some(to) = to
         {
             app.ed.edit("Move track", |p| edit::move_track(p, r, to));
             app.sel.track = Some(TrackRef { index: to, ..r });
         }
     }
-    if MenuItem::new("Insert track here").icon(Icon::Plus).show(ui).clicked() {
+    if MenuItem::new("Insert track here").show(ui).clicked() {
         let new = app.ed.edit("Add track", |p| edit::insert_track(p, r));
         app.sel.track = Some(new);
     }
     cmds::menu(ui, app, &["select-track", "tracks-delete-empty"]);
     w::menu_line(ui);
-    if MenuItem::new("Delete track").icon(Icon::Delete).danger().show(ui).clicked() {
+    if MenuItem::new("Delete track").danger().show(ui).clicked() {
         commands::delete_track(app, r);
     }
 }

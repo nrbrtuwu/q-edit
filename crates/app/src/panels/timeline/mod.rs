@@ -252,7 +252,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     draw::tracks(app, ui, &m, &p);
     if p.seq().clips().next().is_none() {
         let text = "Drag videos, pictures and sound here, or import them first.";
-        let place = m.lanes.shrink2(vec2(0.0, 6.0));
+        // in the bigger half, clear of the line between them
+        let half = if m.audio.height() > m.video.height() { m.audio } else { m.video };
+        let place = Rect::from_x_y_ranges(m.lanes.x_range(), half.y_range()).shrink2(vec2(0.0, 6.0));
         w::at(ui, place, |ui| {
             cmds::empty(ui, app, Icon::Timeline, "The timeline is empty", text, "import");
         });
