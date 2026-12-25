@@ -138,7 +138,8 @@ fn bench(gpu: &Gpu, name: &str, p: Project, rates: &[f64]) -> Res<()> {
         let at = if rate > 0.0 { Time::ZERO } else { end - Time::from_secs(0.1) };
         e.seek(at);
         until(3000, || e.frame().is_some_and(|f| f.exact && f.time == fps.floor(at)));
-        sleep(Duration::from_millis(100));
+        // as somebody would who looks at a picture and then plays
+        sleep(Duration::from_millis(1000));
         e.play(rate, None);
         let (mut seen, mut off, mut n) = (0, 0.0f64, 0);
         let begin = Instant::now();

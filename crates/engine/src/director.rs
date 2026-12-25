@@ -402,8 +402,8 @@ impl Director {
         }
         self.s.stats.lock().dropped += missed;
         let now = Instant::now();
-        // decoders that have just begun get some time, those that go backwards more
-        if now - self.now.asked < ms(if self.now.rate < 0.0 { 2500 } else { 1000 }) {
+        // decoders that have just begun get some time; backwards it costs more to begin anew than smaller pictures save
+        if self.now.rate < 0.0 || now - self.now.asked < ms(1000) {
             return;
         }
         self.late.extend((0..slow).map(|_| now));
