@@ -394,6 +394,79 @@ fn commands_do_what_they_say() {
 }
 
 #[test]
+fn the_speed_curve_is_drawn_with_the_mouse() {
+    let mut s = plain();
+    let c = clip(&mut s, V1, 1);
+    let at = rect(&mut s, c.id).center();
+    click(&mut s, NONE, at);
+    assert!(s.app().run("ramp-slow-middle"));
+    s.run();
+    let (slow, sound) = (clip(&mut s, V1, 1), clip(&mut s, A1, 1));
+    assert_eq!((slow.ramp.len(), &slow.ramp, slow.dur), (6, &sound.ramp, sound.dur), "the sound goes along");
+    assert!(slow.dur > c.dur);
+    let next = clip(&mut s, V1, 2);
+    assert_eq!(next.start, slow.end(), "what follows makes room");
+
+    // a point upwards: faster, so the clip gets shorter
+    let place = |s: &mut Stage, i: usize| {
+        let c = clip(s, V1, 1);
+        let m = s.app().ui.timeline.map.clone().unwrap();
+        let body = clip::parts(rect(s, c.id), true).body;
+        let found = clip::speed_points(&m, &c, body).find(|k| k.0 == i).unwrap().1;
+        (found, body)
+    };
+    let (from, _) = place(&mut s, 2);
+    drag(&mut s, NONE, from, from - vec2(0.0, 12.0));
+    let (now, sound) = (clip(&mut s, V1, 1), clip(&mut s, A1, 1));
+    assert!(now.ramp[2].speed > slow.ramp[2].speed && now.ramp[2].at == slow.ramp[2].at, "{:?}", now.ramp);
+    assert!(now.dur < slow.dur && now.ramp == sound.ramp && now.dur == sound.dur);
+    assert_eq!(clip(&mut s, V1, 2).start, now.end());
+    assert_eq!(steps(&mut s), 2);
+    // sideways: the same speed at another time
+    let (from, _) = place(&mut s, 2);
+    drag(&mut s, Modifiers::SHIFT, from, from + vec2(9.0, 1.0));
+    let side = clip(&mut s, V1, 1);
+    assert!(side.ramp[2].speed == now.ramp[2].speed && side.ramp[2].at > now.ramp[2].at, "{:?}", side.ramp);
+    // the line between two points takes both along
+    let ((a, _), (b, _)) = (place(&mut s, 2), place(&mut s, 3));
+    let middle = pos2((a.x + b.x) / 2.0, 0.0);
+    let m = s.app().ui.timeline.map.clone().unwrap();
+    let (_, body) = place(&mut s, 2);
+    let y = clip::speed_y(body, side.speed_at(m.time(middle.x)));
+    let from = pos2(middle.x, y);
+    drag(&mut s, NONE, from, from + vec2(0.0, 10.0));
+    let both = clip(&mut s, V1, 1);
+    let less = |i: usize| both.ramp[i].speed / side.ramp[i].speed;
+    assert!(less(2) < 0.9 && (less(2) - less(3)).abs() < 1e-6 && less(1) == 1.0, "{:?}", both.ramp);
+    // Ctrl+click adds a point, a double click takes it away, and all of it can be undone
+    let from = pos2(place(&mut s, 4).0.x + 14.0, clip::speed_y(body, 1.0));
+    click(&mut s, CTRL, from);
+    assert_eq!(clip(&mut s, V1, 1).ramp.len(), 7);
+    let (at, _) = place(&mut s, 5);
+    // frames are a quarter of a second long here: a pause after the last click, then two in a row
+    (0..20).for_each(|_| s.harness().step());
+    s.app().ctx.options_mut(|o| o.input_options.max_double_click_delay = 1.5);
+    [true, false, true, false].map(|down| button(&mut s, NONE, at, down));
+    s.run();
+    assert_eq!(clip(&mut s, V1, 1).ramp.len(), 6);
+    s.app().run("speed-curve-remove");
+    s.run();
+    assert_eq!(clip(&mut s, V1, 1).dur, c.dur);
+    afresh(&mut s);
+    assert_eq!(clip(&mut s, V1, 1), c);
+
+    // a point at the playhead, and away again
+    let t = c.start + s.app().fps().time(20);
+    s.app().seek(t);
+    for n in [1, 0] {
+        s.app().run("speed-point");
+        s.run();
+        let c = clip(&mut s, V1, 1);
+        assert_eq!((c.ramp.len(), clip(&mut s, A1, 1).ramp.len()), (n, n));
+    }
+}
+
+#[test]
 fn transitions_come_and_go() {
     let mut app = testing::app(testing::sample());
     app.focus = Panel::Timeline;
@@ -432,6 +505,9 @@ fn everything(app: &mut App) {
             zoom.set_key(s(t), v);
         }
         seq.video[0].clips[3].speed = 1.5;
+        for c in [&mut seq.video[0].clips[2], &mut seq.audio[0].clips[2]] {
+            c.ramp = edit::RampShape::Bullet.for_clip(c);
+        }
         seq.video[0].clips[4].on = false;
         seq.video[0].clips[5].props.set(Prop::Contrast, Time::ZERO, 20.0);
         seq.audio[0].clips[3].speed = 1.5;

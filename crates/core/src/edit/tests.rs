@@ -249,6 +249,56 @@ fn speed_reverse_and_replace() {
 }
 
 #[test]
+fn speed_that_changes_within_a_clip() {
+    let (mut p, ids) = timeline();
+    let slow = |c: &Clip| vec![SpeedPoint::new(c.offset, 1.0), SpeedPoint::new(c.offset + s(10.0), 0.25)];
+    set_ramp(&mut p, &ids[0], true, slow);
+    // 10 s at 0.625 on average; what follows makes room, the sound goes along
+    assert_eq!(spans(&p, V1), [(0.0, 16.0, 0.0), (16.0, 26.0, 0.0), (26.0, 36.0, 0.0)]);
+    assert_eq!(spans(&p, A1), spans(&p, V1));
+    let c = clip(&p, ids[0][0]).clone();
+    assert_eq!(c.source_end(), s(10.0));
+    assert!((c.speed_at(s(8.0)) - 0.625).abs() < 1e-6);
+    // a point that is added changes nothing, wherever it is on an even change
+    let even: Vec<SpeedPoint> = c.ramp.iter().map(|k| SpeedPoint { to: Glide::Linear, ..*k }).collect();
+    let even = Clip { ramp: even, ..c.clone() };
+    assert_eq!((even.source_end(), even.source_time(s(8.0))), (s(10.0), s(6.5)));
+    let (ramp, i) = with_point(&even, s(4.0));
+    assert_eq!((ramp.len(), i), (3, 1));
+    let more = Clip { ramp, ..even.clone() };
+    for n in 0..=160 {
+        let t = s(n as f64 / 10.0);
+        assert!((more.source_time(t) - even.source_time(t)).abs() <= Time(2), "{n}");
+    }
+    // cut in the middle of the change, both sides show what they showed
+    let mut q = p.clone();
+    let right = split(&mut q, s(7.0), None);
+    trim(&mut q, ids[0][0], Edge::Start, s(2.0), Trim::Normal, false);
+    for n in 20..160 {
+        let t = s(n as f64 / 10.0);
+        let now = q.seq().video[0].at(t).unwrap();
+        assert!((now.source_time(t) - c.source_time(t)).abs() < Time(100), "{n}");
+    }
+    assert!(right.iter().any(|&i| clip(&q, i).offset == c.source_time(s(7.0))));
+    // slipping stops at the ends of the file
+    slip(&mut q, ids[0][0], s(-99.0), false);
+    assert!(clip(&q, ids[0][0]).offset <= Time(2));
+    // twice as fast, all of it
+    set_speed(&mut p, &ids[0], 2.0, true, true);
+    assert_eq!((spans(&p, V1)[0], clip(&p, ids[0][0]).source_end()), ((0.0, 8.0, 0.0), s(10.0)));
+    let from = clip(&p, ids[0][0]).clone();
+    paste_attributes(&mut p, &from, &ids[1], &Attributes::ALL);
+    assert_eq!((spans(&p, V1)[1], clip(&p, ids[1][0]).ramp.len()), ((8.0, 16.0, 0.0), 2));
+    set_ramp(&mut p, &ids[0], true, |_| vec![]);
+    assert_eq!(spans(&p, V1)[0], (0.0, 5.0, 0.0));
+    // backwards, "speed up" still begins slowly
+    reverse(&mut p, &ids[2]);
+    set_ramp(&mut p, &ids[2], true, |c| RampShape::SpeedUp.for_clip(c));
+    let c = clip(&p, ids[2][0]);
+    assert!(c.speed_at(c.start) < 0.51 && c.speed_at(c.end()) > 2.9);
+}
+
+#[test]
 fn move_duplicate_link() {
     let (mut p, ids) = timeline();
     move_clips(&mut p, &ids[0], s(40.0), (1, 0), Place::Overwrite);
@@ -402,9 +452,10 @@ fn invariants(p: &Project, what: &str) {
                 if let Some(len) = lens.of(c)
                     && !matches!(c.source, Source::Sequence { .. })
                 {
-                    let used = c.offset + c.dur.scale(c.speed);
+                    let used = c.source_end();
+                    let most = len + c.source_after(len, fps.frame_dur()) - len;
                     assert!(c.offset >= Time::ZERO, "before the file, {at}");
-                    assert!(used <= len + fps.frame_dur().scale(c.speed) + Time(1000), "past the file, {at}");
+                    assert!(used <= most + Time(1000), "past the file, {at}");
                 }
                 end = c.end();
             }
@@ -521,7 +572,11 @@ fn random_run(seed: u64, fps: Fps, steps: usize, sync: bool) {
                 add_marker(&mut p, t, "m");
             }
             20 => {
-                set_speed(&mut p, &ids, [0.25, 0.5, 1.0, 1.5, 2.0, 7.3][r.n(6) as usize], true, r.n(2) == 0)
+                set_speed(&mut p, &ids, [0.25, 0.5, 1.0, 1.5, 2.0, 7.3][r.n(6) as usize], true, r.n(2) == 0);
+                if r.n(3) > 0 {
+                    let shape = RampShape::ALL[r.n(9) as usize].0;
+                    set_ramp(&mut p, &ids, r.n(2) == 0, |c| shape.for_clip(c));
+                }
             }
             21 => reverse(&mut p, &ids),
             22 => replace_media(&mut p, &ids, media),

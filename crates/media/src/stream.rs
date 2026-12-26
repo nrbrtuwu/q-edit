@@ -3,7 +3,7 @@
 use crate::{Cancel, Frame, FrameSpec, Layout, Program, alpha_decoder, buffer, ffmpeg, recycle};
 use anyhow::{Context, Result, anyhow, bail};
 use crossbeam_channel::{Receiver, bounded};
-use qedit_core::{MediaInfo, MediaKind, TICKS, Time};
+use qedit_core::{MediaInfo, MediaKind, Piece, TICKS, Time, Warp};
 use std::process::Command;
 use std::sync::Arc;
 use std::thread;
@@ -39,16 +39,9 @@ impl FrameStream {
         Ok(s)
     }
 
-    /// Time in the file that picture n shows.
-    fn time(&self, n: i64) -> Time {
-        let s = &self.spec;
-        let way = (s.fps.time(n)).scale(s.speed);
-        if s.reversed { s.start - way } else { s.start + way }
-    }
-
     fn start(&mut self, n: i64) -> Result<()> {
         (self.n, self.last) = (n, None);
-        let spec = FrameSpec { start: self.time(n), ..self.spec.clone() };
+        let spec = FrameSpec { start: self.spec.time(n), ..self.spec.clone() };
         self.feed = match (spec.kind, spec.reversed) {
             (MediaKind::Image, _) => Feed::Ended,
             (_, true) => Feed::Backward(backward(spec, self.cancel.clone())),
@@ -75,7 +68,7 @@ impl FrameStream {
             None => {
                 self.feed = Feed::Ended;
                 if self.last.is_none() && self.error.is_none() {
-                    let spec = FrameSpec { start: self.time(self.n), ..self.spec.clone() };
+                    let spec = FrameSpec { start: self.spec.time(self.n), ..self.spec.clone() };
                     match one(spec, &self.cancel) {
                         Ok(f) => self.last = Some(f),
                         Err(e) => self.error = Some(format!("{e:#}")),
@@ -158,8 +151,8 @@ pub(crate) fn one(spec: FrameSpec, cancel: &Cancel) -> Result<Arc<Frame>> {
 fn backward(spec: FrameSpec, cancel: Cancel) -> Receiver<Arc<Frame>> {
     let bytes = Frame::bytes(spec.width, spec.height, layout(&spec.info));
     let most = ((128 << 20) / bytes.max(1)).clamp(8, 240) as i64;
-    let step = spec.speed / spec.fps.as_f64();
-    let total = (spec.start.secs() / step).max(0.0) as i64 + 1;
+    // rounded times must not cost the picture that starts exactly at the file's beginning
+    let total = (spec.number(Time::ZERO) + 1e-3).max(0.0) as i64 + 1;
     let (tx, rx) = bounded(4);
     let (plan, parts) = bounded::<Receiver<Vec<Arc<Frame>>>>(2);
     let run = |f: Box<dyn FnOnce() + Send>| {
@@ -171,7 +164,7 @@ fn backward(spec: FrameSpec, cancel: Cancel) -> Receiver<Arc<Frame>> {
         let (mut done, mut stretch) = (0, 8);
         while done < total && !cancel.cancelled() {
             let count = most.min(stretch).min(total - done);
-            let start = (spec.start - Time::from_secs((done + count - 1) as f64 * step)).max(Time::ZERO);
+            let start = spec.time(done + count - 1).max(Time::ZERO);
             let part = FrameSpec { start, reversed: false, ..spec.clone() };
             let (give, get) = bounded(1);
             let cancel = cancel.clone();
@@ -233,7 +226,8 @@ impl Forward {
         let vague = ["ts", "mts", "m2ts", "mpg", "mpeg", "vob", "m2v"].contains(&ext.as_str());
         let lead = Time::from_secs(if vague { 1.5 } else { 0.0 });
         let own = spec.info.fps.map_or(0.0, |f| f.as_f64());
-        let repeats = spec.info.vfr || own * 1.02 < spec.fps.as_f64() / spec.speed;
+        let slower = own * 1.02 < spec.fps.as_f64() / spec.speed;
+        let repeats = spec.info.vfr || spec.warp.is_some() || slower;
         let (cmd, sought) = decode(&spec, pick, lead)?;
         let program = Program::start(cmd, cancel)?;
         Ok(Forward { spec, pick, cancel: cancel.clone(), program, lead, sought, vague, first: true, repeats })
@@ -360,11 +354,14 @@ fn decode(spec: &FrameSpec, pick: Pick, lead: Time) -> Result<(Command, bool)> {
             "st(1,{grid});if(lt(abs(ld(1)-ld(0)),{}),ld(1),ld(0))",
             if i.vfr { 0 } else { TICKS / 900 }
         );
+        let way = match &s.warp {
+            None => format!("ld(2)/{}", s.speed),
+            Some(w) => curve(w, s.start),
+        };
         f.push(format!(
-            "settb=1/{TICKS},setpts='st(0,PTS-{});st(2,({t})-{});st(3,ld(2)/{});if(eq(N,0),print(ld(3),16),ld(3))'",
+            "settb=1/{TICKS},setpts='st(0,PTS-{});st(2,({t})-{});st(3,{way});if(eq(N,0),print(ld(3),16),ld(3))'",
             i.start.0,
             (zero - i.start).0,
-            s.speed
         ));
         // the last picture is there for one step longer, however far the steps are
         let more = (own.as_f64() / s.fps.as_f64()).ceil() as u32 + 1;
@@ -380,6 +377,34 @@ fn decode(spec: &FrameSpec, pick: Pick, lead: Time) -> Result<(Command, bool)> {
     }
     c.args(["-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1"]);
     Ok((c, sought))
+}
+
+/// Longer curves don't fit into a command of Windows (32767 letters).
+pub const MOST_PIECES: usize = 250;
+
+/// Warp::timeline as FFmpeg writes it, for ld(2) ticks after `start`. The choice between the pieces is a tree: FFmpeg can't
+/// read what is nested too deeply.
+fn curve(w: &Warp, start: Time) -> String {
+    fn pick(p: &[Piece], from: f64) -> String {
+        let (left, right) = p.split_at(p.len() / 2);
+        let [p] = p else {
+            return format!("if(lt(ld(2),{}),{},{})", right[0].s - from, pick(left, from), pick(right, from));
+        };
+        let (s, v) = (p.s - from, p.v);
+        if p.a == 0.0 {
+            return format!("{:.2}+(ld(2)-({s:.2}))/{v:.12}", p.t);
+        }
+        format!(
+            "{:.2}+2*(ld(2)-({s:.2}))/({v:.12}+sqrt({:.15e}+{:.15e}*(ld(2)-({s:.2}))))",
+            p.t,
+            v * v,
+            2.0 * p.a
+        )
+    }
+    let from = start.0 as f64;
+    // what is over before the start is left out; a little may come before it
+    let first = w.pieces().partition_point(|p| p.s <= from).saturating_sub(1);
+    format!("{}-({:.2})", pick(&w.pieces()[first.saturating_sub(1)..], from), w.timeline(from))
 }
 
 /// Filters for size and colours: BT.709, limited range, or RGBA for what is see-through.
@@ -431,7 +456,7 @@ mod tests {
     use super::*;
     use crate::probe;
     use crate::testing::*;
-    use qedit_core::Fps;
+    use qedit_core::{Fps, Glide, SpeedPoint};
     use std::path::Path;
     use std::time::{Duration, Instant};
 
@@ -445,6 +470,7 @@ mod tests {
             info,
             start,
             speed,
+            warp: None,
             reversed: false,
             fps,
             width,
@@ -463,7 +489,10 @@ mod tests {
         (0..count)
             .map(|n| {
                 let way = n as f64 / s.fps.as_f64() * s.speed;
-                let t = s.start.secs() + if s.reversed { -way } else { way } + early(&s.info).secs();
+                let t = match s.warp {
+                    None => s.start.secs() + if s.reversed { -way } else { way },
+                    Some(_) => s.time(n as i64).secs(),
+                } + early(&s.info).secs();
                 starts.iter().rev().find(|(at, _)| *at <= t).unwrap_or(&starts[0]).1
             })
             .collect()
@@ -539,6 +568,45 @@ mod tests {
         ff(&format!("-f lavfi -i color=red:s=64x64 -frames:v 1 {}", q(&png)));
         let mut f = FrameStream::open(&spec(&png, 5.0, 1.0, Fps::new(30, 1))).unwrap();
         assert_eq!(f.next().unwrap().id, f.next().unwrap().id);
+    }
+
+    #[test]
+    fn a_changing_speed_shows_the_right_pictures() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("n.mp4");
+        ff(&format!(
+            "-f lavfi -i {} -c:v libx264 -preset ultrafast -g 30 {}",
+            numbered("30000/1001", 300, 96, 64),
+            q(&file)
+        ));
+        let starts: Vec<(f64, i64)> = (0..300).map(|n| (n as f64 * 1001.0 / 30000.0, n)).collect();
+        let point = |at: f64, speed: f64, to| SpeedPoint { at: Time::from_secs(at), speed, to };
+        use Glide::*;
+        let all = [
+            vec![
+                point(1.0, 1.0, Smooth),
+                point(3.0, 0.2, Smooth),
+                point(5.0, 6.0, Smooth),
+                point(8.0, 1.0, Smooth),
+            ],
+            vec![
+                point(0.0, 4.0, Linear),
+                point(4.0, 0.5, Hold),
+                point(6.0, 2.0, Linear),
+                point(9.0, 0.3, Linear),
+            ],
+            // so many that FFmpeg would give up if they were nested
+            (0..25).map(|n| point(n as f64 * 0.4, [0.5, 3.0][n % 2], Smooth)).collect(),
+        ];
+        for ramp in all {
+            let warp = Some(Arc::new(Warp::new(&ramp, 1.0)));
+            for (start, reversed) in [(0.0, false), (2.2, false), (9.5, true)] {
+                let s =
+                    FrameSpec { warp: warp.clone(), reversed, ..spec(&file, start, 1.0, Fps::new(60, 1)) };
+                assert!((s.number(s.time(77)) - 77.0).abs() < 1e-3);
+                check(&s, 400, &starts);
+            }
+        }
     }
 
     #[test]

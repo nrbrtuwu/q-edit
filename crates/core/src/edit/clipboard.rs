@@ -123,6 +123,11 @@ pub fn paste(
 pub fn paste_attributes(p: &mut Project, from: &Clip, targets: &[ClipId], which: &Attributes) {
     if which.speed {
         set_speed(p, targets, from.speed, from.keep_pitch, false);
+        // the points keep their distance from the clip's start, as keyframes do
+        set_ramp(p, targets, false, |c| {
+            let by = c.offset - from.offset;
+            from.ramp.iter().map(|k| SpeedPoint { at: k.at + by, ..*k }).collect()
+        });
     }
     let mut c = cx(p);
     for (r, clip) in c.open_clips_mut().filter(|(_, c)| targets.contains(&c.id)) {

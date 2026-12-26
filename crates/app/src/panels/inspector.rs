@@ -1,5 +1,6 @@
 //! Inspector: the settings of what is selected.
 mod keys;
+pub mod ramp;
 mod sections;
 mod stack;
 pub mod text;

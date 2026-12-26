@@ -84,6 +84,7 @@ pub fn check(p: &mut Project) {
                         c.speed = 1.0;
                     }
                     c.speed = c.speed.clamp(MIN_SPEED, MAX_SPEED);
+                    tidy_ramp(&mut c.ramp);
                     let a = fps.frame(fps.round(c.start.max(Time::ZERO)));
                     let b = fps.frame(fps.round(c.start + c.dur.max(Time::ZERO))).max(a + 1);
                     let from = a.max(end);
@@ -92,13 +93,13 @@ pub fn check(p: &mut Project) {
                         return false;
                     }
                     if from > a && !c.reversed {
-                        c.offset += (fps.time(from) - fps.time(a)).scale(c.speed);
+                        c.offset = c.source_after(c.offset, fps.time(from) - fps.time(a));
                     }
                     let start = fps.time(from);
                     if let Some(len) = lens.of(c) {
                         c.offset = c.offset.clamp(Time::ZERO, len);
                         // a frame is the least a clip can be, even of a shorter file
-                        let room = |offset: Time| (len - offset).scale(1.0 / c.speed);
+                        let room = |offset: Time| c.timeline_len(offset, len);
                         if fps.time(to) - start > room(c.offset) + fps.frame_dur() {
                             to = fps.frame(start + room(c.offset) + Time(2)).max(from + 1);
                         }

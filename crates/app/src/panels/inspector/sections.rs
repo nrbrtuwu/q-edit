@@ -1,6 +1,6 @@
 //! The sections of the video and audio pages, and the page of a selected transition.
 use super::keys::{self, Num};
-use super::{caption, source_at};
+use super::{caption, ramp, source_at};
 use crate::App;
 use crate::icons::Icon;
 use crate::theme::{self, theme};
@@ -294,7 +294,9 @@ fn speed(app: &mut App, ui: &mut Ui, ids: &[ClipId], lead: &Clip) {
     if !matches!(lead.source, Source::Media { .. } | Source::Sequence { .. }) {
         return;
     }
-    let changed = lead.speed != 1.0 || lead.reversed;
+    // a picture and its sound have to stay in step
+    let ids = &ramp::with_linked(app, ids)[..];
+    let changed = lead.speed != 1.0 || lead.reversed || !lead.ramp.is_empty();
     let out = w::Section::new("Speed").changed(changed).show(ui, |ui| {
         let meta = Meta { unit: Unit::Percent, decimals: 1, ..w::number(100.0, 10.0, 1000.0) };
         let mut percent = lead.speed * 100.0;
@@ -314,6 +316,7 @@ fn speed(app: &mut App, ui: &mut Ui, ids: &[ClipId], lead: &Clip) {
                 app.ed.end();
             }
         });
+        ramp::rows(app, ui, ids, lead);
         let fps = app.fps();
         w::row(ui, "Length", |ui| ui.label(qedit_core::timecode(lead.dur, fps)));
         let (mut reversed, mut keep) = (lead.reversed, lead.keep_pitch);
@@ -330,6 +333,7 @@ fn speed(app: &mut App, ui: &mut Ui, ids: &[ClipId], lead: &Clip) {
     });
     if out.reset {
         app.ed.edit("Reset speed", |p| {
+            edit::set_ramp(p, ids, true, |_| vec![]);
             edit::set_speed(p, ids, 1.0, true, true);
             if lead.reversed {
                 edit::reverse(p, ids);

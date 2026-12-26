@@ -30,6 +30,7 @@ fn main() {
                     info: info.clone(),
                     start: Time::ZERO,
                     speed: 1.0,
+                    warp: None,
                     reversed: false,
                     fps,
                     width,

@@ -64,7 +64,7 @@ pub(super) fn show(app: &mut App, ui: &mut Ui) {
     match app.ui.timeline.menu {
         Menu::Clip => {
             cmds::menu(ui, app, &["cut", "copy", "copy-attributes", "paste-attributes", "duplicate", "delete", "ripple-delete", "-"]);
-            cmds::menu(ui, app, &["split", ">Clip/Speed", "transition-add", "transitions-remove", ">Clip/Sound", "captions-create"]);
+            cmds::menu(ui, app, &["split", ">Clip/Speed", ">Clip/Speed curve", "transition-add", "transitions-remove", ">Clip/Sound", "captions-create"]);
             w::menu_line(ui);
             cmds::menu(ui, app, &["clip-on", "link", "unlink", "detach-audio", "nest", "unnest"]);
             w::menu_line(ui);

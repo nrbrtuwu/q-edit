@@ -1,8 +1,9 @@
 //! The frames an export needs, each exactly the one the scene names, decoded ahead of time.
 use super::options::Frame as Out;
+use crate::frames::Numbers;
 use anyhow::{Context, Result, anyhow, bail};
 use crossbeam_channel::{Receiver, bounded};
-use qedit_core::{Fps, MediaId, MediaKind, Project, SeqId, TICKS, Time};
+use qedit_core::{Fps, Media, MediaId, MediaKind, Project, SeqId, TICKS, Time};
 use qedit_media::{Cancel, Frame, FrameSpec, FrameStream};
 use qedit_render::{Need, Scene, scene};
 use std::collections::VecDeque;
@@ -44,21 +45,31 @@ struct Ticket {
     index: i64,
 }
 
-/// One decoder. Its picture i is what the file shows at start + i * step.
+/// Which times in the file a decoder's pictures are.
+enum Way {
+    /// Picture i is what is shown at start + i * step.
+    Even { start: Time, step: i64 },
+    /// Along the curve of a clip whose speed changes.
+    Curve(Box<FrameSpec>),
+    /// Every picture of the file, the first being the one with this number.
+    All { numbers: Numbers, first: i64 },
+}
+
+/// One decoder.
 struct Stream {
     id: u64,
     media: MediaId,
     size: (u32, u32),
     /// Decoded in the file's own size, so there is nothing better.
     full: bool,
-    start: Time,
-    step: i64,
+    way: Way,
     /// Last picture that was promised, and for which picture of the export.
     index: i64,
     used: i64,
-    /// Number of the picture in `now`.
+    /// Number of the picture in `now`, and the one before it.
     at: i64,
     now: Option<Arc<Frame>>,
+    before: Option<Arc<Frame>>,
     pictures: Receiver<Result<Arc<Frame>>>,
     cancel: Cancel,
 }
@@ -70,27 +81,39 @@ impl Drop for Stream {
 }
 
 impl Stream {
-    fn time(&self, i: i64) -> i64 {
-        self.start.0 + i * self.step
+    /// Number of the picture for this time, if there is one.
+    fn number(&self, source: Time) -> Option<i64> {
+        match &self.way {
+            Way::Even { start, step } => {
+                let i = ((source - *start).0 as f64 / *step as f64).round() as i64;
+                ((start.0 + i * step - source.0).abs() <= NEAR).then_some(i)
+            }
+            Way::Curve(s) => {
+                let i = s.number(source).round() as i64;
+                ((s.time(i) - source).abs().0 <= NEAR).then_some(i)
+            }
+            Way::All { numbers, first } => Some(numbers.key(source).n - first),
+        }
     }
 
-    /// How many pictures further this need is; None if it isn't one of the next ones.
+    /// How many pictures further this need is; None if it isn't the one before, this one or one of the next.
     fn way_to(&self, need: &Need, size: (f64, f64)) -> Option<i64> {
         let small = self.size.0 as f64 * 1.1 < size.0 || self.size.1 as f64 * 1.1 < size.1;
         if self.media != need.media || small && !self.full {
             return None;
         }
-        let k = ((need.source.0 - self.time(self.index)) as f64 / self.step as f64).round() as i64;
-        let near = (self.time(self.index + k) - need.source.0).abs() <= NEAR;
-        ((0..=SKIP).contains(&k) && near).then_some(k)
+        let i = self.number(need.source).filter(|i| *i >= 0)?;
+        (-1..=SKIP).contains(&(i - self.index)).then_some(i - self.index)
     }
 
     fn get(&mut self, index: i64) -> Result<Arc<Frame>> {
         while self.at < index {
+            self.before = self.now.take();
             self.now = Some(self.pictures.recv().map_err(|_| anyhow!("The decoder stopped."))??);
             self.at += 1;
         }
-        self.now.clone().context("The decoder stopped.")
+        let f = if index == self.at { &self.now } else { &self.before };
+        f.clone().context("The decoder stopped.")
     }
 }
 
@@ -165,21 +188,25 @@ impl Feeder {
     fn ticket(&mut self, need: Need) -> Result<Ticket> {
         let k = (self.out.width as f64 / self.out.view.w).max(self.out.height as f64 / self.out.view.h);
         let size = (need.size.0.abs() * k, need.size.1.abs() * k);
-        let best =
-            self.streams.iter_mut().filter_map(|s| Some((s.way_to(&need, size)?, s))).min_by_key(|s| s.0);
-        let s = match best {
+        let best = self
+            .streams
+            .iter_mut()
+            .filter_map(|s| Some((s.way_to(&need, size)?, s)))
+            .min_by_key(|s| s.0.abs());
+        let (index, s) = match best {
             Some((way, s)) => {
-                s.index += way;
-                s
+                let index = s.index + way;
+                s.index = s.index.max(index);
+                (index, s)
             }
             None => {
                 let s = self.open(&need, k)?;
                 self.streams.push(s);
-                self.streams.last_mut().unwrap()
+                (0, self.streams.last_mut().unwrap())
             }
         };
         s.used = self.planned;
-        Ok(Ticket { need, stream: s.id, index: s.index })
+        Ok(Ticket { need, stream: s.id, index })
     }
 
     fn open(&mut self, need: &Need, k: f64) -> Result<Stream> {
@@ -198,15 +225,12 @@ impl Feeder {
         let even = |v: u32| ((v as f64 * part / 2.0).ceil() as u32 * 2).clamp(2, v.max(2));
         let size = if full { own } else { (even(own.0), even(own.1)) };
 
-        let frame = self.fps.frame_dur().0;
-        let step = if media.kind == MediaKind::Image { frame } else { self.step(need).unwrap_or(frame) };
         let spec = FrameSpec {
-            speed: step.abs() as f64 / frame as f64,
-            reversed: step < 0,
             hw: true,
             background: self.background,
             ..FrameSpec::of(media, false, need.source, self.fps, size)
         };
+        let (way, spec) = self.way(need, media, spec);
         let bytes = Frame::bytes(size.0, size.1, qedit_media::Layout::Rgba) / 2;
         let (tx, pictures) = bounded((WAITING / bytes).clamp(2, 16));
         let cancel = Cancel::new();
@@ -232,37 +256,69 @@ impl Feeder {
             media: need.media,
             size,
             full,
-            start: need.source,
-            step,
+            way,
             index: 0,
             used: self.planned,
             at: -1,
             now: None,
+            before: None,
             pictures,
             cancel,
         })
     }
 
-    /// Source time from one picture to the next. Inside a nested sequence it may stand still or jump
-    /// by several frames, so the smallest way is what counts.
-    fn step(&self, need: &Need) -> Option<i64> {
-        let (mut last, mut best) = (need.source.0, None::<i64>);
+    /// How the pictures after `need` follow each other. Inside a nested sequence they may stand still or jump by several
+    /// frames, so the smallest way is what counts; if they aren't that far apart either, every picture is decoded.
+    fn way(&self, need: &Need, media: &Media, spec: FrameSpec) -> (Way, FrameSpec) {
+        let frame = self.fps.frame_dur().0;
+        let even = |step: i64, spec| {
+            let speed = step.abs() as f64 / frame as f64;
+            (Way::Even { start: need.source, step }, FrameSpec { speed, reversed: step < 0, ..spec })
+        };
+        if media.kind == MediaKind::Image {
+            return even(frame, spec);
+        }
+        let (mut path, mut best) = (vec![need.source], None::<i64>);
         for n in self.planned + 1..(self.planned + 13).min(self.total) {
             let s = self.scene(n);
             let Some(next) = s.needs().iter().find(|x| (x.clip, x.media) == (need.clip, need.media)) else {
                 break;
             };
-            let way = next.source.0 - last;
-            last = next.source.0;
+            let way = (next.source - *path.last().unwrap()).0;
+            path.push(next.source);
             if way.abs() > NEAR && best.is_none_or(|b| way.abs() < b.abs()) {
                 best = Some(way);
             }
         }
-        let best = best?;
+        let clip = self.project.sequence(self.sequence).and_then(|s| s.clip(need.clip));
+        if let Some(c) = clip.filter(|c| !c.ramp.is_empty()) {
+            let warp = c.warp();
+            let short = warp.pieces().len() <= qedit_media::MOST_PIECES;
+            let along = FrameSpec { warp: Some(Arc::new(warp)), reversed: c.reversed, ..spec.clone() };
+            let good = |(i, t): (usize, &Time)| (*t - along.time(i as i64)).abs().0 <= NEAR;
+            // the last pictures may stand still
+            if short && path.iter().enumerate().take_while(|x| good(*x)).count() > path.len() / 2 {
+                return (Way::Curve(along.clone().into()), along);
+            }
+        }
+        let best = best.unwrap_or(frame);
         // the clip knows its speed better than two rounded times do
-        let clip = self.project.sequence(self.sequence)?.clip(need.clip);
-        let exact = clip.map(|c| self.fps.frame_dur().scale(c.speed).0 * if c.reversed { -1 } else { 1 });
-        Some(exact.filter(|e| (e - best).abs() <= 2).unwrap_or(best))
+        let exact = clip
+            .filter(|c| c.ramp.is_empty())
+            .map(|c| self.fps.frame_dur().scale(c.speed).0 * if c.reversed { -1 } else { 1 })
+            .filter(|e| (e - best).abs() <= 2);
+        let step = exact.unwrap_or(best);
+        let whole = |t: &Time| {
+            let way = (*t - need.source).0;
+            (way - (way as f64 / step as f64).round() as i64 * step).abs() <= NEAR
+        };
+        if path.iter().all(whole) {
+            return even(step, spec);
+        }
+        let numbers = Numbers::of(media);
+        let first = numbers.key(need.source).n;
+        let fps = numbers.rate.unwrap_or_default();
+        (Way::All { numbers, first }, FrameSpec { start: fps.time(first), fps, ..spec })
     }
 }
 

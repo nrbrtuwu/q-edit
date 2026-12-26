@@ -20,18 +20,45 @@ use std::sync::{Arc, LazyLock};
 /// The sound of a clip as it is heard, and where the clip starts in it.
 #[derive(Clone)]
 struct Heard {
-    id: ClipId,
-    start: Time,
-    dur: Time,
+    clip: Clip,
+    /// Length of the file.
+    file: Time,
+    /// The part of the sound that the clip plays.
     from: Time,
+    len: Time,
     sound: Arc<dyn Sound>,
+}
+
+impl Heard {
+    fn new(clip: Clip, file: Time, sound: Arc<dyn Sound>) -> Heard {
+        // where the speed changes, the sound is that of the file at normal speed
+        let len = if clip.ramp.is_empty() { clip.dur } else { clip.source_end() - clip.offset };
+        Heard { from: sound_start(&clip, file), len, clip, file, sound }
+    }
+    /// Where something at `t` in the sound is on the timeline.
+    fn when(&self, t: Time) -> Time {
+        let c = &self.clip;
+        if c.ramp.is_empty() {
+            return c.start + (t - self.from);
+        }
+        c.timeline_time(if c.reversed { self.file - t } else { t })
+    }
+    /// The other way: how far into the part that is heard something on the timeline is.
+    fn place_of(&self, t: Time) -> Time {
+        let c = &self.clip;
+        if c.ramp.is_empty() {
+            return t - c.start;
+        }
+        let s = c.source_time(t);
+        (if c.reversed { self.file - s } else { s } - self.from).max(Time::ZERO)
+    }
 }
 
 /// Where a clip's first sample lies in its decoded (re-timed, perhaps reversed) sound.
 fn sound_start(clip: &Clip, file: Time) -> Time {
     let s = clip.source_time(clip.start);
     let s = if clip.reversed { file - s } else { s };
-    s.scale(1.0 / clip.speed)
+    if clip.ramp.is_empty() { s.scale(1.0 / clip.speed) } else { s }
 }
 
 /// The selected clips that have sound (a selected picture counts through its linked sound).
@@ -55,15 +82,7 @@ fn heard(app: &App) -> Vec<Heard> {
     }
     // kept for the whole run: dropping a store stops its decoding
     static STORE: LazyLock<PcmStore> = LazyLock::new(PcmStore::new);
-    list.into_iter()
-        .map(|(c, key, file)| Heard {
-            id: c.id,
-            start: c.start,
-            dur: c.dur,
-            from: sound_start(&c, file),
-            sound: STORE.get(&key),
-        })
-        .collect()
+    list.into_iter().map(|(c, key, file)| Heard::new(c, file, STORE.get(&key))).collect()
 }
 
 fn has_sound(app: &App) -> bool {
@@ -84,7 +103,7 @@ fn volume(app: &mut App, peaks: bool) {
                 if job.cancelled() {
                     break;
                 }
-                let l = measure(h.sound.as_ref(), h.from, h.from + h.dur, &stop)?;
+                let l = measure(h.sound.as_ref(), h.from, h.from + h.len, &stop)?;
                 let gain = if peaks {
                     l.true_peak
                         .is_finite()
@@ -92,7 +111,7 @@ fn volume(app: &mut App, peaks: bool) {
                 } else {
                     auto_gain(&l, target)
                 };
-                out.push((h.id, gain));
+                out.push((h.clip.id, gain));
                 job.progress((i + 1) as f32 / list.len() as f32);
             }
             Ok(out)
@@ -143,8 +162,7 @@ type Read = Arc<Mutex<Option<Result<Vec<u8>, String>>>>;
 
 /// The dialog of "Cut pauses": the waveform with what would go, and the settings.
 pub struct Pauses {
-    clip: ClipId,
-    start: Time,
+    heard: Heard,
     /// Loudness of the clip, 100 a second; None while it is read.
     levels: Read,
     options: PauseOptions,
@@ -156,7 +174,7 @@ impl Pauses {
         let Some(h) = heard(app).into_iter().next() else { return };
         let out = Arc::new(Mutex::new(None));
         let into = out.clone();
-        let (from, to, sound) = (h.from, h.from + h.dur, h.sound);
+        let (from, to, sound) = (h.from, h.from + h.len, h.sound.clone());
         app.jobs.quietly(
             move |_| {
                 let read = levels(sound.as_ref(), from, to, &AtomicBool::new(false));
@@ -165,21 +183,18 @@ impl Pauses {
             },
             |app, _| app.ctx.request_repaint(),
         );
-        app.open(Pauses {
-            clip: h.id,
-            start: h.start,
-            levels: out,
-            options: Default::default(),
-            suggested: false,
-        });
+        app.open(Pauses { heard: h, levels: out, options: Default::default(), suggested: false });
     }
 
     /// The stretches to cut, on whole frames of the timeline.
     fn ranges(&self, app: &App, levels: &[u8]) -> Vec<(Time, Time)> {
-        let parts: Vec<_> = quiet_parts(levels, &self.options)
-            .into_iter()
-            .map(|(a, b)| (self.start + a, self.start + b))
-            .collect();
+        let h = &self.heard;
+        let when = |(a, b)| {
+            let (a, b) = (h.when(h.from + a), h.when(h.from + b));
+            (a.min(b), a.max(b))
+        };
+        let mut parts: Vec<_> = quiet_parts(levels, &self.options).into_iter().map(when).collect();
+        parts.sort_unstable();
         on_frames(&parts, app.fps())
     }
 }
@@ -214,15 +229,18 @@ impl Dialog for Pauses {
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 96.0), Sense::hover());
         let p = ui.painter();
         p.rect_filled(rect, 4.0, t.input);
-        let secs = levels.len().max(1) as f64 / f64::from(LEVELS_PER_SEC);
-        let x = |time: Time| rect.left() + ((time - self.start).secs() / secs) as f32 * rect.width();
+        let (start, len) = (self.heard.clip.start, self.heard.clip.dur.max(Time(1)));
+        let x = |time: Time| rect.left() + ((time - start).0 as f64 / len.0 as f64) as f32 * rect.width();
         for &(a, b) in &ranges {
             let r = Rect::from_min_max(pos2(x(a), rect.top()), pos2(x(b), rect.bottom())).intersect(rect);
             p.rect_filled(r, 0.0, t.error.gamma_multiply(0.3));
         }
         let columns = rect.width() as usize;
         for i in 0..columns {
-            let at = |i: usize| i * levels.len() / columns.max(1);
+            let at = |i: usize| {
+                let t = start + len.scale(i as f64 / columns.max(1) as f64);
+                (self.heard.place_of(t).secs() * f64::from(LEVELS_PER_SEC)) as usize
+            };
             let top = levels[at(i).min(levels.len())..at(i + 1).min(levels.len())]
                 .iter()
                 .max()
@@ -255,7 +273,7 @@ impl Dialog for Pauses {
         w::note(ui, &found);
         match buttons(ui, "Cut", !ranges.is_empty(), &["Cancel"]) {
             Some(0) => {
-                let id = self.clip;
+                let id = self.heard.clip.id;
                 app.ed.edit("Cut pauses", |p| cut_pauses(p, id, &ranges));
                 false
             }
@@ -270,8 +288,8 @@ fn beat_markers(app: &mut App, every: usize) {
         "Finding beats",
         move |_| {
             let found = beats(h.sound.as_ref(), &AtomicBool::new(false))?;
-            let inside = found.into_iter().filter(|&t| t >= h.from && t < h.from + h.dur);
-            Ok(inside.step_by(every).map(|t| h.start + (t - h.from)).collect::<Vec<_>>())
+            let inside = found.into_iter().filter(|&t| t >= h.from && t < h.from + h.len);
+            Ok(inside.step_by(every).map(|t| h.when(t)).collect::<Vec<_>>())
         },
         |app, result| match result {
             Ok(times) if times.is_empty() => {
@@ -484,6 +502,44 @@ mod tests {
         assert_eq!((first.start, first.dur, first.offset), (c.start, s(1.0), c.offset + s(1.0)));
         let second = &p.seq().audio[0].clips[1];
         assert_eq!((second.start, second.end()), (first.end(), end - s(2.0)));
+    }
+
+    #[test]
+    fn places_in_the_sound_are_found_on_the_timeline() {
+        struct Quiet;
+        impl Sound for Quiet {
+            fn read(&self, _: i64, out: &mut [[f32; 2]]) -> bool {
+                out.fill([0.0; 2]);
+                true
+            }
+            fn wait(&self, _: i64) {}
+            fn len(&self) -> Option<i64> {
+                None
+            }
+        }
+        let p = testing::sample();
+        for (speed, reversed, ramp) in
+            [(2.0, false, false), (2.0, true, false), (1.5, false, true), (0.5, true, true)]
+        {
+            let mut c = Clip { speed, reversed, offset: s(1.0), ..p.seq().audio[0].clips[0].clone() };
+            if ramp {
+                c.ramp = edit::RampShape::SlowMiddle.for_clip(&c);
+            }
+            let (file, c) = (s(60.0), c);
+            let h = Heard::new(c.clone(), file, Arc::new(Quiet));
+            for x in [0.0, 0.3, 0.8] {
+                let t = c.start + c.dur.scale(x);
+                // the same moment of the file, in its sound as it was decoded for this clip
+                let at = if reversed { file - c.source_time(t) } else { c.source_time(t) };
+                let at = if ramp { at } else { at.scale(1.0 / speed) };
+                assert!(
+                    (h.when(at) - t).abs() < Time(20),
+                    "{speed} {reversed} {ramp} {x}: {:?} {t:?}",
+                    h.when(at)
+                );
+                assert!((h.place_of(t) - (at - h.from)).abs() < Time(20), "{speed} {reversed} {ramp} {x}");
+            }
+        }
     }
 
     #[test]

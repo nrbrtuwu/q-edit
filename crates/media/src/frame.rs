@@ -1,8 +1,9 @@
 //! Decoded pictures as they travel from FFmpeg to the graphics card.
 use parking_lot::Mutex;
-use qedit_core::{Fps, Media, MediaInfo, MediaKind, Time};
+use qedit_core::{Fps, Media, MediaInfo, MediaKind, TICKS, Time, Warp};
 use std::mem::take;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -97,7 +98,8 @@ impl Drop for Frame {
 }
 
 /// Which pictures to decode: frame n of the result is the picture the file shows at
-/// `start + n / fps * speed` (minus instead of plus when reversed), scaled to width x height.
+/// `start + n / fps * speed` (minus instead of plus when reversed, along the curve if there is one), scaled to
+/// width x height.
 #[derive(Clone, Debug)]
 pub struct FrameSpec {
     pub path: PathBuf,
@@ -106,6 +108,8 @@ pub struct FrameSpec {
     /// Time in the file.
     pub start: Time,
     pub speed: f64,
+    /// The speed changes: this says how, and `speed` doesn't count.
+    pub warp: Option<Arc<Warp>>,
     pub reversed: bool,
     pub fps: Fps,
     pub width: u32,
@@ -133,6 +137,7 @@ impl FrameSpec {
             info,
             start,
             speed: 1.0,
+            warp: None,
             reversed: false,
             fps,
             width,
@@ -141,6 +146,23 @@ impl FrameSpec {
             background: false,
             keys: false,
         }
+    }
+
+    /// Time in the file that picture n shows.
+    pub fn time(&self, n: i64) -> Time {
+        let way = if self.reversed { -self.fps.time(n) } else { self.fps.time(n) };
+        match &self.warp {
+            None => self.start + way.scale(self.speed),
+            Some(w) => Time(w.source(w.timeline(self.start.0 as f64) + way.0 as f64).round() as i64),
+        }
+    }
+    /// Which picture shows this time in the file, with what is left over as a fraction.
+    pub fn number(&self, source: Time) -> f64 {
+        let way = match &self.warp {
+            None => (source - self.start).secs() / self.speed,
+            Some(w) => (w.timeline(source.0 as f64) - w.timeline(self.start.0 as f64)) / TICKS as f64,
+        };
+        way * self.fps.as_f64() * if self.reversed { -1.0 } else { 1.0 }
     }
 }
 

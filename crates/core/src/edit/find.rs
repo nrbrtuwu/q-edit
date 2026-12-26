@@ -80,10 +80,11 @@ pub fn clip_limits(p: &Project, id: ClipId) -> Option<Limits> {
     let (c, fps, lens) = (&clips[i], seq.fps, Lens::new(p));
     let (mut head, mut tail) = (Time::MAX, Time::MAX);
     if let Some(len) = lens.of(c) {
-        let used = c.offset + c.dur.scale(c.speed);
-        let (before, after) = if c.reversed { (len - used, c.offset) } else { (c.offset, len - used) };
-        head = before.max(Time::ZERO).scale(1.0 / c.speed);
-        tail = after.max(Time::ZERO).scale(1.0 / c.speed);
+        (head, tail) = (c.timeline_len(Time::ZERO, c.offset), c.timeline_len(c.source_end(), len));
+        if c.reversed {
+            (head, tail) = (tail, head);
+        }
+        (head, tail) = (head.max(Time::ZERO), tail.max(Time::ZERO));
     }
     let wall = i.checked_sub(1).map_or(Time::ZERO, |i| clips[i].end());
     let first = (c.start - head).max(wall);

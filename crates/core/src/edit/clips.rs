@@ -1,10 +1,6 @@
 //! Work on clips: split, delete, move, trim, speed, links, transitions.
 use super::*;
 
-/// Slowest and fastest a clip can play.
-pub const MIN_SPEED: f64 = 0.01;
-pub const MAX_SPEED: f64 = 100.0;
-
 /// An end of a clip.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Edge {
@@ -330,9 +326,8 @@ pub fn slip(p: &mut Project, id: ClipId, dt: Time, alone: bool) {
     let dur = c.fps.frame_dur();
     for (_, clip) in c.open_clips().filter(|(_, o)| ids.contains(&o.id)) {
         let Some(len) = c.lens.of(clip) else { continue };
-        let rate = dur.secs() * clip.speed;
-        let down = (clip.offset.secs() / rate + 1e-6).floor() as i64;
-        let up = ((len - clip.offset - clip.dur.scale(clip.speed)).secs() / rate + 1e-6).floor() as i64;
+        let frames = |from, to| (clip.timeline_len(from, to).secs() / dur.secs() + 1e-6).floor() as i64;
+        let (down, up) = (frames(Time::ZERO, clip.offset), frames(clip.source_end(), len));
         let (lo, hi) = if clip.reversed { (-up, down) } else { (-down, up) };
         n = n.clamp(lo.min(0), hi.max(0));
     }
@@ -340,8 +335,8 @@ pub fn slip(p: &mut Project, id: ClipId, dt: Time, alone: bool) {
     let bounded: HashSet<ClipId> = lens.collect();
     for (_, clip) in c.open_clips_mut() {
         if bounded.contains(&clip.id) {
-            let by = Time((dur.0 as f64 * n as f64 * clip.speed).round() as i64);
-            clip.offset = if clip.reversed { clip.offset - by } else { clip.offset + by }.max(Time::ZERO);
+            let by = Time(dur.0 * if clip.reversed { -n } else { n });
+            clip.offset = clip.source_after(clip.offset, by).max(Time::ZERO);
         }
     }
 }
@@ -428,62 +423,6 @@ pub fn trim_to(p: &mut Project, t: Time, edge: Edge, only: Option<&[ClipId]>, ri
     Some(t)
 }
 
-/// Plays clips faster or slower. The part of the file stays the same, so they get shorter or
-/// longer; with `ripple` what follows moves along, else a longer clip stops at the next one.
-/// Pictures and text are left alone.
-pub fn set_speed(p: &mut Project, ids: &[ClipId], speed: f64, keep_pitch: bool, ripple: bool) {
-    let speed = if speed.is_finite() { speed.clamp(MIN_SPEED, MAX_SPEED) } else { 1.0 };
-    let mut c = cx(p);
-    let mut todo: Vec<ClipId> =
-        c.open_clips().filter(|(_, o)| ids.contains(&o.id) && c.bounded(o)).map(|(_, o)| o.id).collect();
-    todo.sort_by_key(|&i| c.clip(i).map(|c| c.start));
-    while let Some(&first) = todo.first() {
-        // clips that start together (a video and its sound) change length together
-        let Some(start) = c.clip(first).map(|c| c.start) else { break };
-        let group: Vec<ClipId> =
-            todo.iter().copied().filter(|&i| c.clip(i).is_some_and(|c| c.start == start)).collect();
-        todo.retain(|i| !group.contains(i));
-        let old_end = group.iter().filter_map(|&i| c.clip(i)).map(Clip::end).max().unwrap();
-        let length = |c: &Cx, clip: &Clip| {
-            let src = clip.dur.scale(clip.speed);
-            let frames = |t: Time| t.secs() / speed / c.fps.frame_dur().secs();
-            // to the nearest frame, but not past the end of the file
-            let most = c.lens.of(clip).map_or(f64::MAX, |len| (frames(len - clip.offset) + 1e-3).floor());
-            frames(src).round().min(most).max(1.0) as i64
-        };
-        let new_end =
-            group.iter().filter_map(|&i| c.clip(i)).map(|x| c.fr(x.start) + length(&c, x)).max().unwrap();
-        let grow = new_end - c.fr(old_end);
-        if ripple && grow > 0 {
-            let after = c.clips_from(old_end);
-            c.push_right(after, grow, old_end);
-            c.move_marks(c.fr(old_end), grow);
-        }
-        for &i in &group {
-            let Some((r, k)) = c.seq.find(i) else { continue };
-            let clips = &c.seq.track(r).unwrap().clips;
-            let clip = &clips[k];
-            let mut end = c.fr(clip.start) + length(&c, clip);
-            if let Some(next) = clips.get(k + 1) {
-                end = end.min(c.fr(next.start));
-            }
-            let dur = c.at(end) - clip.start;
-            let len = c.lens.of(clip).unwrap_or(Time::MAX);
-            let clip = &mut c.seq.track_mut(r).unwrap().clips[k];
-            (clip.speed, clip.keep_pitch, clip.dur, clip.fill) = (speed, keep_pitch, dur, false);
-            // a rounded up last frame must not run out of the file
-            clip.offset = clip.offset.min((len - dur.scale(speed)).max(Time::ZERO));
-        }
-        if ripple && grow < 0 {
-            let after = c.clips_from(old_end);
-            let n = c.room_left(&after, -grow);
-            c.shift(&after, -n);
-            c.move_marks(c.fr(old_end) - n, -n);
-        }
-    }
-    c.tidy();
-}
-
 /// Plays clips of files backwards, or forwards again.
 pub fn reverse(p: &mut Project, ids: &[ClipId]) {
     let mut c = cx(p);
@@ -514,12 +453,12 @@ pub fn replace_media(p: &mut Project, ids: &[ClipId], media: MediaId) {
         let stream = if (stream as usize) < m.info.audio.len() { stream } else { 0 };
         clip.source = Source::Media { id: m.id, stream };
         if m.kind != MediaKind::Image && m.info.dur > Time::ZERO {
-            let most = m.info.dur.scale(1.0 / clip.speed);
+            let most = clip.timeline_len(Time::ZERO, m.info.dur);
             if clip.dur > most {
                 let frames = fps.frame(most + Time(2)).max(1);
                 clip.dur = fps.time(fps.frame(clip.start) + frames) - clip.start;
             }
-            clip.offset = clip.offset.min(m.info.dur - clip.dur.scale(clip.speed)).max(Time::ZERO);
+            clip.offset = clip.offset.min(clip.source_after(m.info.dur, -clip.dur)).max(Time::ZERO);
         }
     }
     c.tidy();
@@ -578,7 +517,7 @@ pub fn unnest(p: &mut Project, id: ClipId) -> Vec<ClipId> {
     let Source::Sequence { id: inner } = clip.source else { return vec![] };
     let Some(inner) = p.sequence(inner).cloned() else { return vec![] };
     let mut c = cx(p);
-    if clip.speed != 1.0 || clip.reversed || c.clip(id).is_none() {
+    if !clip.plain_speed() || clip.reversed || c.clip(id).is_none() {
         return vec![];
     }
     let shells: Vec<ClipId> = c
@@ -641,6 +580,7 @@ pub fn freeze(p: &mut Project, id: ClipId, t: Time, image: MediaId, dur: Time) -
     still.start = t;
     still.dur = c.at(c.fr(t) + n) - t;
     still.offset = Time::ZERO;
+    still.ramp.clear();
     (still.speed, still.reversed, still.link, still.fill) = (1.0, false, None, false);
     (still.fade_in, still.fade_out, still.trans_in, still.trans_out) = (Time::ZERO, Time::ZERO, None, None);
     c.insert_time(t, n);

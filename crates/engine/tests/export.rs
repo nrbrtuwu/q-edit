@@ -585,3 +585,76 @@ fn speed() {
         );
     }
 }
+
+/// Which picture of a file with 30 pictures a second a clip shows on frame n of the timeline.
+fn shown(c: &Clip, n: i64, last: i64) -> i64 {
+    let f = Fps::new(30, 1);
+    let t = f.time(n + i64::from(c.reversed));
+    f.frame(c.source_time(t) + Time(TICKS / 1000)).clamp(0, last)
+}
+
+#[test]
+fn a_changing_speed_keeps_picture_and_sound_in_step() {
+    let ramp = |points: &[(f64, f64, Glide)]| -> Vec<SpeedPoint> {
+        points.iter().map(|&(at, speed, to)| SpeedPoint { at: Time::from_secs(at), speed, to }).collect()
+    };
+    use Glide::*;
+    let smooth = ramp(&[(0.5, 1.0, Smooth), (2.0, 3.0, Smooth), (3.2, 0.3, Smooth), (5.0, 1.0, Smooth)]);
+    let hard = ramp(&[(0.0, 0.5, Hold), (1.5, 4.0, Hold), (3.5, 1.0, Linear), (5.5, 0.25, Linear)]);
+    let mut s = Stage::new();
+    let a = s.add("a.mov");
+    s.clip(a, 10, 0, 130, |c| c.ramp = smooth.clone());
+    s.clip(a, 5, 130, 140, |c| (c.ramp, c.reversed) = (smooth.clone(), true));
+    s.clip(a, 0, 270, 120, |c| (c.ramp, c.speed, c.keep_pitch) = (hard.clone(), 0.8, false));
+    let begin = std::time::Instant::now();
+    let done = s.export("ramps.mkv", exact());
+    let took = begin.elapsed();
+    let clips = s.0.seq().video[0].clips.clone();
+    same(
+        &numbers(&done.path),
+        (0..390).map(|n| shown(clips.iter().find(|c| c.covers(FPS30.time(n))).unwrap(), n, 179)),
+    );
+    // a new decoder for every picture would take much longer
+    assert!(took.as_secs() < 20, "{took:?}");
+    let sound = samples(&done.path);
+    // where a beep begins: loud after a tenth of a second of silence
+    let (mut got, mut quiet) = (vec![], 10_000);
+    for (i, x) in sound.iter().enumerate() {
+        if x[0].abs() > 0.05 {
+            if quiet > 4800 {
+                got.push(i as f64 / 48000.0);
+            }
+            quiet = 0;
+        }
+        quiet += 1;
+    }
+    let mut want: Vec<(f64, f64)> = vec![];
+    for c in &clips {
+        for k in 0..6 {
+            let at = Time::from_secs(k as f64 + if c.reversed { 0.05 } else { 0.0 });
+            let t = c.timeline_time(at);
+            if c.covers(t) {
+                want.push((t.secs(), c.speed_at(t)));
+            }
+        }
+    }
+    want.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert_eq!(got.len(), want.len(), "{got:?} {want:?}");
+    for (g, (t, speed)) in got.iter().zip(&want) {
+        // slow or fast sound is put together from pieces of 40 ms
+        assert!((g - t).abs() < 0.02, "beep at {g} instead of {t} (speed {speed}): {got:?} {want:?}");
+    }
+
+    // a sequence whose speed changes, with the file's own pictures inside
+    let mut s = Stage::new();
+    let a = s.add("a.mov");
+    s.clip(a, 0, 0, 180, |_| {});
+    let inner = s.0.active;
+    s.0.active = s.0.add_sequence("Outer", 320, 180, Fps::new(30, 1), 2, 2);
+    let mut c = Clip::new(ClipId(s.0.new_id()), Source::Sequence { id: inner }, Time::ZERO, FPS30.time(120));
+    c.ramp = smooth;
+    s.0.seq_mut().video[0].clips.push(c.clone());
+    let done = s.export("nested-ramp.mkv", exact());
+    same(&numbers(&done.path), (0..120).map(|n| FPS30.frame(c.source_time(FPS30.time(n)))));
+}
+const FPS30: Fps = Fps::new(30, 1);
