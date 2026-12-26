@@ -476,7 +476,7 @@ fn sound(
         let color = theme::mix(fill, t.text, if on { k } else { k * 0.4 });
         wave(cx, paint, c, area.shrink2(vec2(0.0, 1.0)), s.as_ref(), color);
     }
-    if cx.s.beats && !low {
+    if cx.s.beats {
         beats(cx, paint, c, area);
     }
     if !low && r.width() > 12.0 {
