@@ -80,7 +80,7 @@ pub fn fit(size: (f64, f64), frame: (f64, f64)) -> (f64, f64) {
 }
 
 /// Size of a layer's content at zoom 100 %. That of a text comes from the text engine.
-fn natural_size(l: &Layer, frame: (f64, f64)) -> (f64, f64) {
+pub(crate) fn natural_size(l: &Layer, frame: (f64, f64)) -> (f64, f64) {
     match &l.content {
         Content::Text { text, .. } => crate::text_engine().measure(text, (frame.0 as u32, frame.1 as u32)),
         _ => l.size,

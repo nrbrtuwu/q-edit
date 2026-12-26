@@ -7,6 +7,7 @@ pub mod effects;
 pub mod file;
 pub mod history;
 pub mod legacy;
+pub mod mask;
 pub mod model;
 pub mod paths;
 pub mod props;
@@ -17,6 +18,7 @@ pub mod time;
 
 pub use effects::*;
 pub use history::*;
+pub use mask::*;
 pub use model::*;
 pub use props::*;
 pub use ramp::*;

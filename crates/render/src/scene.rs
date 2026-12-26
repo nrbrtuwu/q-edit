@@ -3,8 +3,8 @@
 use crate::geometry::{Motion, Place, fit};
 use crate::grade::Grade;
 use qedit_core::{
-    Backdrop, Blend, Clip, ClipId, Color, EffectKind, Fps, HideStyle, Media, MediaId, MediaKind, Project,
-    Prop, Rect, SeqId, Sequence, Source, Text, TextAnim, Time, Track, TrackRef, TransitionKind,
+    Backdrop, Blend, Clip, ClipId, Color, EffectKind, Fps, HideStyle, MaskNow, Media, MediaId, MediaKind,
+    Project, Prop, Rect, SeqId, Sequence, Source, Text, TextAnim, Time, Track, TrackRef, TransitionKind,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -63,6 +63,9 @@ pub struct Layer {
     /// Nothing moves it at the moment, so it may be put on whole pixels to be sharp.
     pub still: bool,
     pub mask: Mask,
+    /// Shapes drawn on the clip that cut it out, or say where its colours and effects work.
+    pub masks: Vec<MaskNow>,
+    pub mask_effects: bool,
     pub flip: (bool, bool),
     /// 0..1, with fades.
     pub opacity: f64,
@@ -196,6 +199,7 @@ impl Item {
         let corners = [(0.0, 0.0), (frame.0, 0.0), (0.0, frame.1), frame];
         solid
             && l.mask == Mask::default()
+            && (l.masks.is_empty() || l.mask_effects)
             && !l.effects.iter().any(keyed)
             && corners.iter().all(|&(x, y)| grown.contains(x, y))
     }
@@ -426,6 +430,8 @@ impl Builder<'_> {
             motion,
             still,
             mask,
+            masks: c.masks.iter().filter(|m| m.on).map(|m| m.now(src)).collect(),
+            mask_effects: c.mask_effects,
             flip: (c.flip_h, c.flip_v),
             opacity,
             blend: c.blend,
