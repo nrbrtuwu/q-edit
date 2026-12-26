@@ -42,6 +42,7 @@ pub enum Group {
     Sound,
     Equalizer,
     HideBox,
+    Motion,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -124,6 +125,8 @@ props! {
     BoxW HideBox "Width" Percent = 30.0, 1.0..100.0, slider 1.0..100.0, step 0.5, 1;
     BoxH HideBox "Height" Percent = 20.0, 1.0..100.0, slider 1.0..100.0, step 0.5, 1;
     Strength HideBox "Strength" Percent = 50.0, 1.0..100.0, slider 1.0..100.0, step 1.0, 0;
+    // how long the shutter is open, in % of a frame of the timeline
+    MotionBlur Motion "Motion blur" Percent = 0.0, 0.0..400.0, slider 0.0..200.0, step 5.0, 0;
 }
 
 impl Prop {

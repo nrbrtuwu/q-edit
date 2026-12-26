@@ -329,6 +329,12 @@ pub struct Clip {
     pub ramp: Vec<SpeedPoint>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub reversed: bool,
+    /// What is shown between two pictures of a file that plays slower than the timeline runs.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub between: Between,
+    /// Which movement Prop::MotionBlur smears.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub blur_of: BlurOf,
     /// Another speed doesn't change the pitch of the sound.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub keep_pitch: bool,
@@ -470,6 +476,47 @@ impl Blend {
         (Blend::HardLight, "Hard light"),
         (Blend::Difference, "Difference"),
     ];
+}
+
+/// How slow motion gets the pictures that the file doesn't have.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Between {
+    /// None: every picture of the file stays until the next one.
+    #[default]
+    Nearest,
+    /// One picture fades into the next.
+    Blend,
+    /// What moves is found and put where it is at that moment.
+    Motion,
+}
+
+impl Between {
+    pub const ALL: [(Between, &str); 3] =
+        [(Between::Nearest, "Off"), (Between::Blend, "Blend"), (Between::Motion, "Motion")];
+}
+
+/// The movement that motion blur is made of.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlurOf {
+    /// Made in the editor: keyframes, transitions, shaking, animated text.
+    #[default]
+    Made,
+    /// What moves in the video itself.
+    Picture,
+    Both,
+}
+
+impl BlurOf {
+    pub const ALL: [(BlurOf, &str); 3] =
+        [(BlurOf::Made, "Animation"), (BlurOf::Picture, "Video"), (BlurOf::Both, "Both")];
+    pub fn made(self) -> bool {
+        self != BlurOf::Picture
+    }
+    pub fn picture(self) -> bool {
+        self != BlurOf::Made
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -648,6 +695,8 @@ impl Clip {
             speed: 1.0,
             ramp: vec![],
             reversed: false,
+            between: Between::Nearest,
+            blur_of: BlurOf::Made,
             keep_pitch: true,
             link: None,
             name: None,
@@ -926,7 +975,8 @@ mod tests {
         let s = Time::from_secs;
         let mut c = Clip::new(ClipId(1), Source::Adjustment, s(10.0), s(4.0));
         c.offset = s(2.0);
-        c.ramp = vec![SpeedPoint::new(s(3.0), 1.0), SpeedPoint::new(s(5.0), 0.5), SpeedPoint::new(s(6.0), 3.0)];
+        c.ramp =
+            vec![SpeedPoint::new(s(3.0), 1.0), SpeedPoint::new(s(5.0), 0.5), SpeedPoint::new(s(6.0), 3.0)];
         for reversed in [false, true] {
             c.reversed = reversed;
             let (a, b) = (c.source_time(c.start), c.source_time(c.end()));

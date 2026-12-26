@@ -138,7 +138,13 @@ mod tests {
             points(&[]),
             points(&[(2.0, 0.5, Smooth)]),
             points(&[(1.0, 1.0, Linear), (3.0, 4.0, Linear), (4.0, 0.1, Linear)]),
-            points(&[(1.0, 1.0, Smooth), (3.0, 0.1, Smooth), (4.0, 8.0, Hold), (6.0, 1.0, Smooth), (9.0, 1.0, Smooth)]),
+            points(&[
+                (1.0, 1.0, Smooth),
+                (3.0, 0.1, Smooth),
+                (4.0, 8.0, Hold),
+                (6.0, 1.0, Smooth),
+                (9.0, 1.0, Smooth),
+            ]),
         ] {
             let w = Warp::new(&ramp, 1.5);
             let mut last = f64::MIN;
