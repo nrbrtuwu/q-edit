@@ -1,4 +1,4 @@
-//! Tools for sound: match loudness, normalise, cut pauses, clean voice, beat markers, split at markers, fades.
+//! Tools for sound: match loudness, normalise, cut pauses, clean voice, split at markers, fades.
 use crate::App;
 use crate::Cmd;
 use crate::icons::Icon;
@@ -10,7 +10,7 @@ use parking_lot::Mutex;
 use qedit_core::{Clip, ClipId, Param, Project, Prop, Time, edit};
 use qedit_media::loudness::{auto_gain, measure};
 use qedit_media::silence::{
-    LEVELS_PER_SEC, PauseOptions, beats, levels, on_frames, quiet_parts, suggested_threshold,
+    LEVELS_PER_SEC, PauseOptions, levels, on_frames, quiet_parts, suggested_threshold,
 };
 use qedit_media::{PcmKey, PcmStore, Sound};
 use std::borrow::Cow;
@@ -264,33 +264,6 @@ impl Dialog for Pauses {
     }
 }
 
-fn beat_markers(app: &mut App, every: usize) {
-    let Some(h) = heard(app).into_iter().next() else { return };
-    app.jobs.start(
-        "Finding beats",
-        move |_| {
-            let found = beats(h.sound.as_ref(), &AtomicBool::new(false))?;
-            let inside = found.into_iter().filter(|&t| t >= h.from && t < h.from + h.dur);
-            Ok(inside.step_by(every).map(|t| h.start + (t - h.from)).collect::<Vec<_>>())
-        },
-        |app, result| match result {
-            Ok(times) if times.is_empty() => {
-                app.toasts.warn("No beat found. It works best on music of a few seconds or more.")
-            }
-            Ok(times) => {
-                let fps = app.fps();
-                app.ed.edit("Add beat markers", |p| {
-                    for &t in &times {
-                        edit::add_marker(p, fps.floor(t), "Beat");
-                    }
-                });
-                app.toasts.good(format!("{} beat markers added", times.len()));
-            }
-            Err(e) => app.toasts.error(format!("The beats couldn't be found. {e}")),
-        },
-    );
-}
-
 /// Cuts the selected clips (all of unlocked tracks if none is selected) at every marker.
 pub fn split_at_markers(p: &mut Project, ids: &[ClipId]) {
     let mut ids = ids.to_vec();
@@ -387,33 +360,6 @@ pub const CLEAN: Cmd = Cmd {
         }
     )
 };
-pub const BEATS_1: Cmd = tool!(
-    "beat-markers",
-    "Every beat",
-    "Puts a marker on every beat of the music.",
-    "Mark/Beat markers",
-    710,
-    Music,
-    |app| beat_markers(app, 1)
-);
-pub const BEATS_2: Cmd = tool!(
-    "beat-markers-2",
-    "Every 2nd beat",
-    "Puts a marker on every second beat.",
-    "Mark/Beat markers",
-    711,
-    Music,
-    |app| beat_markers(app, 2)
-);
-pub const BEATS_4: Cmd = tool!(
-    "beat-markers-4",
-    "Every 4th beat",
-    "Puts a marker on every fourth beat.",
-    "Mark/Beat markers",
-    712,
-    Music,
-    |app| beat_markers(app, 4)
-);
 pub const SPLIT_AT_MARKERS: Cmd = Cmd {
     id: "split-at-markers",
     name: "Split at markers",

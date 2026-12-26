@@ -128,6 +128,30 @@ const ATLAS: &[Shot] = &[
         pick(s, TrackKind::Audio, 1, 0);
     }),
     ("audio-1280", SMALL, 1.0, |s| at(s, "Audio")),
+    ("beat-cut", FULL, 1.0, |s| {
+        run(s, "beats-find");
+        settle(s);
+        s.app().sel.clear();
+        run(s, "cut-to-beat");
+    }),
+    ("beat-hits", (1280.0, 760.0), 1.5, |s| {
+        run(s, "beats-find");
+        settle(s);
+        run(s, "hits-on-beat");
+    }),
+    ("beat-speed", FULL, 1.0, |s| {
+        run(s, "beats-find");
+        settle(s);
+        run(s, "speed-on-beat");
+    }),
+    ("beat-made", FULL, 1.0, |s| {
+        run(s, "beats-find");
+        settle(s);
+        s.app().sel.clear();
+        run(s, "cut-to-beat");
+        s.click("Cut");
+        settle(s);
+    }),
     ("captions", FULL, 1.0, |s| {
         at(s, "Captions");
         pick(s, TrackKind::Video, 2, 0);

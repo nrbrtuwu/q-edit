@@ -476,9 +476,37 @@ fn sound(
         let color = theme::mix(fill, t.text, if on { k } else { k * 0.4 });
         wave(cx, paint, c, area.shrink2(vec2(0.0, 1.0)), s.as_ref(), color);
     }
+    if cx.s.beats && !low {
+        beats(cx, paint, c, area);
+    }
     if !low && r.width() > 12.0 {
         let hot = hover && matches!(cx.hover, Some(Hit::Clip { part: Part::Volume | Part::Key(_), .. }));
         volume(cx, paint, c, area, hot, on);
+    }
+}
+
+/// A tick for every beat, longer for strong ones and for those that begin a bar. Where there is no room for all of them,
+/// only the bars.
+fn beats(cx: &Cx, paint: &Painter, c: &Clip, area: Rect) {
+    let (Some(b), m) = (edit::known_beats(cx.p, c), cx.m) else { return };
+    let apart = (60.0 / b.bpm.max(1.0) / c.mean_speed().max(1e-3) * m.view.zoom) as f32;
+    let step = match apart {
+        a if a >= 6.0 => 1,
+        a if a * 4.0 >= 6.0 => 4,
+        _ => return,
+    };
+    let color = cx.t.text;
+    for (i, beat) in b.beats.iter().enumerate().filter(|(i, _)| b.place(*i) % step == 0) {
+        let t = c.timeline_time(beat.t);
+        let x = m.x(t);
+        if !c.covers(t) || x < m.lanes.left() - 1.0 || x > m.lanes.right() + 1.0 {
+            continue;
+        }
+        let long = if b.strong(i) && step == 1 { 0.42 } else { 0.2 };
+        let h = (area.height() * long).clamp(3.0, 18.0);
+        let x = (x * m.ppp).round() / m.ppp + 0.5 / m.ppp;
+        let stroke = egui::Stroke::new(1.0, color.gamma_multiply(if long > 0.3 { 0.9 } else { 0.5 }));
+        paint.vline(x, area.top()..=area.top() + h, stroke);
     }
 }
 

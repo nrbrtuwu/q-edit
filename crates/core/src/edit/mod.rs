@@ -79,7 +79,7 @@ fn cx(p: &mut Project) -> Cx<'_> {
 }
 
 /// Shown pictures, as opposed to text, blur boxes and adjustment layers that only go along.
-fn is_picture(c: &Clip) -> bool {
+pub fn is_picture(c: &Clip) -> bool {
     matches!(c.source, Source::Media { .. } | Source::Sequence { .. } | Source::Solid { .. })
 }
 

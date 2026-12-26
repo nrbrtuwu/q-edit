@@ -37,10 +37,10 @@ pub fn song(p: &Project, from: Time, to: Time) -> Option<&Clip> {
         .map(|(_, c)| c)
 }
 
-/// The beats from..to of a clip on the timeline (or the markers there), each on the nearest frame.
-pub fn beat_times(p: &Project, which: Rhythm, song: Option<ClipId>, from: Time, to: Time) -> Vec<Beat> {
+/// The beats from..to of a sound where it is on the timeline or would be (or the markers there), each on the nearest frame.
+pub fn beat_times(p: &Project, which: Rhythm, song: Option<&Clip>, from: Time, to: Time) -> Vec<Beat> {
     let (seq, fps) = (p.seq(), p.seq().fps);
-    let all = match (which, song.and_then(|id| seq.clip(id))) {
+    let all = match (which, song) {
         (Rhythm::Marker, _) => seq.markers.iter().map(|m| Beat { t: m.t, strength: 1.0 }).collect(),
         (_, Some(c)) => clip_beats(p, c, which),
         _ => vec![],

@@ -169,7 +169,7 @@ fn beats_follow_their_clip() {
     let (mut p, id) = with_song();
     assert_eq!(song(&p, s(0.0), s(10.0)).map(|c| c.id), Some(id));
     let at = |p: &Project, r, a: f64, b: f64| -> Vec<f64> {
-        beat_times(p, r, Some(id), s(a), s(b)).iter().map(|b| (b.t.secs() * 100.0).round() / 100.0).collect()
+        beat_times(p, r, p.seq().clip(id), s(a), s(b)).iter().map(|b| (b.t.secs() * 100.0).round() / 100.0).collect()
     };
     assert_eq!(at(&p, Rhythm::Every, 1.0, 2.5), [1.27, 1.77, 2.27]);
     move_clips(&mut p, &[id], s(1.0), (0, 0), Place::Overwrite);
@@ -201,11 +201,11 @@ fn an_edit_is_cut_on_the_beat() {
     let mut shots = shots;
     shots[0].lively = Some(lively);
     let (from, to) = (Time::ZERO, s(15.0));
-    let picked = beat_times(&p, Rhythm::Mixed, Some(song), from, to);
+    let picked = beat_times(&p, Rhythm::Mixed, p.seq().clip(song), from, to);
     let how = BeatCut {
         cuts: cuts_at(&picked, from, to, s(0.3)),
-        beats: beat_times(&p, Rhythm::Every, Some(song), from, to),
-        accents: beat_times(&p, Rhythm::Strong, Some(song), from, to),
+        beats: beat_times(&p, Rhythm::Every, p.seq().clip(song), from, to),
+        accents: beat_times(&p, Rhythm::Strong, p.seq().clip(song), from, to),
         velocity: Some(Velocity::default()),
         hits: vec![Hit::Zoom, Hit::Shake],
         strength: 1.0,
