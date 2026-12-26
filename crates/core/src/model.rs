@@ -926,7 +926,8 @@ mod tests {
         let s = Time::from_secs;
         let mut c = Clip::new(ClipId(1), Source::Adjustment, s(10.0), s(4.0));
         c.offset = s(2.0);
-        c.ramp = vec![SpeedPoint::new(s(3.0), 1.0), SpeedPoint::new(s(5.0), 0.5), SpeedPoint::new(s(6.0), 3.0)];
+        c.ramp =
+            vec![SpeedPoint::new(s(3.0), 1.0), SpeedPoint::new(s(5.0), 0.5), SpeedPoint::new(s(6.0), 3.0)];
         for reversed in [false, true] {
             c.reversed = reversed;
             let (a, b) = (c.source_time(c.start), c.source_time(c.end()));

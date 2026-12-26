@@ -228,6 +228,33 @@ fn playing_shows_every_picture_at_its_time() {
 }
 
 #[test]
+fn a_changing_speed_plays_the_right_pictures() {
+    let _one = alone();
+    let mut t = Test::new();
+    let m = t.media("a.mp4", 60, 0);
+    let point = |at: f64, speed| SpeedPoint::new(Time::from_secs(at), speed);
+    t.clip(m, 0, 90, 0.5).ramp = vec![point(0.5, 1.0), point(2.0, 2.5), point(3.5, 0.3), point(5.0, 1.0)];
+    let c = t.clip(m, 90, 60, 1.0);
+    (c.reversed, c.ramp) = (true, vec![point(1.0, 0.5), point(4.0, 2.0)]);
+    let clips = t.p.seq().video[0].clips.clone();
+    let want = |f: i64| {
+        let c = &clips[usize::from(f >= 90)];
+        Fps::new(60, 1).frame(c.source_time(FPS.time(f + i64::from(c.reversed))) + Time(TICKS / 1000))
+    };
+    let (e, _) = t.engine();
+    for f in [0, 1, 45, 44, 89, 90, 91, 149, 20] {
+        assert_eq!(at(&e, f), want(f), "frame {f}");
+    }
+    e.seek(Time::ZERO);
+    wait("the start", || e.frame().is_some_and(|p| p.exact && p.time == Time::ZERO));
+    e.play(1.0, None);
+    let all = watch(&e);
+    let wrong: Vec<_> = all.iter().filter(|(f, n)| *f < 150 && *n != want(*f)).collect();
+    assert!(wrong.is_empty() && all.len() > 60, "{} pictures, wrong: {wrong:?}, {:?}", all.len(), e.stats());
+    assert!(e.stats().decoders < 8, "{:?}", e.stats());
+}
+
+#[test]
 fn a_changed_project_plays_on() {
     let _one = alone();
     let mut t = Test::new();
