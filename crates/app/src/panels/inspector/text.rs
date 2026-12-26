@@ -276,7 +276,14 @@ pub fn text_controls(app: &mut App, ui: &mut Ui, clips: &[ClipId]) {
     });
 
     w::Section::new("Animation").id("text-animation").show(ui, |ui| {
+        let speed = || Meta { default: 100.0, soft_max: 300.0, ..percent(10.0, 1000.0) };
         c.anim(ui, "Comes in", |t| t.anim_in, |t, v| t.anim_in = v);
+        if c.lead.anim_in != TextAnim::None {
+            c.number(ui, "Speed in", speed(), |t| t.in_speed, |t, v| t.in_speed = v);
+        }
         c.anim(ui, "Leaves", |t| t.anim_out, |t, v| t.anim_out = v);
+        if c.lead.anim_out != TextAnim::None {
+            c.number(ui, "Speed out", speed(), |t| t.out_speed, |t, v| t.out_speed = v);
+        }
     });
 }

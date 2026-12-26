@@ -11,6 +11,7 @@ pub(crate) mod drops;
 mod heads;
 mod menus;
 mod mouse;
+pub mod pace;
 mod ruler;
 mod tabs;
 #[cfg(test)]
@@ -18,6 +19,7 @@ mod tests;
 mod view;
 
 pub use commands::{CMDS, act, can, open_clip, open_sequence};
+pub(crate) use commands::change_transition;
 pub use drops::add_media;
 
 use crate::App;

@@ -1,4 +1,5 @@
 //! What a click with the right mouse button offers, by what is under the mouse.
+use super::pace::{PACES, pace};
 use super::{Rename, commands, tabs};
 use crate::App;
 use crate::commands as cmds;
@@ -176,16 +177,20 @@ fn transition(app: &mut App, ui: &mut Ui) {
         }
     }
     w::menu_line(ui);
-    w::submenu(ui, None, "Length", |ui| {
-        for secs in [0.25, 0.5, 1.0, 1.5, 2.0, 3.0] {
-            let d = Time::from_secs(secs);
-            let same = (d - now.dur).abs() < Time::from_secs(0.02);
-            if MenuItem::new(&format!("{secs} s")).checked(same).show(ui).clicked() {
-                let d = app.ed.project().seq().fps.round(d);
+    w::submenu(ui, None, "Speed", |ui| {
+        for (i, (secs, name)) in PACES.into_iter().enumerate() {
+            let same = pace(now.dur) == Some(i);
+            if MenuItem::new(&format!("{name} ({secs} s)")).checked(same).show(ui).clicked() {
+                let d = app.ed.project().seq().fps.round(Time::from_secs(secs));
                 app.ed.edit("Change transition", |p| commands::change_transition(p, cut, |t| t.dur = d));
             }
         }
     });
+    if MenuItem::new("Same speed for all transitions").show(ui).clicked() {
+        app.ed.edit("Change speed of transitions", |p| {
+            edit::change_transitions(p, None, |t| (t.dur, t.ease) = (now.dur, now.ease))
+        });
+    }
     w::menu_line(ui);
     if MenuItem::new("Remove").show(ui).clicked() {
         app.sel.transition = None;

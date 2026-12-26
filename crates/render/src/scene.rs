@@ -470,7 +470,9 @@ pub struct Move {
 /// are done by the text engine.
 pub fn animate(text: &Text, into: f64, left: f64, dur: f64) -> Move {
     let mut m = Move { alpha: 1.0, scale: 1.0, down: 0.0, blur: 0.0 };
-    for (kind, secs, leaving) in [(text.anim_in, into, false), (text.anim_out, left, true)] {
+    let ends = [(text.anim_in, into, text.in_speed), (text.anim_out, left, text.out_speed)];
+    for (n, (kind, secs, percent)) in ends.into_iter().enumerate() {
+        let leaving = n == 1;
         let long: f64 = match kind {
             TextAnim::Fade => 0.3,
             TextAnim::Pop => 0.2,
@@ -478,7 +480,11 @@ pub fn animate(text: &Text, into: f64, left: f64, dur: f64) -> Move {
             TextAnim::Blur => 0.35,
             TextAnim::None | TextAnim::Typewriter | TextAnim::WordByWord => continue,
         };
-        let x = (secs / long.min(dur * 0.45).max(1e-6)).clamp(0.0, 1.0);
+        let speed = (percent / 100.0).clamp(0.01, 100.0);
+        // slowed down it may take most of the clip, if the other end needs no time
+        let alone = ends[1 - n].0 == TextAnim::None && speed < 1.0;
+        let most = dur * if alone { 0.9 } else { 0.45 };
+        let x = (secs / (long / speed).min(most).max(1e-6)).clamp(0.0, 1.0);
         let e = 1.0 - (1.0 - x).powi(3);
         // "Slide up" comes from below and leaves upwards
         let way = if (kind == TextAnim::SlideUp) != leaving { 0.05 } else { -0.05 };
@@ -541,6 +547,18 @@ mod tests {
         };
         let (a, b) = (clip(0.0, 1.0), clip(4.0, 2.0));
         (p, a, b)
+    }
+
+    #[test]
+    fn texts_come_and_go_as_fast_as_told() {
+        let t = |v| Text { anim_in: TextAnim::Fade, in_speed: v, ..Text::default() };
+        let alpha = |v: f64, at: f64| animate(&t(v), at, 4.0 - at, 4.0).alpha;
+        assert!((alpha(100.0, 0.15) - 0.5).abs() < 1e-6 && (alpha(50.0, 0.3) - 0.5).abs() < 1e-6);
+        assert!((alpha(300.0, 0.05) - 0.5).abs() < 1e-6 && alpha(300.0, 0.1) > 0.999);
+        // slow enough to take nearly all of the clip, but it is there before the end
+        assert!((alpha(1.0, 1.8) - 0.5).abs() < 1e-6 && alpha(1.0, 3.7) > 0.999);
+        let both = Text { anim_out: TextAnim::Fade, out_speed: 10.0, ..t(10.0) };
+        assert!((animate(&both, 2.0, 2.0, 4.0).alpha - 1.0).abs() < 1e-6, "never gone in the middle");
     }
 
     #[test]

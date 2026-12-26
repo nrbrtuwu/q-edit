@@ -559,6 +559,9 @@ pub struct Text {
     pub highlight_box: bool,
     pub anim_in: TextAnim,
     pub anim_out: TextAnim,
+    /// How fast it comes and goes, in %. Words that follow speech keep to it.
+    pub in_speed: f64,
+    pub out_speed: f64,
 }
 
 impl Default for Text {
@@ -588,6 +591,8 @@ impl Default for Text {
             highlight_box: false,
             anim_in: TextAnim::None,
             anim_out: TextAnim::None,
+            in_speed: 100.0,
+            out_speed: 100.0,
         }
     }
 }
