@@ -172,6 +172,12 @@ pub fn clip_at(p: &Project, seq: SeqId, t: Time, point: (f64, f64)) -> Option<Cl
             let (a, b) = (q[i], q[(i + 1) % 4]);
             (b.0 - a.0) * (point.1 - a.1) - (b.1 - a.1) * (point.0 - a.0)
         };
-        (0..4).all(|i| side(i) >= 0.0).then_some(c.id)
+        if !(0..4).all(|i| side(i) >= 0.0) {
+            return None;
+        }
+        let masks: Vec<_> = c.masks.iter().filter(|m| m.on && !c.mask_effects).map(|m| m.now(c.source_time(t))).collect();
+        let shown = masks.is_empty()
+            || clip_space(p, seq, c.id, t).is_none_or(|s| qedit_core::masks_show(&masks, s.from_frame(point), s.size));
+        shown.then_some(c.id)
     })
 }

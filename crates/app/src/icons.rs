@@ -216,6 +216,9 @@ icons! {
     Inspector "inspector"
     Minimize "minimize"
     Maximize "maximize"
+    MaskBox "mask-box"
+    Follow "follow"
+    TextBehind "text-behind"
 }
 
 impl Icon {

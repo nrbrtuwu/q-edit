@@ -26,13 +26,26 @@ pub fn add_mask(p: &mut Project, clip: ClipId, mut mask: Mask) -> Option<MaskId>
 
 /// Puts a text behind what the masks of a clip cut out: the clip loses its masks and shows all of its picture, above it is
 /// the text, and above that a copy of the clip with the masks. `text`: one that is already there, above the clip; else
-/// `new` is placed for as long as the clip. The three stay together when the clip is moved.
+/// `new` is placed for as long as the clip. The three stay together when the clip is moved. A clip with a green screen needs
+/// no copy: the text goes right below it.
 pub fn text_behind(p: &mut Project, id: ClipId, text: Option<ClipId>, new: Clip) -> Option<Behind> {
     let (at, _) = p.seq().find(id)?;
     let clip = p.seq().clip(id)?.clone();
     let track = |p: &Project, r: TrackRef| p.seq().track(r).cloned();
-    if at.kind != TrackKind::Video || track(p, at)?.lock || !clip.masks.iter().any(|m| m.on) {
+    let keyed = clip.effects.iter().any(|e| e.on && e.kind == EffectKind::ChromaKey);
+    if at.kind != TrackKind::Video || track(p, at)?.lock || !(keyed || clip.masks.iter().any(|m| m.on)) {
         return None;
+    }
+    if keyed {
+        // it is see-through as it is, the text only has to be under it
+        let r = insert_track(p, at);
+        let old = text.and_then(|t| Some((t, p.seq().clip(t)?.clone())));
+        let new = old.map_or(Clip { start: clip.start, dur: clip.dur, ..new }, |(t, c)| {
+            delete(p, &[t], false);
+            c
+        });
+        let text = *place(p, vec![(r, new)], Place::Overwrite).first()?;
+        return Some(Behind { text, front: id });
     }
     // the track right above, or a new one there if it is taken
     let above = |p: &mut Project, r: TrackRef| {
@@ -159,5 +172,18 @@ mod tests {
         let b = text_behind(&mut p, id, Some(text), title).unwrap();
         assert_eq!((b.text, p.seq().video.len()), (text, 3));
         assert_eq!(p.seq().clip(text).unwrap().start, s(2.0));
+    }
+
+    #[test]
+    fn a_green_screen_gets_the_text_below_it() {
+        let (mut p, id) = project();
+        let c = p.seq_mut().clip_mut(id).unwrap();
+        c.masks.clear();
+        c.effects.push(Effect::new(EffectKind::ChromaKey));
+        let text = Clip::new(ClipId(0), Source::Text(Box::default()), Time::ZERO, s(1.0));
+        let b = text_behind(&mut p, id, None, text).unwrap();
+        assert_eq!(b.front, id);
+        let (below, above) = (p.seq().find(b.text).unwrap().0, p.seq().find(id).unwrap().0);
+        assert_eq!((below.index + 1, p.seq().clip(b.text).unwrap().dur), (above.index, s(4.0)));
     }
 }

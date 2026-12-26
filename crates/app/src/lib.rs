@@ -11,6 +11,7 @@ pub mod icons;
 pub mod jobs;
 mod keeping;
 mod logfile;
+pub mod masks;
 pub mod overlay;
 pub mod panels;
 pub mod pictures;

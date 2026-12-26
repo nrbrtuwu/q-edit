@@ -504,6 +504,22 @@ impl MaskNow {
     }
 }
 
+/// Whether masks let more than half of the picture through at a point in picture pixels, without looking at soft edges.
+pub fn masks_show(masks: &[MaskNow], p: Pt, size: Pt) -> bool {
+    let start = if masks.first().is_none_or(|m| m.mode != MaskMode::Add) { 1.0 } else { 0.0 };
+    let all = masks.iter().fold(start, |a, m| {
+        let line = m.outline(size, if matches!(m.form, MaskForm::Path(_)) { 0.0 } else { m.grown() });
+        let within = inside(&polygon(&line, 4.0), p) != m.invert;
+        let v = if within { m.opacity } else { 0.0 };
+        match m.mode {
+            MaskMode::Add => a + v - a * v,
+            MaskMode::Subtract => a * (1.0 - v),
+            MaskMode::Intersect => a * v,
+        }
+    });
+    all >= 0.5
+}
+
 // ---------------------------------------------------------------- following
 
 /// Where a mask is at a time of the clip's source, found by following what is under it.
