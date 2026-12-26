@@ -3,6 +3,7 @@ mod meters;
 mod mixer;
 mod output;
 mod record;
+mod treat;
 
 pub use meters::{Meter, Meters};
 pub use mixer::{CEILING, Mixer, SCRUB_LEN, Sounds};

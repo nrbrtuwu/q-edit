@@ -1,4 +1,5 @@
 //! The sound of a sequence, the same for the sound card and for a file.
+use crate::treat::{self, PRIME, Treat};
 use crate::{Biquad, Meters, RATE};
 use qedit_core::{Clip, Group, Project, Prop, SeqId, Sequence, Source, Time, TrackId, TrackRef, Transition};
 use qedit_media::{PcmKey, Sound};
@@ -16,7 +17,7 @@ pub const SCRUB_LEN: usize = 4096;
 
 const CHUNK: usize = 256;
 /// Volume keyframes and equalizer are evaluated this often and interpolated between.
-const GRID: i64 = 64;
+const GRID: i64 = treat::GRID;
 /// Ramp at a clip's ends so cuts don't click.
 const EDGE: i64 = 144;
 /// Time track faders take to reach a new value while playing.
@@ -70,6 +71,11 @@ struct Voice {
     eq: [Biquad; 3],
     eq_db: [f64; 3],
     eq_next: i64,
+    /// Muffled, echo, reverb and the like; they go on for `tail` samples after its end.
+    treat: Option<Box<Treat>>,
+    tail: i64,
+    /// Neither this nor an earlier clip of the track is heard from here on.
+    until: i64,
 }
 
 struct Strip {
@@ -92,6 +98,9 @@ struct Bus {
     next: i64,
     /// Ducking detector (mean square of the other tracks).
     env: f64,
+    /// After a jump, echo and reverb are brought to where they would be. Too much work for the short pieces that
+    /// playing at another speed is made of.
+    exact: bool,
     tmp: Vec<Frame>,
     strip: Vec<Frame>,
     key: Vec<Frame>,
@@ -189,17 +198,69 @@ impl Voice {
         g as f32
     }
 
+    /// The samples of its source that belong to the timeline from `a` on.
+    fn read(&mut self, a: i64, out: &mut [Frame]) -> bool {
+        match &mut self.src {
+            Src::File { sound, base, .. } => sound.read(*base + a - self.start, out),
+            Src::Nest(nest) => nest.read(a - self.start, out),
+        }
+    }
+
+    /// The treatments start at `a`: afresh at the clip's start, else with the filters as if they had always run.
+    fn prime(&mut self, a: i64, tmp: &mut [Frame]) {
+        let Some(mut t) = self.treat.take() else { return };
+        if a == self.start {
+            t.reset()
+        } else {
+            t.jump()
+        }
+        // a clip that goes on from the one before it has no fade that would hide where filters start
+        if a > self.start || !self.ramp_in {
+            let to = a.min(self.end);
+            let mut from = a - PRIME;
+            while from < to {
+                let n = (to - from).min(CHUNK as i64) as usize;
+                self.read(from, &mut tmp[..n]);
+                t.grid(&self.clip, a - a.rem_euclid(GRID));
+                for x in &tmp[..n] {
+                    t.tone(*x, 0.0);
+                }
+                from += n as i64;
+            }
+        }
+        self.treat = Some(t);
+    }
+
+    /// Brings echo and reverb to where they are at `to` when the clip is played from its start.
+    fn settle(&mut self, to: i64, tmp: &mut [Frame]) {
+        let Some(t) = &mut self.treat else { return };
+        t.reset();
+        if self.tail == 0 || to <= self.start || to >= self.end + self.tail {
+            return;
+        }
+        let mut at = (to - t.memory()).max(self.start);
+        let mut nowhere = [[0.0; 2]; CHUNK];
+        while at < to {
+            let n = (to - at).min(CHUNK as i64) as usize;
+            self.add(at, tmp, &mut nowhere[..n]);
+            at += n as i64;
+        }
+    }
+
     /// Adds the clip's sound from `at` on to out; tmp is at least as long.
     fn add(&mut self, at: i64, tmp: &mut [Frame], out: &mut [Frame]) -> bool {
-        let (a, b) = (at.max(self.start), (at + out.len() as i64).min(self.end));
+        let (a, b) = (at.max(self.start), (at + out.len() as i64).min(self.end + self.tail));
         if a >= b {
             return true;
         }
+        if self.treat.as_ref().is_some_and(|t| t.next != a) {
+            self.prime(a, tmp);
+        }
         let tmp = &mut tmp[..(b - a) as usize];
-        let ready = match &mut self.src {
-            Src::File { sound, base, .. } => sound.read(*base + a - self.start, tmp),
-            Src::Nest(nest) => nest.read(a - self.start, tmp),
-        };
+        // behind the end only echo and reverb are left
+        let live = (self.end - a).clamp(0, b - a) as usize;
+        tmp[live..].fill([0.0; 2]);
+        let ready = live == 0 || self.read(a, &mut tmp[..live]);
         if self.has_eq && self.eq_next != a {
             self.eq.iter_mut().for_each(Biquad::clear);
             self.eq_db = [f64::NAN; 3];
@@ -223,6 +284,9 @@ impl Voice {
                         }
                     }
                 }
+                if let Some(t) = &mut self.treat {
+                    t.grid(&self.clip, grid);
+                }
             }
             let mut s = *x;
             if self.has_eq {
@@ -233,21 +297,36 @@ impl Voice {
                 s = [y[0] as f32, y[1] as f32];
             }
             let frac = (n - grid) as f32 / GRID as f32;
-            let env = self.envelope(n);
+            if let Some(t) = &mut self.treat {
+                s = t.tone(s, frac);
+            }
+            // the filters' own ringing ends with the clip: what goes on after a cut has it already
+            let env = if n < self.end { self.envelope(n) } else { 0.0 };
+            for ch in 0..2 {
+                s[ch] = s[ch] * env * (g0[ch] + (g1[ch] - g0[ch]) * frac);
+            }
+            if let Some(t) = &mut self.treat {
+                s = t.space(s, self.end + self.tail - n);
+            }
             let o = &mut out[(n - at) as usize];
             for ch in 0..2 {
-                o[ch] += s[ch] * env * (g0[ch] + (g1[ch] - g0[ch]) * frac);
+                o[ch] += s[ch];
             }
+        }
+        if let Some(t) = &mut self.treat {
+            t.next = b;
         }
         ready
     }
 
     /// Waits for the decoder as far as sample `to` of the timeline needs.
     fn wait(&self, from: i64, to: i64) {
-        let (a, b) = (from.max(self.start), to.min(self.end));
+        let (a, b) = (from.max(self.start), to.min(self.end + self.tail));
         if a >= b {
             return;
         }
+        // a tail needs what the clip had at its end
+        let (a, b) = (a.min(self.end), b.min(self.end));
         match &self.src {
             Src::File { sound, base, .. } => sound.wait(base + b - self.start),
             Src::Nest(n) => {
@@ -318,8 +397,12 @@ impl Bus {
                     fade_out: clip.fade_out.samples(RATE),
                     ramp_in: true,
                     ramp_out: true,
+                    treat: Treat::of(clip),
+                    tail: 0,
+                    until: end,
                     clip: clip.clone(),
                 };
+                v.tail = v.treat.as_ref().map_or(0, |t| t.tail);
                 let next = clips.get(k + 1).filter(|n| n.on && n.start == clip.end());
                 if let Some(t) = clip.trans_out
                     && next.is_none_or(|n| n.trans_in.is_none())
@@ -338,6 +421,7 @@ impl Bus {
                 voices.push(v);
                 last_made = true;
             }
+            until(&mut voices);
             let [l, r] = pan_gains(track.pan);
             let g = db(track.gain) as f32;
             Strip {
@@ -356,6 +440,7 @@ impl Bus {
             strips,
             next: i64::MIN,
             env: 0.0,
+            exact: true,
             tmp: vec![[0.0; 2]; CHUNK],
             strip: vec![[0.0; 2]; CHUNK],
             key: vec![[0.0; 2]; CHUNK],
@@ -373,8 +458,12 @@ impl Bus {
             for v in &mut s.voices {
                 if let Some(ov) = o.voices.iter().find(|ov| ov.clip.id == v.clip.id) {
                     (v.eq, v.eq_db, v.eq_next) = (ov.eq, ov.eq_db, ov.eq_next);
+                    let playing = ov.start < self.next && self.next < ov.end;
+                    v.treat = Treat::inherit(v.treat.take(), ov.treat.as_deref(), playing);
+                    v.tail = v.treat.as_ref().map_or(0, |t| t.tail);
                 }
             }
+            until(&mut s.voices);
         }
     }
 
@@ -390,6 +479,10 @@ impl Bus {
             self.env = 0.0;
             for s in &mut self.strips {
                 (s.gain, s.glide) = (s.target, 0);
+            }
+            if self.exact {
+                let voices = self.strips.iter_mut().flat_map(|s| &mut s.voices);
+                voices.for_each(|v| v.settle(at, &mut self.tmp));
             }
         }
         self.next = at + out.len() as i64;
@@ -413,7 +506,7 @@ impl Bus {
                 for s in self.strips.iter_mut().filter(|s| s.duck == ducked) {
                     let buf = &mut self.strip[..n];
                     buf.fill([0.0; 2]);
-                    let first = s.voices.partition_point(|v| v.end <= at);
+                    let first = s.voices.partition_point(|v| v.until <= at);
                     for v in s.voices[first..].iter_mut().take_while(|v| v.start < at + n as i64) {
                         ready &= v.add(at, &mut self.tmp, buf);
                     }
@@ -443,8 +536,41 @@ impl Bus {
         ready
     }
 
+    /// See the field; also for the sequences inside.
+    fn set_exact(&mut self, exact: bool) {
+        if self.exact == exact {
+            return;
+        }
+        self.exact = exact;
+        for v in self.strips.iter_mut().flat_map(|s| &mut s.voices) {
+            if let Src::Nest(n) = &mut v.src {
+                n.bus.set_exact(exact);
+            }
+        }
+    }
+    /// Echo and reverb fall silent at once.
+    fn hush(&mut self) {
+        for v in self.strips.iter_mut().flat_map(|s| &mut s.voices) {
+            if let Some(t) = &mut v.treat {
+                t.reset();
+            }
+            if let Src::Nest(n) = &mut v.src {
+                n.bus.hush();
+            }
+        }
+    }
+
     fn wait(&self, from: i64, to: i64) {
         self.strips.iter().flat_map(|s| &s.voices).for_each(|v| v.wait(from, to));
+    }
+}
+
+/// Notes how far the voices of a track are heard, tails included.
+fn until(voices: &mut [Voice]) {
+    let mut far = i64::MIN;
+    for v in voices {
+        far = far.max(v.end + v.tail);
+        v.until = far;
     }
 }
 
@@ -595,6 +721,7 @@ impl Mixer {
     /// The sound from sample `at` of the timeline on. False if something wasn't decoded yet.
     pub fn mix(&mut self, at: i64, out: &mut [Frame], mut meters: Option<&mut Meters>) -> bool {
         let lag = LOOK as i64 - 1;
+        self.bus.set_exact(true);
         // `input` is the next sample to give the limiter; its output lags behind by `lag`
         let mut input = if at == self.next && self.bus.next == at + lag {
             at + lag
@@ -641,6 +768,7 @@ impl Mixer {
             v.buf.iter_mut().for_each(|b| b.0 = i64::MIN);
         }
         let hop = v.grain / 2;
+        self.bus.set_exact(false);
         let mut ready = true;
         for o in out.iter_mut() {
             let k = v.done / hop;
@@ -689,6 +817,8 @@ impl Mixer {
         let n = out.len().min(SCRUB_LEN);
         let out = &mut out[..n];
         self.bus.next = i64::MIN;
+        self.bus.set_exact(false);
+        self.bus.hush();
         let ready = self.bus.render(at, out, None, i64::MIN);
         self.next = i64::MIN;
         for (i, x) in out.iter_mut().enumerate() {

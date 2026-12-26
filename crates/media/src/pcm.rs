@@ -16,6 +16,8 @@ pub struct PcmKey {
     pub keep_pitch: bool,
     pub reversed: bool,
     pub clean_voice: bool,
+    /// Semitones higher, f64::to_bits. The length stays.
+    pub pitch: u64,
 }
 
 impl PcmKey {
@@ -28,10 +30,15 @@ impl PcmKey {
             keep_pitch: clip.keep_pitch || clip.speed == 1.0,
             reversed: clip.reversed,
             clean_voice: clip.clean_voice,
+            pitch: (clip.pitch.clamp(-24.0, 24.0) + 0.0).to_bits(),
         })
     }
     pub fn speed(&self) -> f64 {
         f64::from_bits(self.speed)
+    }
+    /// How much faster it vibrates; 2 = an octave up.
+    pub fn pitch(&self) -> f64 {
+        (f64::from_bits(self.pitch) / 12.0).exp2()
     }
 }
 
