@@ -50,7 +50,7 @@ professional editor:
 | **Tools** | Select, blade, slip, slide, select forward; ripple and roll at every cut. |
 | **Cutting** | Split, trim to the playhead, lift, cut out a marked part, freeze frame, close gaps. |
 | **Source viewer** | Mark a part of a file and insert, overwrite, append or replace with it. |
-| **Speed** | Slower, faster or backwards, with or without pitch correction. |
+| **Speed** | Slower, faster or backwards, with or without pitch correction, and speed curves within a clip. |
 | **Transitions** | 22 kinds, from the dissolve to wipes and slides, with moving previews. |
 | **Nesting and markers** | Several sequences in a project, one inside another; markers, which can be exported as YouTube chapters. |
 

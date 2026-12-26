@@ -41,6 +41,9 @@ with names, ranges and defaults; keyframes), `effects.rs` (table of effects), `h
 
 - Clips lie in `Track::clips`, sorted, never overlapping. A clip on a video track is a picture, on an audio track a sound;
   a video file's picture and sound are two clips with the same `link`.
+- A clip's speed can change (`Clip::ramp`, `ramp.rs`). Between timeline and source only `source_time`, `timeline_time`,
+  `source_after`, `timeline_len`, `source_end` and `speed_at` are right; never multiply by `Clip::speed`, which is a factor on
+  top. The speed changes evenly over timeline time, so that both directions are plain formulas.
 - Keyframes and word times are in the clip's **source time**, so they stay with the content when it is moved, trimmed,
   split or sped up. `Clip::get(prop, t)` takes timeline time and does the conversion.
 - `Zoom` 100 % means fitted into the frame. `PosY` counts upwards.
