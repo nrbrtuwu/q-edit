@@ -38,7 +38,7 @@ fn near(a: f64, b: f64, by: f64) {
 
 #[test]
 fn a_shape_is_added_moved_resized_and_softened() {
-    let mut s = Stage::new(film);
+    let mut s = Stage::sized(vec2(1600.0, 1700.0), 1.0, film);
     s.run();
     s.app().run("mask-rectangle");
     s.run();
@@ -70,7 +70,7 @@ fn a_shape_is_added_moved_resized_and_softened() {
 
 #[test]
 fn a_path_is_drawn_bent_and_a_text_goes_behind_it() {
-    let mut s = Stage::new(film);
+    let mut s = Stage::sized(vec2(1600.0, 1700.0), 1.0, film);
     s.run();
     let tracks = s.app().ed.project().seq().video.len();
     s.app().run("mask-text-behind");

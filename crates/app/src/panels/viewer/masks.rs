@@ -6,7 +6,9 @@ use crate::App;
 use crate::masks as work;
 use crate::theme::{self, Theme, theme};
 use crate::widgets::{self as w, Btn};
-use egui::{Color32, CursorIcon, Key, Modifiers, Painter, PointerButton, Pos2, Rect, Response, Shape, Stroke};
+use egui::{
+    Color32, CursorIcon, Key, Modifiers, Painter, PointerButton, Pos2, Rect, Response, Shape, Stroke,
+};
 use egui::{StrokeKind, Ui, Vec2, pos2, vec2};
 use qedit_core::{ClipId, Color, Mask, MaskForm, MaskId, MaskNow, MaskPoint, Project, Prop, Time};
 use qedit_core::{along, inside, polygon};
@@ -68,6 +70,8 @@ struct Pen {
     /// In shares of the picture's size, from its middle.
     points: Vec<MaskPoint>,
     bending: bool,
+    /// It is closed when the button is let go.
+    closing: bool,
     /// A text goes behind it when it is done.
     behind: bool,
 }
@@ -389,8 +393,8 @@ fn insert(app: &mut App, d: &Drawn, i: usize, u: f64) {
 
 /// Everything the mouse does with masks. False: it is for the clips.
 pub fn interact(app: &mut App, ui: &Ui, r: &Response, view: &View) -> bool {
-    let (mouse, k, pressed, down) =
-        ui.input(|i| (i.pointer.latest_pos(), i.modifiers, i.pointer.primary_pressed(), i.pointer.any_down()));
+    let (mouse, k, pressed, down) = ui
+        .input(|i| (i.pointer.latest_pos(), i.modifiers, i.pointer.primary_pressed(), i.pointer.any_down()));
     let there = app.ui.viewer.handles && !app.transport.playing() && !drawn(app).is_empty();
     let Some(mouse) = mouse.filter(|_| there) else {
         app.ui.viewer.masks.mouse = Mouse::default();
@@ -399,7 +403,8 @@ pub fn interact(app: &mut App, ui: &Ui, r: &Response, view: &View) -> bool {
     if app.ui.viewer.masks.mouse.grab.is_none() && (!down || pressed) {
         let mut over = r.contains_pointer().then(|| hit(app, view, mouse)).flatten();
         // the handles of a clip lie above the lines of masks that aren't worked on
-        let clips = || matches!(handles::hit(app, view, mouse), Some(h) if !matches!(h, handles::Hit::Clip(_)));
+        let clips =
+            || matches!(handles::hit(app, view, mouse), Some(h) if !matches!(h, handles::Hit::Clip(_)));
         if selected(app).is_none() && clips() {
             over = None;
         }
@@ -594,7 +599,7 @@ pub fn begin(app: &mut App, clip: ClipId, behind: bool) {
         app.sel.set_clips([clip]);
     }
     app.ui.viewer.start(Mode::Pen(clip));
-    let pen = Pen { clip, points: vec![], bending: false, behind };
+    let pen = Pen { clip, points: vec![], bending: false, closing: false, behind };
     let st = &mut app.ui.viewer.masks;
     (st.sel, st.mouse) = (None, Mouse { pen: Some(pen), ..Mouse::default() });
 }
@@ -654,10 +659,10 @@ pub fn draw_line(app: &mut App, ui: &Ui, r: &Response, view: &View) {
         }
         if let Some(m) = mouse.filter(|_| pressed && r.contains_pointer()) {
             if pen.points.len() >= 3 && near(pen.points.first(), m, 9.0) {
-                done = true;
+                pen.closing = true;
             } else if near(pen.points.last(), m, 3.0) {
                 // the second half of a double-click
-                done = pen.points.len() >= 3;
+                pen.closing = pen.points.len() >= 3;
             } else {
                 pen.points.push(MaskPoint::corner(share(m)));
                 pen.bending = true;
@@ -669,6 +674,8 @@ pub fn draw_line(app: &mut App, ui: &Ui, r: &Response, view: &View) {
             }
         } else if !down {
             pen.bending = false;
+            // only now, or the clip under the mouse gets this click
+            done |= pen.closing;
         }
     }
     if done {
@@ -754,7 +761,13 @@ pub fn draw(app: &App, p: &Painter, view: &View, t: &Theme) {
         }
         if Some((d.clip, d.id)) != sel {
             let hot = st.mouse.over == Some(Hit::Other(d.id));
-            let strong = if hot { 1.0 } else if d.on { 0.75 } else { 0.35 };
+            let strong = if hot {
+                1.0
+            } else if d.on {
+                0.75
+            } else {
+                0.35
+            };
             if !playing {
                 shade(p, screen, true, if hot { 1.75 } else { 1.0 }, color.gamma_multiply(strong));
             }
@@ -832,7 +845,9 @@ pub fn draw_pen(app: &App, p: &Painter, view: &View, t: &Theme) {
     let (Some(first), Some(last)) = (line.first(), line.last()) else { return };
     let mouse = p.ctx().input(|i| i.pointer.latest_pos()).filter(|m| view.area.contains(*m));
     let closing = line.len() >= 3 && mouse.is_some_and(|m| (pos(first.at) - m).length() <= 9.0);
-    let steps = |a: &MaskPoint, b: &MaskPoint| (0..=24).map(|s| pos(along(a, b, s as f64 / 24.0))).collect::<Vec<_>>();
+    let steps = |a: &MaskPoint, b: &MaskPoint| {
+        (0..=24).map(|s| pos(along(a, b, s as f64 / 24.0))).collect::<Vec<_>>()
+    };
     let color = t.accent;
     let done: Vec<Pos2> = line.windows(2).flat_map(|q| steps(&q[0], &q[1])).collect();
     if done.len() > 1 {
