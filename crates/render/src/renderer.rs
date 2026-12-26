@@ -1,4 +1,5 @@
 //! Draws a [`Scene`].
+use crate::edits;
 use crate::effects::{Numbers, Shape, is_outer, reach};
 use crate::geometry::Place;
 use crate::grade::{self, Grade};
@@ -24,6 +25,8 @@ const KEEP_BYTES: usize = 1 << 30;
 /// is kept and reused.
 pub struct Renderer {
     pub(crate) work: Work,
+    /// Size of the sequence whose layers are being drawn, for effects that fill the frame.
+    pub(crate) frame: (f64, f64),
     uploads: HashMap<Key, Upload>,
     /// The frame last shown of a clip.
     last: HashMap<ClipId, Key>,
@@ -95,6 +98,10 @@ pub(crate) struct Area {
 impl Area {
     fn centred(w: f64, h: f64) -> Area {
         Area { l: -w / 2.0, t: -h / 2.0, r: w / 2.0, b: h / 2.0 }
+    }
+    /// The smallest one with both in it.
+    fn around(self, o: Area) -> Area {
+        Area { l: self.l.min(o.l), t: self.t.min(o.t), r: self.r.max(o.r), b: self.b.max(o.b) }
     }
     fn grow(self, by: f64) -> Area {
         Area { l: self.l - by, t: self.t - by, r: self.r + by, b: self.b + by }
@@ -355,6 +362,7 @@ impl Renderer {
     /// Shaders are compiled in the background from now on; until one is ready, what needs it waits.
     pub fn new(gpu: &Gpu) -> Renderer {
         Renderer {
+            frame: (1.0, 1.0),
             work: Work::new(gpu),
             uploads: HashMap::new(),
             last: HashMap::new(),
@@ -507,6 +515,7 @@ impl Renderer {
             K::ZoomOut => (7.0, left),
             K::Spin => (8.0, left),
             K::Glitch => (9.0, left),
+            _ => return self.moved(sides, full, kind, at.clamp(0.0, 1.0), to),
         };
         let at = at.clamp(0.0, 1.0);
         let mut n = Numbers::of(&sides[0]);
@@ -525,7 +534,7 @@ impl Renderer {
     }
 
     /// Draws a canvas over another one of the same size.
-    fn over(&mut self, c: &Canvas, opacity: f64, to: &mut Canvas) {
+    pub(crate) fn over(&mut self, c: &Canvas, opacity: f64, to: &mut Canvas) {
         let mut d = Draw::copy(to, (c.w, c.h), (0.0, 0.0), 1.0);
         d.opacity = opacity as f32;
         self.work.pass(Pipe::Draw, to, &[&c.view()], &d);
@@ -564,6 +573,7 @@ impl Renderer {
                 self.work.pass(Pipe::Draw, to, &src.refs(), &d);
             }
         } else {
+            self.frame = cx.frame;
             self.worked(l, &src, &spot, shown, seen, to, cx.view.unit());
         }
         if let Some(c) = nested {
@@ -597,7 +607,8 @@ impl Renderer {
             }
         }
         let extent = if src.open { src.area.grow(near) } else { src.area };
-        let region = if whole { extent } else { extent.clip(seen.grow(near + far)) };
+        let tile = edits::tile(&l.effects, shown.area, seen);
+        let region = if whole || tile.is_some() { extent } else { extent.clip(seen.grow(near + far)) };
         let Some((mut c, k)) = self.region(region, spot, to, unit, src.open) else { return };
         let at = Spot::plain(-c.at.0, -c.at.1, k);
         let mut d = Draw::new(&c, &at, region.grow(2.0), unit);
@@ -611,10 +622,16 @@ impl Renderer {
         let keyed = |f: &crate::Fx| matches!(f.kind, EffectKind::ChromaKey | EffectKind::LumaKey);
         let mut shape = Shape { edge: shown.area, round: shown.round, alpha: false, turn: l.motion.turn };
         c = self.sharpen(c, l.grade.get(Prop::Sharpen) as f64 / 100.0);
-        for f in l.effects.iter().filter(|f| !is_outer(f.kind)) {
-            c = self.effect(c, f, &shape, l.time, k);
+        for (i, f) in l.effects.iter().enumerate().filter(|(_, f)| !is_outer(f.kind)) {
+            c = if tile == Some(i) {
+                let want = seen.grow(near + far);
+                self.tiled(c, f, &shape, if whole { want.around(shown.area) } else { want }, k)
+            } else {
+                self.effect(c, f, &shape, l.time, k)
+            };
         }
-        let mut edge = (!src.open || l.mask != Mask::default()).then_some(shown);
+        let framed = if tile.is_some() { seen } else { shown.area };
+        let mut edge = (tile.is_none() && (!src.open || l.mask != Mask::default())).then_some(shown);
         if l.effects.iter().any(|f| is_outer(f.kind)) {
             // these go around what is left after cropping
             shape.alpha = src.open || l.effects.iter().any(keyed);
@@ -643,7 +660,7 @@ impl Renderer {
             if let Some(e) = edge {
                 d.edge(&e);
             }
-            d.finish(l, shown.area);
+            d.finish(l, framed);
             d.opacity = l.opacity as f32;
             self.work.pass(Pipe::Draw, to, &done.refs(), &d);
         }

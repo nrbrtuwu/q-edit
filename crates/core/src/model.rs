@@ -497,6 +497,11 @@ transitions! {
     DipBlack "Dissolve" "Dip to black";
     DipWhite "Dissolve" "Dip to white";
     BlurOver "Dissolve" "Blur over";
+    Flash "Dissolve" "Flash";
+    LumaFade "Dissolve" "Luma fade";
+    Ink "Dissolve" "Ink";
+    FilmBurn "Dissolve" "Film burn";
+    RgbSplit "Dissolve" "RGB split";
     SlideLeft "Slide" "Slide left";
     SlideRight "Slide" "Slide right";
     SlideUp "Slide" "Slide up";
@@ -511,10 +516,35 @@ transitions! {
     WipeDown "Wipe" "Wipe down";
     Iris "Wipe" "Iris";
     Clock "Wipe" "Clock wipe";
+    Shutter "Wipe" "Shutter";
     ZoomIn "Motion" "Zoom in";
     ZoomOut "Motion" "Zoom out";
     Spin "Motion" "Spin";
     Glitch "Motion" "Glitch";
+    WhipLeft "Motion" "Whip left";
+    WhipRight "Motion" "Whip right";
+    WhipUp "Motion" "Whip up";
+    WhipDown "Motion" "Whip down";
+    ThroughIn "Motion" "Zoom through";
+    ThroughOut "Motion" "Zoom through, out";
+    Whirl "Motion" "Whirl";
+    ShakeCut "Motion" "Shake cut";
+    Stretch "Motion" "Stretch";
+    Elastic "Motion" "Elastic push";
+    Flip "Motion" "3D flip";
+    Cube "Motion" "3D cube";
+}
+
+impl TransitionKind {
+    /// The movement a new one starts with. Those made for fast cuts speed up and slow down by themselves.
+    pub fn ease(self) -> Ease {
+        use TransitionKind::*;
+        match self {
+            WhipLeft | WhipRight | WhipUp | WhipDown | ThroughIn | ThroughOut | Whirl | ShakeCut
+            | Stretch | Elastic | Flip | Cube | Flash | FilmBurn | RgbSplit | Shutter => Ease::Linear,
+            _ => Ease::InOut,
+        }
+    }
 }
 
 // ---------------------------------------------------------------- text and captions
@@ -926,7 +956,8 @@ mod tests {
         let s = Time::from_secs;
         let mut c = Clip::new(ClipId(1), Source::Adjustment, s(10.0), s(4.0));
         c.offset = s(2.0);
-        c.ramp = vec![SpeedPoint::new(s(3.0), 1.0), SpeedPoint::new(s(5.0), 0.5), SpeedPoint::new(s(6.0), 3.0)];
+        c.ramp =
+            vec![SpeedPoint::new(s(3.0), 1.0), SpeedPoint::new(s(5.0), 0.5), SpeedPoint::new(s(6.0), 3.0)];
         for reversed in [false, true] {
             c.reversed = reversed;
             let (a, b) = (c.source_time(c.start), c.source_time(c.end()));

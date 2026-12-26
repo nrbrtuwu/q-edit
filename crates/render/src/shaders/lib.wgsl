@@ -99,3 +99,29 @@ fn inside(p: vec2f, e: vec4f, r: f32, k: f32) -> f32 {
     let c = max(a + b - 1.0, vec2f(0.0));
     return c.x * c.y;
 }
+
+// Smooth random values, 0..1, that change with all three coordinates.
+fn noise(x: vec3f) -> f32 {
+    let i = vec3i(floor(x));
+    let f = x - floor(x);
+    let k = f * f * (3.0 - 2.0 * f);
+    var v = vec2f(0.0);
+    for (var z = 0; z < 2; z++) {
+        let a = mix(rand(i.x, i.y, i.z + z).x, rand(i.x + 1, i.y, i.z + z).x, k.x);
+        let b = mix(rand(i.x, i.y + 1, i.z + z).x, rand(i.x + 1, i.y + 1, i.z + z).x, k.x);
+        v[z] = mix(a, b, k.y);
+    }
+    return mix(v.x, v.y, k.z);
+}
+
+// Noise with finer noise on it, about 0..1.
+fn clouds(x: vec3f) -> f32 {
+    return 0.52 * noise(x) + 0.27 * noise(x * 2.03 + 17.0) + 0.14 * noise(x * 4.1 + 31.0) + 0.07 * noise(x * 8.3 + 57.0);
+}
+
+// The colours of something that glows: red hot, orange, yellow, white. k: its main colour
+fn hot(v: f32, k: vec3f) -> vec3f {
+    let x = clamp(v, 0.0, 1.5);
+    let white = vec3f(1.0, 0.96, 0.82);
+    return k * k * smoothstep(0.0, 0.35, x) * 0.7 + (k - k * k * 0.7) * smoothstep(0.2, 0.6, x) + (white - k) * smoothstep(0.55, 1.05, x);
+}

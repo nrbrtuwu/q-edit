@@ -3,8 +3,8 @@
 use crate::geometry::{Motion, Place, fit};
 use crate::grade::Grade;
 use qedit_core::{
-    Backdrop, Blend, Clip, ClipId, Color, EffectKind, Fps, HideStyle, Media, MediaId, MediaKind, Project,
-    Prop, Rect, SeqId, Sequence, Source, Text, TextAnim, Time, Track, TrackRef, TransitionKind,
+    Backdrop, Blend, Clip, ClipId, Color, EffectKind, Fps, HideStyle, MOST_PARAMS, Media, MediaId, MediaKind,
+    Project, Prop, Rect, SeqId, Sequence, Source, Text, TextAnim, Time, Track, TrackRef, TransitionKind,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -119,7 +119,7 @@ pub struct Mask {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fx {
     pub kind: EffectKind,
-    pub v: [f64; 4],
+    pub v: [f64; MOST_PARAMS],
     pub color: Color,
     pub file: Option<PathBuf>,
 }
@@ -129,6 +129,12 @@ impl Fx {
     pub fn idle(&self) -> bool {
         match self.kind {
             EffectKind::Posterize | EffectKind::ChromaKey | EffectKind::LumaKey | EffectKind::Mirror => false,
+            EffectKind::MotionTile | EffectKind::Kaleidoscope => false,
+            // the clip shows other frames, that is all
+            EffectKind::FewerPictures => true,
+            EffectKind::ZoomBlur => self.v[0] == 0.0 && self.v[3] == 0.0,
+            EffectKind::FilmDust => self.v[..3] == [0.0; 3],
+            EffectKind::StickerOutline => self.v[0] == 0.0 && self.v[2] == 0.0,
             EffectKind::Pixelate => self.v[0] <= 1.0,
             EffectKind::Scanlines => self.v[0] == 0.0 && self.v[1] == 0.0,
             EffectKind::Halftone => self.v[1] == 0.0,
@@ -191,6 +197,10 @@ impl Item {
             _ => {}
         }
         let keyed = |f: &Fx| matches!(f.kind, EffectKind::ChromaKey | EffectKind::LumaKey);
+        let tiled = l.effects.iter().any(|f| f.kind == EffectKind::MotionTile);
+        if solid && tiled && !l.effects.iter().any(keyed) {
+            return true;
+        }
         let place = l.motion.place(frame, l.size);
         let grown = Place { w: place.w + 0.02, h: place.h + 0.02, ..place };
         let corners = [(0.0, 0.0), (frame.0, 0.0), (0.0, frame.1), frame];
@@ -347,7 +357,9 @@ impl Builder<'_> {
             .iter()
             .filter(|e| e.on)
             .map(|e| {
-                let v = std::array::from_fn(|i| e.params.get(i).map_or(0.0, |p| p.at(src)));
+                let new = |i: usize| e.kind.meta().params.get(i).map_or(0.0, |m| m.default);
+                let mut v = std::array::from_fn(|i| e.params.get(i).map_or(new(i), |p| p.at(src)));
+                self.now(e.kind, &mut v, t - c.start);
                 let color = e.color.or(e.kind.meta().color).unwrap_or(Color::WHITE);
                 Fx { kind: e.kind, v, color, file: e.file.clone() }
             })
@@ -373,7 +385,8 @@ impl Builder<'_> {
                 pos.1 += a.down * self.frame.1;
                 still &= a.scale == 1.0 && a.down == 0.0;
                 if a.blur > 0.0 {
-                    let v = [a.blur * self.frame.0.min(self.frame.1), 0.0, 0.0, 0.0];
+                    let mut v = [0.0; MOST_PARAMS];
+                    v[0] = a.blur * self.frame.0.min(self.frame.1);
                     effects.push(Fx { kind: EffectKind::Blur, v, color: Color::WHITE, file: None });
                 }
                 (Content::Text { text: Arc::new((**text).clone()), source: src, clip: ends }, (0.0, 0.0))
@@ -440,8 +453,53 @@ impl Builder<'_> {
         Some(l)
     }
 
+    /// Effects that count from the clip's start: how strong they are `into` it.
+    fn now(&self, kind: EffectKind, v: &mut [f64; MOST_PARAMS], into: Time) {
+        let secs = into.secs();
+        match kind {
+            EffectKind::Flash if v[1] > 0.0 => {
+                let (x, fade) = ((secs * v[1] + 1e-6).fract(), v[2] / 100.0);
+                let left = 1.0 - (x - 0.5 * (1.0 - fade)).max(0.0) / fade.max(1e-3);
+                v[0] *= left.clamp(0.0, 1.0).powf(1.5);
+            }
+            EffectKind::Flicker => {
+                // an exposure: mostly a little darker, now and then a jump
+                let at = 46.2 + secs * (3.0 + 15.0 * v[1] / 100.0);
+                let (n, x) = (at.floor(), at.fract());
+                let one = |i: f64| ((i * 127.1 + 11.7).sin() * 43758.547).rem_euclid(1.0);
+                let slow = one(n) + (one(n + 1.0) - one(n)) * x * x * (3.0 - 2.0 * x);
+                let jump = if one(n + 0.5) > 0.8 { -0.5 } else { 0.0 };
+                v[0] *= 0.9 * slow - 0.6 + jump;
+            }
+            EffectKind::ImpactFrame => {
+                let frame = self.s.fps.frame(into);
+                if v[1] >= 1.0 && frame >= v[1].round() as i64 {
+                    v[0] = 0.0;
+                }
+                if v[5] > 0.5 && frame % 2 == 1 {
+                    v[4] = 1.0 - v[4];
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// With fewer pictures a second, each stays for several frames.
+    fn held(&self, c: &Clip, t: Time) -> Time {
+        let few = c.effects.iter().find(|e| e.on && e.kind == EffectKind::FewerPictures);
+        let Some(p) = few.and_then(|e| e.params.first()) else { return t };
+        let rate = p.at(c.source_time(t)).max(0.1);
+        if rate >= self.s.fps.as_f64() {
+            return t;
+        }
+        let one = Time::from_secs(1.0 / rate);
+        let n = ((t - c.start).0 as f64 / one.0 as f64 + 1e-6).floor();
+        c.start + self.s.fps.floor(one.scale(n) + Time(self.s.fps.frame_dur().0 / 100))
+    }
+
     /// Source time of the frame at t; for a reversed clip that of the frame which ends there.
     fn source_frame(&self, c: &Clip, t: Time) -> Time {
+        let t = self.held(c, t);
         c.source_time(if c.reversed { t + self.s.fps.frame_dur() } else { t })
     }
     fn file_time(&self, c: &Clip, t: Time, m: &Media) -> Time {
@@ -558,6 +616,23 @@ mod tests {
         assert_eq!(need(&p, 5.0).source, s(7.0));
         // the file ends at 10 s; its last frame stays
         assert_eq!(need(&p, 7.9).source, s(9.96));
+    }
+
+    #[test]
+    fn fewer_pictures_stay_longer() {
+        let (mut p, a, _) = project();
+        let mut e = qedit_core::Effect::new(EffectKind::FewerPictures);
+        e.params[0].value = 10.0;
+        p.seq_mut().clip_mut(a).unwrap().effects.push(e);
+        let need = |p: &Project, frame: i64| {
+            let now = scene(p, p.active, p.seq().fps.time(frame));
+            assert!(matches!(&now.items[..], [Item::Layer(l)] if l.effects.is_empty()));
+            p.seq().fps.frame(now.needs()[0].source) - 25
+        };
+        let shown: Vec<i64> = (0..11).map(|n| need(&p, n)).collect();
+        assert_eq!(shown, [0, 0, 0, 2, 2, 5, 5, 5, 7, 7, 10]);
+        p.seq_mut().clip_mut(a).unwrap().effects[0].params[0].value = 30.0;
+        assert_eq!((need(&p, 1), need(&p, 7)), (1, 7));
     }
 
     #[test]
