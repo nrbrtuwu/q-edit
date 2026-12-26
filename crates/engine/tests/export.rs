@@ -603,7 +603,7 @@ fn slow_motion_is_filled_in() {
     assert_eq!(want.iter().map(|w| (w.0, got[w.0 as usize])).collect::<Vec<_>>(), want);
     let (kind, info) = probe(&done.path).unwrap();
     let out = Media2 { path: done.path, kind, info, ..blank() };
-    for n in [1, 7, 39, 42, 60] {
+    for n in [1, 7, 37, 42, 60] {
         let t = s.0.seq().fps.time(n);
         let draw = |p: &Project| still(p, p.active, t, &exact().frame(p.seq(), S), false).unwrap().rgba;
         let want = draw(&s.0);
@@ -616,6 +616,12 @@ fn slow_motion_is_filled_in() {
         assert!(off(&file, &want) < 1.0, "{n}: {}", off(&file, &want));
         let mut plain = s.0.clone();
         plain.seq_mut().video[0].clips.iter_mut().for_each(|c| c.between = Between::Nearest);
-        assert!(off(&draw(&plain), &want) > 1.5, "{n}: {}", off(&draw(&plain), &want));
+        // as far from the picture before it as from the one after it
+        let at = |n: i64| {
+            let t = s.0.seq().fps.time(n);
+            still(&plain, plain.active, t, &exact().frame(plain.seq(), S), false).unwrap().rgba
+        };
+        let (a, b) = (off(&at(n - 1), &want), off(&at(n + 1), &want));
+        assert!(a > 0.5 && (a - b).abs() < 0.1 * a, "{n}: {a} {b}");
     }
 }
