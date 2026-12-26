@@ -90,7 +90,7 @@ macro_rules! panels {
             ..Cmd::NEW
         }),*];
 
-        pub(crate) const CMDS: &[&[Cmd]] = &[OPEN, $($module::CMDS),*, crate::dialogs::treat::CMDS];
+        pub(crate) const CMDS: &[&[Cmd]] = &[OPEN, $($module::CMDS),*, crate::dialogs::treat::CMDS, crate::dialogs::shots::CMDS];
     };
 }
 

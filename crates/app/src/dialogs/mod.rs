@@ -8,6 +8,7 @@ mod project;
 pub mod record;
 mod search;
 mod shortcuts;
+pub mod shots;
 pub mod sound;
 pub mod treat;
 
