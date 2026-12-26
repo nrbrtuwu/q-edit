@@ -91,7 +91,7 @@ impl Dialog for Transitions {
         match buttons(ui, "Apply", self.all || !self.ids.is_empty(), &["Cancel"]) {
             Some(0) => {
                 let (dur, ease) = (Time::from_secs(self.secs), self.ease);
-                let ids = Some(&self.ids[..]).filter(|_| !self.all);
+                let ids = (!self.all).then_some(&self.ids[..]);
                 let n = app.ed.edit("Change speed of transitions", |p| {
                     edit::change_transitions(p, ids, |t| {
                         t.dur = dur;

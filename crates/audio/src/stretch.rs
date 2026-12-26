@@ -158,7 +158,7 @@ impl Stretch {
     /// Faster is higher: the source is read between its samples, and what would be too high to hear is left out first.
     fn tape(&mut self, into: i64, out: &mut [Frame]) -> bool {
         let table = sinc();
-        let edge = (TAPS * WIDEST) as i64 + 1;
+        let edge = TAPS * WIDEST + 1;
         let (a, b) = (self.path.at(into as f64), self.path.at((into + out.len() as i64) as f64));
         let from = a.floor() as i64 - edge;
         let len = ((b.ceil() as i64 + edge - from) as usize).min(self.field.len());
