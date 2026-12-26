@@ -113,7 +113,7 @@ fn at_work(app: &App) -> Option<Work> {
 fn set(app: &App, p: &mut Project, k: &Work, b: Box4) {
     let (w, h) = (k.place.w.max(1.0), k.place.h.max(1.0));
     match app.ui.viewer.mode {
-        Mode::Move => {}
+        Mode::Move | Mode::Pen(_) => {}
         Mode::CropFrame => {
             // encoders want even numbers
             let even = |v: f64| (v / 2.0).round() * 2.0;

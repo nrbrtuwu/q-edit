@@ -558,7 +558,10 @@ fn keyframes(cx: &Cx, paint: &Painter, c: &Clip, body: Rect) {
     let props = c.props.0.values().flat_map(|p| &p.keys);
     let effects = c.effects.iter().flat_map(|e| &e.params).flat_map(|p| &p.keys);
     let mut last = f32::MIN;
-    let mut places: Vec<f32> = props.chain(effects).map(|k| cx.m.x(c.timeline_time(k.t))).collect();
+    let mut places: Vec<f32> = {
+        let masks = c.masks.iter().flat_map(|m| m.key_times());
+        props.chain(effects).map(|k| k.t).chain(masks).map(|t| cx.m.x(c.timeline_time(t))).collect()
+    };
     places.sort_by(f32::total_cmp);
     for x in places {
         if x - last >= 1.0 && body.x_range().contains(x) {

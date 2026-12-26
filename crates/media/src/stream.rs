@@ -393,7 +393,12 @@ fn curve(w: &Warp, start: Time) -> String {
         if p.a == 0.0 {
             return format!("{:.2}+(ld(2)-({s:.2}))/{v:.12}", p.t);
         }
-        format!("{:.2}+2*(ld(2)-({s:.2}))/({v:.12}+sqrt({:.15e}+{:.15e}*(ld(2)-({s:.2}))))", p.t, v * v, 2.0 * p.a)
+        format!(
+            "{:.2}+2*(ld(2)-({s:.2}))/({v:.12}+sqrt({:.15e}+{:.15e}*(ld(2)-({s:.2}))))",
+            p.t,
+            v * v,
+            2.0 * p.a
+        )
     }
     let from = start.0 as f64;
     // what is over before the start is left out; a little may come before it
@@ -577,15 +582,26 @@ mod tests {
         let point = |at: f64, speed: f64, to| SpeedPoint { at: Time::from_secs(at), speed, to };
         use Glide::*;
         let all = [
-            vec![point(1.0, 1.0, Smooth), point(3.0, 0.2, Smooth), point(5.0, 6.0, Smooth), point(8.0, 1.0, Smooth)],
-            vec![point(0.0, 4.0, Linear), point(4.0, 0.5, Hold), point(6.0, 2.0, Linear), point(9.0, 0.3, Linear)],
+            vec![
+                point(1.0, 1.0, Smooth),
+                point(3.0, 0.2, Smooth),
+                point(5.0, 6.0, Smooth),
+                point(8.0, 1.0, Smooth),
+            ],
+            vec![
+                point(0.0, 4.0, Linear),
+                point(4.0, 0.5, Hold),
+                point(6.0, 2.0, Linear),
+                point(9.0, 0.3, Linear),
+            ],
             // so many that FFmpeg would give up if they were nested
             (0..25).map(|n| point(n as f64 * 0.4, [0.5, 3.0][n % 2], Smooth)).collect(),
         ];
         for ramp in all {
             let warp = Some(Arc::new(Warp::new(&ramp, 1.0)));
             for (start, reversed) in [(0.0, false), (2.2, false), (9.5, true)] {
-                let s = FrameSpec { warp: warp.clone(), reversed, ..spec(&file, start, 1.0, Fps::new(60, 1)) };
+                let s =
+                    FrameSpec { warp: warp.clone(), reversed, ..spec(&file, start, 1.0, Fps::new(60, 1)) };
                 assert!((s.number(s.time(77)) - 77.0).abs() < 1e-3);
                 check(&s, 400, &starts);
             }

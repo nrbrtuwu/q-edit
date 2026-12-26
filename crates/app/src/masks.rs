@@ -7,8 +7,8 @@ use crate::jobs::Job;
 use crate::panels::Panel;
 use crate::panels::viewer::masks as lines;
 use qedit_core::{
-    Clip, ClipId, EffectKind, Mask, MaskId, MaskNow, MaskPoint, MaskShape, MaskStep, MediaKind, Project, Prop, SeqId,
-    Source, Text, Time, TrackKind, TrackRef, edit, timecode, write_keys,
+    Clip, ClipId, EffectKind, Mask, MaskId, MaskNow, MaskPoint, MaskShape, MaskStep, MediaKind, Project,
+    Prop, SeqId, Source, Text, Time, TrackKind, TrackRef, edit, timecode, write_keys,
 };
 use qedit_engine::follow::{End, Follow, Followed, follow};
 use qedit_render::{clip_anchor, clip_space};
@@ -26,7 +26,8 @@ pub enum How {
 }
 
 impl How {
-    pub const ALL: [(How, &str); 3] = [(How::Place, "Place"), (How::Size, "Size, turn"), (How::Points, "Each point")];
+    pub const ALL: [(How, &str); 3] =
+        [(How::Place, "Place"), (How::Size, "Size, turn"), (How::Points, "Each point")];
 }
 
 /// What is remembered about masks while q-edit runs.
@@ -188,8 +189,11 @@ impl Plan {
         let area = qedit_core::polygon(&line, step).into_iter().map(share).collect();
         let center = share((now.center.0 * space.size.0, now.center.1 * space.size.1));
         let how = if m.outline().is_none() && how == How::Points { How::Size } else { how };
-        let ends = |q: &MaskPoint| [q.at, (q.at.0 + q.before.0, q.at.1 + q.before.1), (q.at.0 + q.after.0, q.at.1 + q.after.1)];
-        let points = if how == How::Points { line.iter().flat_map(ends).map(share).collect() } else { vec![] };
+        let ends = |q: &MaskPoint| {
+            [q.at, (q.at.0 + q.before.0, q.at.1 + q.before.1), (q.at.0 + q.after.0, q.at.1 + q.after.1)]
+        };
+        let points =
+            if how == How::Points { line.iter().flat_map(ends).map(share).collect() } else { vec![] };
         let task = Follow { media: media.clone(), from, to, area, center, points };
         Ok(Plan { p: p.clone(), seq: s.id, clip, video: v.id, now, how, start: t, task })
     }
@@ -232,7 +236,11 @@ impl Plan {
                 let own = |q: &Pt| now.from_picture(put(*q), size);
                 let all = f.points.chunks(3).map(|q| {
                     let (at, one, two) = (own(&q[0]), own(&q[1]), own(&q[2]));
-                    MaskPoint { at, before: (one.0 - at.0, one.1 - at.1), after: (two.0 - at.0, two.1 - at.1) }
+                    MaskPoint {
+                        at,
+                        before: (one.0 - at.0, one.1 - at.1),
+                        after: (two.0 - at.0, two.1 - at.1),
+                    }
                 });
                 all.collect()
             });
@@ -295,7 +303,9 @@ fn finish(app: &mut App, plan: &Plan, which: (ClipId, MaskId), found: &[Followed
     match end {
         End::Done => return app.toasts.good("The mask follows the movement"),
         End::Stopped => app.toasts.info(format!("Stopped{at}")),
-        End::Lost => app.toasts.warn(format!("Lost it{at}. Put the mask back in its place there and follow on.")),
+        End::Lost => {
+            app.toasts.warn(format!("Lost it{at}. Put the mask back in its place there and follow on."))
+        }
         End::Left => app.toasts.info(format!("It leaves the picture{at}")),
     }
     // where it goes on
@@ -355,14 +365,17 @@ fn attached(
         let l = (stick0.0 * stick0.0 + stick0.1 * stick0.1).max(1e-9);
         // how the stick turned and grew, as one complex number
         let k = match grow {
-            true => ((stick.0 * stick0.0 + stick.1 * stick0.1) / l, (stick.1 * stick0.0 - stick.0 * stick0.1) / l),
+            true => {
+                ((stick.0 * stick0.0 + stick.1 * stick0.1) / l, (stick.1 * stick0.0 - stick.0 * stick0.1) / l)
+            }
             false => (1.0, 0.0),
         };
         let to = (mid.0 + k.0 * off.0 - k.1 * off.1, mid.1 + k.1 * off.0 + k.0 * off.1);
         let turn = k.1.atan2(k.0).to_degrees();
         let turn = turn + ((before - turn) / 360.0f64).round() * 360.0;
         before = turn;
-        let v = [was[0] + to.0 - anchor.0, was[1] - (to.1 - anchor.1), was[2] * k.0.hypot(k.1), was[3] + turn];
+        let v =
+            [was[0] + to.0 - anchor.0, was[1] - (to.1 - anchor.1), was[2] * k.0.hypot(k.1), was[3] + turn];
         let own = o.source_time(t);
         rows.iter_mut().zip(v).for_each(|(r, v)| r.push((own, v)));
     }
@@ -377,7 +390,9 @@ pub fn attach(app: &mut App, other: ClipId) {
     let Some(which) = current(app) else { return };
     let moves = |c: &Clip| {
         let m = c.mask(which.1);
-        m.is_some_and(|m| m.key_times().next().is_some()) || c.props.animated(Prop::PosX) || c.props.animated(Prop::PosY)
+        m.is_some_and(|m| m.key_times().next().is_some())
+            || c.props.animated(Prop::PosX)
+            || c.props.animated(Prop::PosY)
     };
     if !app.ed.project().seq().clip(which.0).is_some_and(moves) {
         return app.toasts.info("The mask stands still. Let it follow the movement first.");
@@ -441,13 +456,16 @@ pub(crate) fn make_behind(app: &mut App, clip: ClipId) {
     let here = |c: &&Clip| c.text().is_some() && c.start <= app.playhead && c.end() > app.playhead;
     let selected = app.sel.clips.iter().filter_map(|id| s.clip(id)).find(here);
     let above = s.find(clip).map_or(0, |f| f.0.index + 1);
-    let there = selected.or_else(|| s.video.get(above..)?.iter().filter_map(|t| t.at(app.playhead)).find(here));
+    let there =
+        selected.or_else(|| s.video.get(above..)?.iter().filter_map(|t| t.at(app.playhead)).find(here));
     let text = there.map(|c| c.id);
     let look = Text { text: "TITLE".into(), size: 24.0, outline: 0.0, shadow: 0.0, ..Text::default() };
     let new = Clip::new(ClipId(0), Source::Text(Box::new(look)), Time::ZERO, Time::from_secs(1.0));
     let made = app.ed.edit("Text behind a person", |p| edit::text_behind(p, clip, text, new));
     let Some(made) = made else {
-        return app.toasts.warn("That didn't work here. Unlock the track of the clip, or switch its mask on.");
+        return app
+            .toasts
+            .warn("That didn't work here. Unlock the track of the clip, or switch its mask on.");
     };
     app.sel.set_clips([made.text]);
     app.ui.viewer.masks.sel = None;
@@ -518,19 +536,34 @@ pub const CMDS: &[Cmd] = &[
                 attach(app, id);
             }
         },
-        ..cmd("mask-attach", "Attach the text or picture to the mask", 401, "It moves with the mask from then on.")
+        ..cmd(
+            "mask-attach",
+            "Attach the text or picture to the mask",
+            401,
+            "It moves with the mask from then on.",
+        )
     },
     Cmd {
         icon: Some(Icon::Follow),
         on: idle,
         run: |app| start(app, true),
-        ..cmd("mask-follow", "Follow the movement", 500, "The mask stays on what is under it, until the end of the clip.")
+        ..cmd(
+            "mask-follow",
+            "Follow the movement",
+            500,
+            "The mask stays on what is under it, until the end of the clip.",
+        )
     },
     Cmd {
         icon: Some(Icon::Reverse),
         on: idle,
         run: |app| start(app, false),
-        ..cmd("mask-follow-back", "Follow it backwards", 501, "The same from the playhead back to the start of the clip.")
+        ..cmd(
+            "mask-follow-back",
+            "Follow it backwards",
+            501,
+            "The same from the playhead back to the start of the clip.",
+        )
     },
     Cmd {
         icon: Some(Icon::Stop),
@@ -593,9 +626,11 @@ mod tests {
         let mut p = Project::new(1920, 1080, Fps::new(25, 1), 3, 0);
         let info = MediaInfo { width: 1280, height: 720, dur: s(10.0), ..Default::default() };
         let media = qedit_core::MediaId(p.new_id());
-        let json = serde_json::json!({ "id": media, "path": "a.mp4", "name": "a", "kind": "video", "info": info });
+        let json =
+            serde_json::json!({ "id": media, "path": "a.mp4", "name": "a", "kind": "video", "info": info });
         p.media.push(serde_json::from_value(json).unwrap());
-        let sources = [Source::Media { id: media, stream: 0 }, Source::Adjustment, Source::Text(Box::default())];
+        let sources =
+            [Source::Media { id: media, stream: 0 }, Source::Adjustment, Source::Text(Box::default())];
         let ids: Vec<ClipId> = sources
             .into_iter()
             .enumerate()

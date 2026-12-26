@@ -410,6 +410,9 @@ pub(super) fn video(app: &mut App, ui: &mut Ui, ids: &[ClipId]) {
             section(app, ui, "Crop", ids, &crop, true, |app, ui| rows(app, ui, ids, &crop));
         }
     }
+    if ids.len() == 1 {
+        super::masks::show(app, ui, &lead);
+    }
     let changed = !lead.props.is_default(Opacity) || lead.blend != Blend::Normal;
     let out = w::Section::new("Composite").changed(changed).show(ui, |ui| {
         keys::number(app, ui, ids, Num::Prop(Opacity), "Opacity");
