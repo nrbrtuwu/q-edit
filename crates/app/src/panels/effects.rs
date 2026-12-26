@@ -3,25 +3,18 @@ mod tiles;
 
 use crate::App;
 use crate::commands::{self, Cmd};
-use crate::drag::{self, Drag, LookDrag};
+use crate::drag::{self, Drag};
 use crate::icons::Icon;
 use crate::panels::Action;
+use crate::panels::color::grade::LOOKS;
 use crate::theme::{self, theme};
 use crate::widgets as w;
 use egui::{Align, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use qedit_core::{
-    ClipId, Effect, Props, TrackKind, TransitionKind, Time, edit,
+    Clip, ClipId, Effect, Meta, Parts, Preset, Props, Time, TrackKind, TransitionKind, Unit, edit, edit_looks,
 };
-use crate::panels::color::grade::LOOKS;
 use serde::{Deserialize, Serialize};
 pub use tiles::{Preview, effect_picture};
-
-/// Effects and numbers that were saved under a name.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Preset {
-    pub name: String,
-    pub effects: Vec<Effect>,
-}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub enum Show {
@@ -40,6 +33,9 @@ pub struct State {
     pub show: Show,
     pub favourites: Vec<String>,
     pub presets: Vec<Preset>,
+    /// How much of a look is put on, in percent; None = all.
+    #[serde(skip)]
+    strength: Option<f64>,
     #[serde(skip)]
     search: String,
     #[serde(skip)]
@@ -50,6 +46,8 @@ pub struct State {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Item {
     Effect(usize),
+    /// Colours and effects together, made for edits.
+    EditLook(usize),
     Look(usize),
     Preset(usize),
     Transition(usize),
@@ -59,6 +57,7 @@ impl Item {
     fn name(self, s: &State) -> String {
         match self {
             Item::Effect(i) => qedit_core::EFFECTS[i].name.into(),
+            Item::EditLook(i) => edit_looks()[i].0.name.clone(),
             Item::Look(i) => LOOKS[i].0.into(),
             Item::Preset(i) => s.presets[i].name.clone(),
             Item::Transition(i) => TransitionKind::ALL[i].2.into(),
@@ -67,8 +66,9 @@ impl Item {
     fn hint(self) -> &'static str {
         match self {
             Item::Effect(i) => qedit_core::EFFECTS[i].hint,
+            Item::EditLook(i) => edit_looks()[i].1,
             Item::Look(_) => "A colour look: sets the numbers under Colour.",
-            Item::Preset(_) => "Your own effects.",
+            Item::Preset(_) => "Your own preset.",
             Item::Transition(_) => "Goes to the start of the clip.",
         }
     }
@@ -76,25 +76,37 @@ impl Item {
     fn key(self, s: &State) -> String {
         let kind = match self {
             Item::Effect(_) => "effect",
+            Item::EditLook(_) => "edit look",
             Item::Look(_) => "look",
             Item::Preset(_) => "preset",
             Item::Transition(_) => "transition",
         };
         format!("{kind}:{}", self.name(s))
     }
-    fn drag(self, s: &State) -> Drag {
-        let look = |effects, props| Drag::Look(Box::new(LookDrag { name: self.name(s), props, effects }));
-        match self {
-            Item::Effect(i) => look(vec![Effect::new(qedit_core::EFFECTS[i].kind)], Props::default()),
+    /// What it puts on a clip; None for transitions.
+    fn preset(self, s: &State) -> Option<Preset> {
+        let name = self.name(s);
+        Some(match self {
+            Item::Effect(i) => {
+                let effects = vec![Effect::new(qedit_core::EFFECTS[i].kind)];
+                Preset { name, effects, ..Preset::default() }
+            }
+            Item::EditLook(i) => edit_looks()[i].0.at(s.strength.unwrap_or(100.0)),
             Item::Look(i) => {
                 let mut props = Props::default();
                 for &(p, v) in LOOKS[i].1 {
                     props.set(p, Time::ZERO, v);
                 }
-                look(vec![], props)
+                Preset { name, props, ..Preset::default() }
             }
-            Item::Preset(i) => look(s.presets[i].effects.clone(), Props::default()),
-            Item::Transition(i) => Drag::Transition(TransitionKind::ALL[i].0),
+            Item::Preset(i) => s.presets[i].clone(),
+            Item::Transition(_) => return None,
+        })
+    }
+    fn drag(self, s: &State) -> Drag {
+        match (self, self.preset(s)) {
+            (Item::Transition(i), _) => Drag::Transition(TransitionKind::ALL[i].0),
+            (_, preset) => Drag::Look(Box::new(preset.unwrap_or_default())),
         }
     }
     fn icon(self) -> Icon {
@@ -108,7 +120,7 @@ impl Item {
                 "Frame" => Icon::Crop,
                 _ => Icon::Effects,
             },
-            Item::Look(_) => Icon::ColorWheels,
+            Item::EditLook(_) | Item::Look(_) => Icon::ColorWheels,
             Item::Preset(_) => Icon::Sliders,
             Item::Transition(_) => Icon::Transition,
         }
@@ -120,9 +132,13 @@ fn groups(s: &State) -> Vec<(String, Vec<Item>)> {
     let mut all: Vec<(String, Item)> = vec![];
     all.extend((0..s.presets.len()).map(|i| ("My presets".to_owned(), Item::Preset(i))));
     all.extend(qedit_core::EFFECTS.iter().enumerate().map(|(i, m)| (m.group.to_owned(), Item::Effect(i))));
+    all.extend((0..edit_looks().len()).map(|i| ("Looks for edits".to_owned(), Item::EditLook(i))));
     all.extend((0..LOOKS.len()).map(|i| ("Colour looks".to_owned(), Item::Look(i))));
     all.extend(
-        TransitionKind::ALL.iter().enumerate().map(|(i, t)| (format!("Transitions: {}", t.1), Item::Transition(i))),
+        TransitionKind::ALL
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (format!("Transitions: {}", t.1), Item::Transition(i))),
     );
     let needle = s.search.trim().to_lowercase();
     let mut out: Vec<(String, Vec<Item>)> = vec![];
@@ -130,7 +146,7 @@ fn groups(s: &State) -> Vec<(String, Vec<Item>)> {
         let shown = match s.show {
             Show::All => true,
             Show::Effects => matches!(item, Item::Effect(_) | Item::Preset(_)),
-            Show::Looks => matches!(item, Item::Look(_)),
+            Show::Looks => matches!(item, Item::EditLook(_) | Item::Look(_)),
             Show::Transitions => matches!(item, Item::Transition(_)),
             Show::Favourites => s.favourites.contains(&item.key(s)),
         };
@@ -148,40 +164,81 @@ fn groups(s: &State) -> Vec<(String, Vec<Item>)> {
     out
 }
 
-/// Puts effects and numbers on the selected video clips.
-pub fn apply(app: &mut App, look: &LookDrag) {
+/// The selected video clips that can be changed.
+fn targets(app: &App) -> Vec<ClipId> {
     let s = app.ed.project().seq();
-    let ids: Vec<ClipId> = app
-        .sel
-        .clips
-        .iter()
-        .filter(|&id| s.find(id).is_some_and(|(r, _)| r.kind == TrackKind::Video && s.track(r).is_some_and(|t| !t.lock)))
-        .collect();
+    let free = |id: ClipId| {
+        s.find(id).is_some_and(|(r, _)| r.kind == TrackKind::Video && s.track(r).is_some_and(|t| !t.lock))
+    };
+    app.sel.clips.iter().filter(|&id| free(id)).collect()
+}
+
+/// Puts effects and numbers on the selected video clips.
+pub fn apply(app: &mut App, look: &Preset) {
+    let ids = targets(app);
     if ids.is_empty() {
         app.toasts.warn("Select a clip on a video track first.");
         return;
     }
     app.ed.edit(&format!("Add {}", look.name.to_lowercase()), |p| {
+        let frame = (p.seq().width, p.seq().height);
         for &id in &ids {
-            let Some(c) = p.seq_mut().clip_mut(id) else { continue };
-            // a look replaces the one before
-            if !look.props.0.is_empty() {
-                c.props.0.retain(|k, _| !matches!(k.group(), qedit_core::Group::Color | qedit_core::Group::Wheels));
-                c.props.0.extend(look.props.0.clone());
+            if let Some(c) = p.seq_mut().clip_mut(id) {
+                look.put(c, frame);
             }
-            c.effects.extend(look.effects.iter().cloned());
         }
     });
 }
 
-/// Keeps effects under a name, listed in the library.
-pub fn save_preset(app: &mut App, effects: Vec<Effect>) {
-    let Some(first) = effects.first() else { return };
-    let base = first.kind.meta().name;
+fn keep(app: &mut App, base: &str, mut preset: Preset) {
     let taken = |n: &str| app.ui.effects.presets.iter().any(|p| p.name == n);
-    let name = (1..).map(|i| format!("{base} {i}")).find(|n| !taken(n)).unwrap_or_default();
-    app.toasts.good(format!("Saved as \"{name}\" in the effects library."));
-    app.ui.effects.presets.push(Preset { name, effects });
+    preset.name = (1..).map(|i| format!("{base} {i}")).find(|n| !taken(n)).unwrap_or_default();
+    app.toasts.good(format!("Saved as \"{}\" in the effects library.", preset.name));
+    app.ui.effects.presets.push(preset);
+}
+
+/// Keeps one effect of a clip with its keyframes, listed in the library.
+pub fn save_effect(app: &mut App, c: &Clip, i: usize) {
+    if let Some(preset) = Preset::effect("", c, i) {
+        keep(app, c.effects[i].kind.meta().name, preset);
+    }
+}
+
+/// Keeps effects, colours and movement of the selected clip.
+fn save_clip(app: &mut App) {
+    let Some(c) = app.sel.lead(app.ed.project()).cloned() else { return };
+    let s = app.ed.project().seq();
+    let preset = Preset::of("", &c, (s.width, s.height), Parts::of(&c));
+    keep(app, "My preset", preset);
+}
+
+const STRENGTH: Meta = Meta { unit: Unit::Percent, ..w::number(100.0, 0.0, 150.0) };
+
+/// How strong the picked look is. It changes the clips that have it, too.
+fn strength(app: &mut App, ui: &mut Ui) {
+    let s = &app.ui.effects;
+    let picked = |i: &usize| s.picked.as_ref() == Some(&Item::EditLook(*i).key(s));
+    let Some(i) = (0..edit_looks().len()).find(picked) else { return };
+    let was = s.strength.unwrap_or(100.0);
+    let mut v = was;
+    let e = w::row(ui, "Look strength", |ui| w::slider(ui, &mut v, &STRENGTH));
+    if e.changed {
+        app.ui.effects.strength = Some(v);
+    }
+    let look = &edit_looks()[i].0;
+    let old = look.at(was);
+    let seq = app.ed.project().seq();
+    let mut ids = targets(app);
+    ids.retain(|&id| seq.clip(id).is_some_and(|c| old.is_on(c)));
+    if !ids.is_empty() || e.ended {
+        app.change(&e, "Change the strength of a look", |p| {
+            for id in ids {
+                if let Some(c) = p.seq_mut().clip_mut(id) {
+                    look.at(v).put(c, (1, 1));
+                }
+            }
+        });
+    }
 }
 
 /// A double-click: onto the selected clips.
@@ -217,10 +274,16 @@ fn tile(app: &mut App, ui: &mut Ui, item: Item, width: f32) {
     let (pic, label) = w::cut_top(rect, TILE.y - 22.0);
     let fill = w::react(ui, &r, t.control, t.hover, t.pressed);
     ui.painter().rect_filled(pic, theme::RADIUS_BIG, fill);
+    let made = matches!(item, Item::EditLook(_) | Item::Look(_) | Item::Preset(_))
+        .then(|| match item {
+            Item::EditLook(i) => Some(edit_looks()[i].0.clone()),
+            _ => item.preset(&app.ui.effects),
+        })
+        .flatten();
     let preview = match item {
         Item::Effect(i) => Some(Preview::Effect(qedit_core::EFFECTS[i].kind)),
         Item::Transition(i) => Some(Preview::Transition(TransitionKind::ALL[i].0)),
-        _ => None,
+        _ => made.as_ref().map(|p| Preview::Preset(&key, p)),
     };
     // moves while the mouse is on it
     let phase = if r.hovered() { (ui.input(|i| i.time) * 0.6).fract() as f32 } else { 0.5 };
@@ -234,7 +297,12 @@ fn tile(app: &mut App, ui: &mut Ui, item: Item, width: f32) {
         }
         None => {
             let color = if r.hovered() { t.text } else { t.dim };
-            w::icon_at(ui.painter(), item.icon(), Rect::from_center_size(pic.center(), vec2(24.0, 24.0)), color);
+            w::icon_at(
+                ui.painter(),
+                item.icon(),
+                Rect::from_center_size(pic.center(), vec2(24.0, 24.0)),
+                color,
+            );
         }
     }
     if picked {
@@ -266,7 +334,11 @@ fn tile(app: &mut App, ui: &mut Ui, item: Item, width: f32) {
         };
         if w::MenuItem::new(text).icon(icon).show(ui).clicked() {
             let f = &mut app.ui.effects.favourites;
-            if favourite { f.retain(|x| *x != key) } else { f.push(key.clone()) }
+            if favourite {
+                f.retain(|x| *x != key)
+            } else {
+                f.push(key.clone())
+            }
             ui.close();
         }
         if let Item::Preset(i) = item
@@ -295,6 +367,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         ];
         w::tabs(ui, &mut app.ui.effects.show, &items);
     });
+    strength(app, ui);
     w::separator(ui);
     let groups = groups(&app.ui.effects);
     if groups.is_empty() {
@@ -327,10 +400,22 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 }
 
 /// Buttons at the right end of the panel's header, from right to left.
-pub fn header(_app: &mut App, _ui: &mut Ui) {}
+pub fn header(app: &mut App, ui: &mut Ui) {
+    commands::cmd_button_small(ui, app, "preset-save");
+}
 
 /// Commands of this panel.
-pub const CMDS: &[Cmd] = &[];
+pub const CMDS: &[Cmd] = &[Cmd {
+    id: "preset-save",
+    name: "Save as preset",
+    help: "Keeps effects, colours and movement of the clip in the effects library, with their keyframes.",
+    menu: "Clip",
+    at: 712,
+    icon: Some(Icon::Save),
+    on: |app| app.start.is_none() && app.sel.lead(app.ed.project()).is_some_and(|c| Parts::of(c).any()),
+    run: save_clip,
+    ..Cmd::NEW
+}];
 
 fn picked_preset(app: &App) -> Option<usize> {
     let s = &app.ui.effects;
@@ -360,11 +445,53 @@ mod tests {
     fn library_is_complete_and_searchable() {
         let mut s = State::default();
         let count = |s: &State| groups(s).iter().map(|g| g.1.len()).sum::<usize>();
-        assert_eq!(count(&s), qedit_core::EFFECTS.len() + LOOKS.len() + TransitionKind::ALL.len());
+        assert_eq!(
+            count(&s),
+            qedit_core::EFFECTS.len() + edit_looks().len() + LOOKS.len() + TransitionKind::ALL.len()
+        );
         s.search = "wipe".into();
-        assert_eq!(count(&s), 6);
+        assert_eq!(count(&s), 7);
         (s.search, s.show) = (String::new(), Show::Favourites);
         s.favourites.push("look:Noir".into());
-        assert_eq!(groups(&s), [("Colour looks".to_owned(), vec![Item::Look(LOOKS.iter().position(|l| l.0 == "Noir").unwrap())])]);
+        assert_eq!(
+            groups(&s),
+            [(
+                "Colour looks".to_owned(),
+                vec![Item::Look(LOOKS.iter().position(|l| l.0 == "Noir").unwrap())]
+            )]
+        );
+    }
+    #[test]
+    fn looks_and_presets_go_onto_clips() {
+        use crate::testing::{Stage, sample};
+        let mut s = Stage::new(|app| {
+            app.set_project(sample(), None);
+            app.dock.show_panel(crate::panels::Panel::Effects);
+            let id = app.ed.project().seq().video[0].clips[0].id;
+            app.sel.clips.only(id);
+            (app.ui.effects.show, app.ui.effects.picked) = (Show::Looks, Some("edit look:Dark teal".into()));
+        });
+        let clip = |s: &mut Stage| s.app().ed.project().seq().video[0].clips[0].clone();
+        let first = clip(&mut s);
+        let (teal, dream) = (&edit_looks()[0].0, edit_looks().iter().find(|l| l.0.name == "Dream").unwrap());
+        // one look replaces the other, and the slider for its strength is there
+        use_item(s.app(), Item::EditLook(edit_looks().iter().position(|l| l.0.name == "Dream").unwrap()));
+        assert!(dream.0.is_on(&clip(&mut s)));
+        use_item(s.app(), Item::EditLook(0));
+        assert!(teal.is_on(&clip(&mut s)) && !dream.0.is_on(&clip(&mut s)));
+        s.run();
+        assert!(s.has("Dark teal") && s.has("Look strength"));
+        // saved with one command, then put on another clip
+        assert!(s.app().run("preset-save"));
+        assert_eq!(s.app().ui.effects.presets[0].name, "My preset 1");
+        let id = s.app().ed.project().seq().video[0].clips[1].id;
+        s.app().sel.clips.only(id);
+        use_item(s.app(), Item::Preset(0));
+        let other = s.app().ed.project().seq().video[0].clips[1].clone();
+        assert_eq!(other.effects.last().map(|e| e.kind), Some(qedit_core::EffectKind::DeepGlow));
+        for _ in 0..3 {
+            s.app().ed.undo();
+        }
+        assert_eq!(clip(&mut s), first);
     }
 }

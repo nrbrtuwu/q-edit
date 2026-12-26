@@ -254,13 +254,10 @@ fn put(p: &mut Project, what: &Drag, to: &Target, rules: &Rules, picked: &HashSe
             element(p, Clip { props: n.props.clone(), effects: n.effects.clone(), ..base }, to)
         }
         Drag::Look(l) => {
+            let frame = (p.seq().width, p.seq().height);
             for id in to.clip.map_or(vec![], |id| targets(p, id, picked)) {
                 if let Some(c) = p.seq_mut().clip_mut(id) {
-                    for (prop, param) in &l.props.0 {
-                        c.props.0.insert(*prop, param.clone());
-                        c.props.tidy(*prop);
-                    }
-                    c.effects.extend(l.effects.iter().cloned());
+                    l.put(c, frame);
                 }
             }
             vec![]

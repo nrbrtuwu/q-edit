@@ -6,7 +6,7 @@ use crate::overlay::{self, Dialog};
 use crate::theme::{self, theme};
 use crate::widgets as w;
 use egui::{Align, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
-use qedit_core::{Clip, ClipId, Ease, EffectKind, Meta, Param, Prop, Time, timecode};
+use qedit_core::{Clip, ClipId, Ease, EffectKind, Meta, Param, Prop, Time, Unit, timecode};
 use std::borrow::Cow;
 
 /// One number of a clip: from the table of properties, or a parameter of one of its effects.
@@ -150,7 +150,18 @@ pub(super) fn number(app: &mut App, ui: &mut Ui, ids: &[ClipId], num: Num, label
         let room = ui.available_width() - 2.0 * 20.0 - 2.0 * ui.spacing().item_spacing.x;
         let size = vec2(room.max(40.0), ui.available_height());
         let layout = egui::Layout::left_to_right(Align::Center);
-        let e = ui.allocate_ui_with_layout(size, layout, |ui| w::slider_mixed(ui, &mut v, &meta, mixed)).inner;
+        let control = |ui: &mut Ui| {
+            if meta.unit != Unit::Switch {
+                return w::slider_mixed(ui, &mut v, &meta, mixed);
+            }
+            let mut on = v >= 0.5;
+            let r = w::switch(ui, &mut on, label);
+            v = f64::from(on);
+            // as wide as a slider, so that what follows stands below the others
+            ui.add_space(ui.available_width());
+            w::Edit::at_once(r)
+        };
+        let e = ui.allocate_ui_with_layout(size, layout, control).inner;
         let f = set_all(app, ids, num, v);
         app.change(&e, &format!("Change {}", label.to_lowercase()), f);
         if changed {

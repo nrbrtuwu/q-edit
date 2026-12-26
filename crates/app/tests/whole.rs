@@ -64,6 +64,7 @@ fn frame_of(path: &Path, t: Time, w: u32, h: u32) -> RgbaImage {
         info,
         start: t,
         speed: 1.0,
+        warp: None,
         reversed: false,
         width: w,
         height: h,

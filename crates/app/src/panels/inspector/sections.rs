@@ -252,8 +252,13 @@ fn transition_rows(app: &mut App, ui: &mut Ui, ids: &[ClipId], lead: &Clip, star
         let current: String = name(selected);
         if let Some(i) = w::Combo::new(&current).search("Search transitions").show(ui, Some(selected), n, name) {
             let new = i.checked_sub(1).map(|i| {
-                let was = now.unwrap_or(Transition { kind: TransitionKind::Dissolve, dur, ease: Ease::InOut });
-                Transition { kind: TransitionKind::ALL[i].0, ..was }
+                let kind = TransitionKind::ALL[i].0;
+                match now {
+                    // a movement chosen by hand stays
+                    Some(was) if was.ease != was.kind.ease() => Transition { kind, ..was },
+                    Some(was) => Transition { kind, ease: kind.ease(), ..was },
+                    None => Transition { kind, dur, ease: kind.ease() },
+                }
             });
             each(app, ids, "Change transition", |c| set(c, new));
         }

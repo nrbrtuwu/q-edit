@@ -122,7 +122,36 @@ impl Preset {
         self.props.0.values_mut().chain(self.effects.iter_mut().flat_map(|e| &mut e.params)).for_each(f);
     }
 
-    /// Puts it on a clip of a sequence of this size. `strength` in percent counts for looks only.
+    /// A look that does only this much, in percent. Other presets stay as they are.
+    pub fn at(&self, strength: f64) -> Preset {
+        let mut out = self.clone();
+        if !self.look || strength == 100.0 {
+            return out;
+        }
+        let k = strength / 100.0;
+        out.props.0.iter_mut().for_each(|(p, v)| weaker(v, p.default(), k));
+        for e in &mut out.effects {
+            if let (Some(p), Some(m)) = (e.params.first_mut(), e.kind.meta().params.first()) {
+                weaker(p, 0.0, k);
+                p.value = p.value.clamp(m.min, m.max);
+            }
+        }
+        out
+    }
+
+    /// Whether a clip has exactly this look now.
+    pub fn is_on(&self, c: &Clip) -> bool {
+        let look = |c: &Clip| {
+            let props = c.props.0.iter().filter(|(p, _)| is_colour(**p));
+            let props: Vec<(Prop, Param)> = props.map(|(p, v)| (*p, v.clone())).collect();
+            (props, c.effects.iter().filter(|e| e.look).cloned().collect::<Vec<Effect>>())
+        };
+        let mut same = c.clone();
+        self.put(&mut same, (1, 1));
+        self.look && look(&same) == look(c)
+    }
+
+    /// Puts it on a clip of a sequence of this size.
     pub fn put(&self, c: &mut Clip, frame: (u32, u32)) {
         let mut new = self.clone();
         if let Some((w, h)) = self.frame.filter(|f| *f != frame) {
@@ -137,9 +166,13 @@ impl Preset {
             c.effects.retain(|e| !e.look);
         }
         new.params(|p| retime(p, |t| c.source_time(c.start + t)));
-        if self.look || new.props.0.keys().any(|p| is_colour(*p)) {
-            c.props.0.retain(|p, _| !is_colour(*p));
-        }
+        // colours replace those before; sharpness, grain and vignette only if there are new ones
+        let has = |detail: bool| {
+            let mut all = new.props.0.keys().filter(|p| is_colour(**p));
+            self.look || all.any(|p| (p.group() == Group::Detail) == detail)
+        };
+        let (colour, detail) = (has(false), has(true));
+        c.props.0.retain(|p, _| !is_colour(*p) || !if p.group() == Group::Detail { detail } else { colour });
         for (p, v) in new.props.0 {
             c.props.0.insert(p, v);
             c.props.tidy(p);
