@@ -20,7 +20,7 @@ pub(crate) struct Key {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Numbers {
     pub file: u64,
-    rate: Option<Fps>,
+    pub rate: Option<Fps>,
     /// A picture counts from this much before its own time on, as in FrameStream.
     early: Time,
 }

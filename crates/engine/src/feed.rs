@@ -222,14 +222,20 @@ impl Feeder {
             path.push(n.source);
             size = (size.0.max(n.size.0), size.1.max(n.size.1));
         }
-        let (fps, speed, reversed) = steps(m, &path, job.fps);
         let proxy = self.proxies && job.what != Use::Sharp;
         let spec = FrameSpec {
-            speed,
-            reversed,
             hw: self.hardware,
             background: job.what == Use::Rough,
-            ..FrameSpec::of(m, proxy, w.source, fps, size)
+            ..FrameSpec::of(m, proxy, w.source, job.fps, size)
+        };
+        let next = job.ticks.get(i + 1).map_or(1, |t| t.frame - job.ticks[i].frame);
+        let spec = match steps(m, &path, job.fps) {
+            Some((speed, reversed)) => FrameSpec { speed, reversed, ..spec },
+            None => along(p, w.clip, &path, next, &spec).unwrap_or_else(|| FrameSpec {
+                fps: m.info.fps.unwrap_or_default(),
+                reversed: path.last() < path.first(),
+                ..spec
+            }),
         };
         let l = Lane {
             numbers: Numbers::of(m),
@@ -261,11 +267,9 @@ impl Feeder {
     }
 }
 
-/// The even steps in which a clip runs through its file: pictures a second, speed, and whether it goes backwards. When the
-/// steps aren't even (sequences in sequences with another frame rate), every picture of the file is decoded.
-fn steps(m: &Media, path: &[Time], fps: Fps) -> (Fps, f64, bool) {
-    let off = (path.last().copied().unwrap_or_default() - path[0]).0;
-    let own = m.info.fps.unwrap_or_default();
+/// The even steps in which a clip runs through its file: speed, and whether it goes backwards. None when the steps aren't
+/// even: its speed changes, or it is in a sequence with another frame rate inside of this one.
+fn steps(m: &Media, path: &[Time], fps: Fps) -> Option<(f64, bool)> {
     let mut n = path.len() - 1;
     // the end may stand still on the last picture
     while n >= 1 {
@@ -275,11 +279,27 @@ fn steps(m: &Media, path: &[Time], fps: Fps) -> (Fps, f64, bool) {
         if per != 0.0 && path[..=n].iter().enumerate().all(even) {
             let speed = per.abs() / TICKS as f64 * fps.as_f64();
             let round = (speed * 1e4).round() / 1e4;
-            return (fps, if (round - speed).abs() < 1e-5 { round } else { speed }, per < 0.0);
+            return Some((if (round - speed).abs() < 1e-5 { round } else { speed }, per < 0.0));
         }
         n = if n > 4 { n / 2 } else { 0 };
     }
-    (own, 1.0, off < 0)
+    (m.kind == MediaKind::Image).then_some((1.0, false))
+}
+
+/// A clip whose speed changes: the decoder follows its curve. `next` is how many frames of the timeline are between two
+/// moments. None if that isn't the way it goes, or if the curve is too long for a command.
+fn along(p: &Project, clip: ClipId, path: &[Time], next: i64, spec: &FrameSpec) -> Option<FrameSpec> {
+    let clip = p.sequences.iter().find_map(|s| s.clip(clip)).filter(|c| !c.ramp.is_empty())?;
+    let warp = clip.warp();
+    if next == 0 || path.len() < 3 || warp.pieces().len() > qedit_media::MOST_PIECES {
+        return None;
+    }
+    let fps = Fps::new(spec.fps.num, spec.fps.den * next.unsigned_abs() as u32);
+    let reversed = clip.reversed != (next < 0);
+    let spec = FrameSpec { fps, reversed, warp: Some(Arc::new(warp)), ..spec.clone() };
+    let near = |(k, t): (usize, &Time)| (*t - spec.time(k as i64)).abs().0 < TICKS / 5000;
+    let good = path.iter().enumerate().take_while(|x| near(*x)).count();
+    (good >= 3 && good * 2 >= path.len()).then_some(spec)
 }
 
 struct Lane {
@@ -311,12 +331,6 @@ impl Gate {
     }
 }
 
-/// Time in the file of a lane's picture n; the same sum as in FrameStream.
-fn time(s: &FrameSpec, n: i64) -> Time {
-    let way = s.fps.time(n).scale(s.speed);
-    if s.reversed { s.start - way } else { s.start + way }
-}
-
 impl Lane {
     /// Which of its pictures is the wanted one.
     fn slot(&self, w: &Want) -> Option<i64> {
@@ -326,9 +340,8 @@ impl Lane {
         if self.image {
             return Some(0);
         }
-        let way = (w.source - self.spec.start).secs() * if self.spec.reversed { -1.0 } else { 1.0 };
-        let n = (way * self.spec.fps.as_f64() / self.spec.speed).round() as i64;
-        [n, n - 1, n + 1].into_iter().find(|n| *n >= 0 && self.numbers.key(time(&self.spec, *n)) == w.key)
+        let n = self.spec.number(w.source).round() as i64;
+        [n, n - 1, n + 1].into_iter().find(|n| *n >= 0 && self.numbers.key(self.spec.time(*n)) == w.key)
     }
 }
 
@@ -367,7 +380,7 @@ fn decode(
             anyhow::bail!("{}", stream.error().unwrap_or("no picture"));
         };
         average(if n == 0 { &times.first } else { &times.next }, if n == 0 { begin } else { t });
-        let key = numbers.key(time(spec, n));
+        let key = numbers.key(spec.time(n));
         if last != Some(key) {
             frames.lock().put(key, f);
         }
@@ -394,12 +407,12 @@ mod tests {
         let fps = Fps::new(30, 1);
         let path = |f: &dyn Fn(i64) -> Time| (0..41).map(f).collect::<Vec<_>>();
         let at = Time::from_secs(3.0);
-        assert_eq!(steps(&m, &path(&|n| at + fps.time(n).scale(1.5)), fps), (fps, 1.5, false));
-        assert_eq!(steps(&m, &path(&|n| at - fps.time(n).scale(0.3)), fps), (fps, 0.3, true));
+        assert_eq!(steps(&m, &path(&|n| at + fps.time(n).scale(1.5)), fps), Some((1.5, false)));
+        assert_eq!(steps(&m, &path(&|n| at - fps.time(n).scale(0.3)), fps), Some((0.3, true)));
         // it stops at the end of the file
-        assert_eq!(steps(&m, &path(&|n| at + fps.time(n.min(20))), fps), (fps, 1.0, false));
+        assert_eq!(steps(&m, &path(&|n| at + fps.time(n.min(20))), fps), Some((1.0, false)));
         // every picture twice, as in a slower sequence inside of this one
-        assert_eq!(steps(&m, &path(&|n| at + fps.time(n / 2)), fps), (Fps::new(60, 1), 1.0, false));
-        assert_eq!(steps(&m, &[at], fps), (Fps::new(60, 1), 1.0, false));
+        assert_eq!(steps(&m, &path(&|n| at + fps.time(n / 2)), fps), None);
+        assert_eq!(steps(&m, &[at], fps), None);
     }
 }
