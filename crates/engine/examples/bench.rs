@@ -21,7 +21,7 @@ fn add(p: &mut Project, file: &Path) -> Res<MediaId> {
     let name = file.to_string_lossy().into_owned();
     let (rel, bin, mark_in, mark_out, proxy) = (None, None, None, None, None);
     let (path, label, offline) = (file.into(), Label::None, false);
-    p.media.push(Media { id, path, rel, name, kind, info, bin, label, mark_in, mark_out, proxy, offline });
+    p.media.push(Media { id, path, rel, name, kind, info, bin, label, mark_in, mark_out, proxy, beats: None, offline });
     Ok(id)
 }
 

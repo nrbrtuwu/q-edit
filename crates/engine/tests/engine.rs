@@ -64,6 +64,7 @@ impl Test {
             mark_in,
             mark_out,
             proxy,
+            beats: None,
             offline,
         });
         id

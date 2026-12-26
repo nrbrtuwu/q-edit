@@ -7,25 +7,30 @@
 //!
 //! When time goes in or out (ripple), everything on unlocked tracks, the markers and the marked
 //! part move together.
+mod beats;
 mod check;
 mod clipboard;
 mod clips;
 mod find;
+mod hits;
 mod place;
 mod range;
 mod speed;
 mod tracks;
 
+pub use beats::*;
 pub use check::check;
 pub use clipboard::*;
 pub use clips::*;
 pub use find::*;
+pub use hits::*;
 pub use place::*;
 pub use range::*;
 pub use speed::*;
 pub use tracks::*;
 
 use crate::*;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 /// "As far as you like", in frames.
@@ -408,5 +413,7 @@ impl Cx<'_> {
     }
 }
 
+#[cfg(test)]
+mod beat_tests;
 #[cfg(test)]
 mod tests;

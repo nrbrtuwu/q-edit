@@ -1,5 +1,5 @@
 //! What a project consists of. Times are ticks on the timeline unless said otherwise.
-use crate::{Ease, Effect, Fps, Prop, Props, SpeedPoint, Time, Warp};
+use crate::{Beats, Ease, Effect, Fps, Prop, Props, SpeedPoint, Time, Warp};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -132,6 +132,9 @@ pub struct Media {
     /// Small, quick to decode copy for the preview.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy: Option<PathBuf>,
+    /// Where the beats of its sound are, once somebody has looked for them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beats: Option<Beats>,
     /// The file is missing; found out on loading, not saved.
     #[serde(skip)]
     pub offline: bool,
@@ -926,7 +929,8 @@ mod tests {
         let s = Time::from_secs;
         let mut c = Clip::new(ClipId(1), Source::Adjustment, s(10.0), s(4.0));
         c.offset = s(2.0);
-        c.ramp = vec![SpeedPoint::new(s(3.0), 1.0), SpeedPoint::new(s(5.0), 0.5), SpeedPoint::new(s(6.0), 3.0)];
+        c.ramp =
+            vec![SpeedPoint::new(s(3.0), 1.0), SpeedPoint::new(s(5.0), 0.5), SpeedPoint::new(s(6.0), 3.0)];
         for reversed in [false, true] {
             c.reversed = reversed;
             let (a, b) = (c.source_time(c.start), c.source_time(c.end()));

@@ -531,6 +531,7 @@ mod tests {
                 mark_in: None,
                 mark_out: None,
                 proxy: None,
+                beats: None,
                 offline: false,
             });
             let mut c = Clip::new(ClipId(p.new_id()), Source::Media { id, stream: 0 }, s(start), s(4.0));

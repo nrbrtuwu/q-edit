@@ -14,6 +14,7 @@ pub fn media(id: u64, path: &str, kind: MediaKind, info: MediaInfo) -> Media {
         mark_in: None,
         mark_out: None,
         proxy: None,
+        beats: None,
         offline: false,
     }
 }
