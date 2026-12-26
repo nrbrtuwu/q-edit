@@ -8,6 +8,7 @@ pub mod loudness;
 pub mod pcm;
 pub mod probe;
 pub mod proxy;
+pub mod shots;
 pub mod silence;
 pub mod store;
 pub mod stream;
