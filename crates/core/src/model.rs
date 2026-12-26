@@ -1,5 +1,5 @@
 //! What a project consists of. Times are ticks on the timeline unless said otherwise.
-use crate::{Ease, Effect, Fps, Prop, Props, Time};
+use crate::{Ease, Effect, Fps, Prop, Props, SpeedPoint, Time, Warp};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -321,9 +321,12 @@ pub struct Clip {
     /// so on have a source without beginning or end, for keyframes and timed words.
     #[serde(default)]
     pub offset: Time,
-    /// 1.0 = normal, 2.0 = twice as fast.
+    /// 1.0 = normal, 2.0 = twice as fast. With a ramp: the factor for all of it.
     #[serde(default = "one", skip_serializing_if = "is_one")]
     pub speed: f64,
+    /// Time remapping: how fast it goes where, sorted by time in the source. Empty = the same everywhere.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ramp: Vec<SpeedPoint>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub reversed: bool,
     /// Another speed doesn't change the pitch of the sound.
@@ -643,6 +646,7 @@ impl Clip {
             dur,
             offset: Time::ZERO,
             speed: 1.0,
+            ramp: vec![],
             reversed: false,
             keep_pitch: true,
             link: None,
@@ -669,19 +673,61 @@ impl Clip {
     pub fn covers(&self, t: Time) -> bool {
         self.start <= t && t < self.end()
     }
+    pub fn warp(&self) -> Warp {
+        Warp::new(&self.ramp, self.speed)
+    }
+    /// Time in the source, `d` of the timeline after the source was at `from` (both may be before the clip's start or
+    /// after its end). Played forwards.
+    pub fn source_after(&self, from: Time, d: Time) -> Time {
+        if self.ramp.is_empty() {
+            return from + d.scale(self.speed);
+        }
+        let w = self.warp();
+        Time(w.source(w.timeline(from.0 as f64) + d.0 as f64).round() as i64)
+    }
+    /// How long the clip takes for its source from `from` to `to`.
+    pub fn timeline_len(&self, from: Time, to: Time) -> Time {
+        if self.ramp.is_empty() {
+            return (to - from).scale(1.0 / self.speed);
+        }
+        let w = self.warp();
+        Time((w.timeline(to.0 as f64) - w.timeline(from.0 as f64)).round() as i64)
+    }
+    /// The time in the source after the last one the clip shows (reversed: at its start).
+    pub fn source_end(&self) -> Time {
+        self.source_after(self.offset, self.dur)
+    }
     /// Time in the source at timeline time t (also before the start and after the end).
     pub fn source_time(&self, t: Time) -> Time {
-        let into = (t - self.start).scale(self.speed);
-        if self.reversed { self.offset + self.dur.scale(self.speed) - into } else { self.offset + into }
+        let into = t - self.start;
+        if self.reversed && self.ramp.is_empty() {
+            return self.source_end() - into.scale(self.speed);
+        }
+        self.source_after(self.offset, if self.reversed { self.dur - into } else { into })
     }
     /// The other way round.
     pub fn timeline_time(&self, source: Time) -> Time {
-        let from = if self.reversed {
-            self.offset + self.dur.scale(self.speed) - source
+        let into = if self.reversed {
+            self.timeline_len(source, self.source_end())
         } else {
-            source - self.offset
+            self.timeline_len(self.offset, source)
         };
-        self.start + from.scale(1.0 / self.speed)
+        self.start + into
+    }
+    /// How fast it goes at timeline time t.
+    pub fn speed_at(&self, t: Time) -> f64 {
+        if self.ramp.is_empty() { self.speed } else { self.warp().speed(self.source_time(t).0 as f64) }
+    }
+    /// Its usual speed: how much of the source is shown in how much time.
+    pub fn mean_speed(&self) -> f64 {
+        if self.ramp.is_empty() || self.dur <= Time::ZERO {
+            return self.speed;
+        }
+        (self.source_end() - self.offset).0 as f64 / self.dur.0 as f64
+    }
+    /// Whether its sound and pictures are neither faster nor slower than in the source.
+    pub fn plain_speed(&self) -> bool {
+        self.speed == 1.0 && self.ramp.is_empty()
     }
     /// A number of the clip at timeline time t.
     pub fn get(&self, p: Prop, t: Time) -> f64 {
@@ -873,6 +919,27 @@ mod tests {
         c.reversed = true;
         assert_eq!((c.source_time(s(10.0)), c.source_time(s(14.0))), (s(10.0), s(2.0)));
         assert_eq!(c.timeline_time(s(4.0)), s(13.0));
+    }
+
+    #[test]
+    fn a_ramp_keeps_everything_in_place() {
+        let s = Time::from_secs;
+        let mut c = Clip::new(ClipId(1), Source::Adjustment, s(10.0), s(4.0));
+        c.offset = s(2.0);
+        c.ramp = vec![SpeedPoint::new(s(3.0), 1.0), SpeedPoint::new(s(5.0), 0.5), SpeedPoint::new(s(6.0), 3.0)];
+        for reversed in [false, true] {
+            c.reversed = reversed;
+            let (a, b) = (c.source_time(c.start), c.source_time(c.end()));
+            assert_eq!((a.min(b), a.max(b)), (s(2.0), c.source_end()));
+            for i in 0..=40 {
+                let t = c.start + s(i as f64 / 10.0);
+                assert!((c.timeline_time(c.source_time(t)) - t).abs() <= Time(4), "{i} {reversed}");
+            }
+        }
+        c.reversed = false;
+        assert!((c.speed_at(c.timeline_time(s(5.0))) - 0.5).abs() < 1e-6);
+        assert_eq!(c.source_time(s(11.0)), s(3.0));
+        assert!((c.mean_speed() - (c.source_end() - s(2.0)).secs() / 4.0).abs() < 1e-9);
     }
 
     #[test]

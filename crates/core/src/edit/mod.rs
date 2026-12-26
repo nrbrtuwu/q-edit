@@ -13,6 +13,7 @@ mod clips;
 mod find;
 mod place;
 mod range;
+mod speed;
 mod tracks;
 
 pub use check::check;
@@ -21,6 +22,7 @@ pub use clips::*;
 pub use find::*;
 pub use place::*;
 pub use range::*;
+pub use speed::*;
 pub use tracks::*;
 
 use crate::*;
@@ -121,8 +123,8 @@ impl Cx<'_> {
     /// Frames by which the start could move left before the source runs out.
     fn head(&self, c: &Clip) -> i64 {
         let Some(len) = self.lens.of(c) else { return FAR };
-        let src = if c.reversed { len - c.offset - c.dur.scale(c.speed) } else { c.offset };
-        let first = c.start - src.scale(1.0 / c.speed) - Time(2);
+        let (a, b) = if c.reversed { (c.source_end(), len) } else { (Time::ZERO, c.offset) };
+        let first = c.start - c.timeline_len(a, b) - Time(2);
         let mut f = self.fps.frame(first);
         if self.at(f) < first {
             f += 1;
@@ -132,14 +134,14 @@ impl Cx<'_> {
     /// Frames by which the end could move right before the source runs out.
     fn tail(&self, c: &Clip) -> i64 {
         let Some(len) = self.lens.of(c) else { return FAR };
-        let src = if c.reversed { c.offset } else { len - c.offset - c.dur.scale(c.speed) };
-        (self.fps.frame(c.end() + src.scale(1.0 / c.speed) + Time(2)) - self.fr(c.end())).max(0)
+        let (a, b) = if c.reversed { (Time::ZERO, c.offset) } else { (c.source_end(), len) };
+        (self.fps.frame(c.end() + c.timeline_len(a, b) + Time(2)) - self.fr(c.end())).max(0)
     }
     /// Moves the start of a clip, its content stays where it is on the timeline.
     fn set_start(&self, c: &mut Clip, t: Time) {
         let d = t - c.start;
         if !c.reversed {
-            c.offset += d.scale(c.speed);
+            c.offset = c.source_after(c.offset, d);
             if self.bounded(c) {
                 c.offset = c.offset.max(Time::ZERO);
             }
@@ -151,7 +153,7 @@ impl Cx<'_> {
     fn set_end(&self, c: &mut Clip, t: Time) {
         let d = t - c.end();
         if c.reversed {
-            c.offset -= d.scale(c.speed);
+            c.offset = c.source_after(c.offset, -d);
             if self.bounded(c) {
                 c.offset = c.offset.max(Time::ZERO);
             }
