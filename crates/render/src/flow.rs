@@ -34,6 +34,7 @@ enum Op {
     Solve,
     Median,
     Check,
+    Mend,
     Mean,
     Under,
     Splat,
@@ -45,10 +46,11 @@ enum Op {
     Smear,
     Trail,
     Sum,
+    Keep,
 }
 
 /// (function, how many textures it draws into, how it is mixed with what is there)
-const OPS: [(&str, usize, Option<wgpu::BlendState>); 20] = [
+const OPS: [(&str, usize, Option<wgpu::BlendState>); 22] = [
     ("fs_take", 1, None),
     ("fs_shrink", 1, None),
     ("fs_features", 1, None),
@@ -58,6 +60,7 @@ const OPS: [(&str, usize, Option<wgpu::BlendState>); 20] = [
     ("fs_solve", 1, None),
     ("fs_median", 1, None),
     ("fs_check", 1, None),
+    ("fs_mend", 1, None),
     ("fs_mean", 1, None),
     ("fs_under", 1, None),
     ("fs_splat", 1, None),
@@ -69,6 +72,7 @@ const OPS: [(&str, usize, Option<wgpu::BlendState>); 20] = [
     ("fs_smear", 1, None),
     ("fs_trail", 1, Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING)),
     ("fs_sum", 1, Some(ADD)),
+    ("fs_keep", 1, None),
 ];
 const ADD: wgpu::BlendState = {
     let one = wgpu::BlendComponent {
@@ -79,7 +83,7 @@ const ADD: wgpu::BlendState = {
     wgpu::BlendState { color: one, alpha: one }
 };
 
-const TEXTURES: usize = 9;
+const TEXTURES: usize = 10;
 
 /// The shaders of this file, compiled when the first clip needs them.
 pub(crate) struct Pipes {
@@ -228,8 +232,9 @@ struct Desk {
 struct Flow {
     /// Both ways, one above the other: x, y, whether it is seen in the other picture, too, and how different it is.
     field: TextureView,
-    /// Its mean, a single texel.
+    /// Its mean, a single texel, and that of areas of 64 x 64 texels.
     mean: TextureView,
+    areas: TextureView,
     size: (u32, u32),
     used: u64,
 }
@@ -247,6 +252,10 @@ impl Flows {
         self.desks.retain(|d| d.used + KEEP > tick);
         self.known.retain(|_, f| f.used + KEEP > tick);
     }
+}
+
+pub fn knob(name: &str, d: f32) -> f32 {
+    std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(d)
 }
 
 fn target(work: &Work, w: u32, h: u32) -> TextureView {
@@ -401,19 +410,20 @@ impl Desk {
                 ),
                 Some(c) => {
                     let first = if i == 0 { 0.0 } else { 1.0 };
-                    let n = Numbers::new(size, (c.w, c.h), &[[first, 0.0008, 0.0, 0.0]]);
+                    let n = Numbers::new(size, (c.w, c.h), &[[first, knob("PEN", 0.0008), knob("STAY", 12.0), 0.0]]);
                     Pass::new(Op::Match, &[&l.flow[0]], l.w, rows).run(work, &[&l.features, &c.flow[0]], &n);
                 }
             }
-            let (warps, rounds) = if i == 0 { (2, 5) } else { (3, 8) };
-            for _ in 0..warps {
-                let n = Numbers::new(size, size, &[[14.0, 0.0, 0.0, 0.0]]);
+            let (warps, rounds) = if i == 0 { (knob("W0", 2.0) as i32, knob("R0", 5.0) as i32) } else { (knob("W1", 3.0) as i32, knob("R1", 8.0) as i32) };
+            for w in 0..warps {
+                let last = w + 1 == warps;
+                let n = Numbers::new(size, size, &[[knob("GK", 14.0), knob("GF", 0.04), knob("DE", 0.09), knob("DL", 0.05)]]);
                 Pass::new(Op::Data, &[&l.data[0], &l.data[1]], l.w, rows).run(
                     work,
                     &[&l.features, &l.flow[0]],
                     &n,
                 );
-                let turns = [0.0, 1.0].map(|turn| Numbers::new(size, size, &[[0.12, 1.6, turn, 0.0]]));
+                let turns = [0.0, 1.0].map(|turn| Numbers::new(size, size, &[[if last { knob("A1", 0.12) } else { knob("A0", 0.12) }, knob("OM", 1.6), turn, if last { knob("E1", 0.01) } else { knob("E0", 0.01) }]]));
                 let mut now = 0;
                 for _ in 0..rounds {
                     for n in &turns {
@@ -426,23 +436,26 @@ impl Desk {
                 let n = Numbers::new(size, size, &[[1.0, 0.0, 0.0, 0.0]]);
                 Pass::new(Op::Median, &[&l.flow[0]], l.w, rows).run(work, &[&l.flow[now], &l.features], &n);
             }
+            let n = Numbers::new(size, size, &[]);
+            Pass::new(Op::Check, &[&l.flow[1]], l.w, rows).run(work, &[&l.features, &l.flow[0]], &n);
+            Pass::new(Op::Mend, &[&l.flow[0]], l.w, rows).run(work, &[&l.features, &l.flow[1]], &n);
             coarser = Some(l);
         }
         let field = target(work, top.w, 2 * top.h);
         let size = (top.w, top.h);
-        Pass::new(Op::Check, &[&field], top.w, 2 * top.h).run(
-            work,
-            &[&top.features, &top.flow[0]],
-            &Numbers::new(size, size, &[]),
-        );
+        Pass::new(Op::Keep, &[&field], top.w, 2 * top.h).run(work, &[&top.flow[0]], &Numbers::new(size, size, &[]));
         let (mut mean, mut at) = (field.clone(), (top.w, 2 * top.h));
+        let mut areas = field.clone();
         while at != (1, 1) {
             let to = (at.0.div_ceil(4), at.1.div_ceil(4));
             let next = target(work, to.0, to.1);
             Pass::new(Op::Mean, &[&next], to.0, to.1).run(work, &[&mean], &Numbers::new(to, at, &[]));
             (mean, at) = (next, to);
+            if at.0 * 32 > top.w {
+                areas = mean.clone();
+            }
         }
-        Flow { field, mean, size, used: 0 }
+        Flow { field, mean, areas, size, used: 0 }
     }
 
     /// The movement as it is laid out `share` of the way from the first to the second picture.
@@ -533,8 +546,8 @@ impl Renderer {
         flow.used = tick;
         desk.at(&mut self.work, flow, share);
         let op = if mid.way == Between::Motion { Op::Between } else { Op::Fade };
-        let n = Numbers::new((w, h), flow.size, &[[share, f32::from(yuv), CUT, 0.0]]);
-        tex.extend([&desk.mid[1], &flow.field, &flow.mean]);
+        let n = Numbers::new((w, h), flow.size, &[[share, f32::from(yuv), CUT, knob("DEBUG", 0.0)]]);
+        tex.extend([&desk.mid[1], &flow.field, &flow.mean, &flow.areas]);
         Pass::new(op, &[&to], w, h).run(&mut self.work, &tex, &n);
         if mid.smear > 0.0 {
             out = desk.smear(&mut self.work, out, flow, mid.smear as f32 / 2.0);

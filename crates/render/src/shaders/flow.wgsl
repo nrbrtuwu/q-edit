@@ -4,7 +4,7 @@
 // from the first to the second and back. "Side" says which of them a texel belongs to. Movement is in texels of the level.
 struct Numbers {
     size: vec2f,    // of one of the two pictures at this level
-    from: vec2f,    // the same of what is read
+    base: vec2f,    // the same of what is read
     p: array<vec4f, 15>,
 }
 @group(0) @binding(0) var<uniform> u: Numbers;
@@ -14,6 +14,7 @@ struct Numbers {
 @group(0) @binding(8) var t6: texture_2d<f32>;
 @group(0) @binding(9) var t7: texture_2d<f32>;
 @group(0) @binding(10) var t8: texture_2d<f32>;
+@group(0) @binding(11) var t9: texture_2d<f32>;
 
 @vertex
 fn vs_all(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
@@ -58,7 +59,7 @@ fn from_yuv(y: f32, c: vec2f) -> vec3f {
 // Brightness and two differences of colour. p[0] = first row, 1 when it is YUV
 @fragment
 fn fs_take(@builtin(position) f: vec4f) -> @location(0) vec4f {
-    let k = u.from / u.size;
+    let k = u.base / u.size;
     let x0 = vec2f(f.x, f.y - u.p[0].x) * k;
     let n = max(vec2i(round(k)), vec2i(1));
     let wide = select(vec2f(1.0), vec2f(1.5), k > vec2f(1.1));
@@ -69,9 +70,9 @@ fn fs_take(@builtin(position) f: vec4f) -> @location(0) vec4f {
             if u.p[0].y > 0.5 {
                 let size = vec2f(textureDimensions(t1));
                 let c = x * 0.5 + vec2f(0.25, 0.0);
-                sum += vec3f(tap(t0, x, u.from).r, tap(t1, c, size).r, tap(t2, c, size).r);
+                sum += vec3f(tap(t0, x, u.base).r, tap(t1, c, size).r, tap(t2, c, size).r);
             } else {
-                let c = tap(t0, x, u.from).rgb;
+                let c = tap(t0, x, u.base).rgb;
                 let l = luma(c);
                 sum += vec3f((l * 219.0 + 16.0) / 255.0, 0.5 + 0.4734 * (c.b - l), 0.5 + 0.5578 * (c.r - l));
             }
@@ -84,11 +85,11 @@ fn fs_take(@builtin(position) f: vec4f) -> @location(0) vec4f {
 @fragment
 fn fs_shrink(@builtin(position) f: vec4f) -> @location(0) vec4f {
     let a = at(f);
-    let x = a.x * u.from / u.size;
+    let x = a.x * u.base / u.size;
     var sum = vec4f(0.0);
     for (var i = 0; i < 4; i++) {
         let o = vec2f(f32(i & 1), f32(i >> 1u)) * 1.5 - 0.75;
-        sum += read(t0, x + o, a.side, u.from);
+        sum += read(t0, x + o, a.side, u.base);
     }
     return sum * 0.25;
 }
@@ -182,23 +183,26 @@ fn fs_search(@builtin(position) f: vec4f) -> @location(0) vec4f {
 fn fs_match(@builtin(position) f: vec4f) -> @location(0) vec4f {
     let a = at(f);
     look(vec2i(a.x), a.side);
-    let k = u.size / u.from;
+    let k = u.size / u.base;
     let x = a.x / k;
-    let smooth_ = read(t1, x, a.side, u.from).xy * k;
+    let before = read(t1, x, a.side, u.base);
+    let smooth_ = before.xy * k;
+    // what is hidden stays with its surroundings
+    let stay = u.p[0].y * (1.0 + u.p[0].z * (1.0 - before.z));
     var best = smooth_;
     var least = cost(a, best);
     for (var i = 0; i < 15; i++) {
         var w = vec2f(0.0);
         if i < 9 {
-            w = one(t1, vec2i(floor(x)) + vec2i(i % 3 - 1, i / 3 - 1), a.side, u.from).xy * k;
+            w = one(t1, vec2i(floor(x)) + vec2i(i % 3 - 1, i / 3 - 1), a.side, u.base).xy * k;
         } else if i < 13 {
             let o = vec2i((i & 1) * 6 - 3, (i >> 1u & 1) * 6 - 3);
-            w = one(t1, vec2i(floor(x)) + o, a.side, u.from).xy * k;
+            w = one(t1, vec2i(floor(x)) + o, a.side, u.base).xy * k;
         } else if i == 13 {
             // where the other picture says that it comes from
-            w = -read(t1, (a.x + smooth_) / k, 1.0 - a.side, u.from).xy * k;
+            w = -read(t1, (a.x + smooth_) / k, 1.0 - a.side, u.base).xy * k;
         }
-        let c = cost(a, w) + u.p[0].y * min(length(w - smooth_), 6.0);
+        let c = cost(a, w) + stay * min(length(w - smooth_), 6.0);
         if c < least {
             least = c;
             best = w;
@@ -212,7 +216,7 @@ fn fs_match(@builtin(position) f: vec4f) -> @location(0) vec4f {
                 continue;
             }
             let w = mid + (vec2f(f32(i % 3), f32(i / 3)) - 1.0) * step_;
-            let c = cost(a, w) + u.p[0].y * min(length(w - smooth_), 6.0);
+            let c = cost(a, w) + stay * min(length(w - smooth_), 6.0);
             if c < least {
                 least = c;
                 best = w;
@@ -254,20 +258,20 @@ fn fs_data(@builtin(position) f: vec4f) -> Two {
     let diff = read(t0, y, other, u.size) - c;
     // in texels: how far it is off, as far as the gradients can tell
     let scale = 1.0 / (gx * gx + gy * gy + vec4f(1.6e-4, 1.6e-4, 1.6e-4, 0.09));
-    let k = vec4f(1.0, 0.6, 0.6, 0.6) * scale / sqrt(scale * diff * diff + 0.09);
+    let k = vec4f(1.0, 0.6, 0.6, 0.6) * scale / sqrt(scale * diff * diff + u.p[0].z);
     // what is hidden in the other picture says nothing
     let back = read(t1, y, other, u.size).xy;
     let e = w + back;
     let near = 0.5 + 0.01 * (dot(w, w) + dot(back, back));
-    let sure = within(y, u.size) * max(1.0 / (1.0 + dot(e, e) / near), 0.05);
+    let sure = within(y, u.size) * max(1.0 / (1.0 + dot(e, e) / near), u.p[0].w);
     let rd = abs(right - c);
     let bd = abs(below - c);
     var o: Two;
     o.a = vec4f(dot(k, gx * gx), dot(k, gx * gy), dot(k, gy * gy), dot(k, gx * diff)) * sure;
     o.b = vec4f(
         dot(k, gy * diff) * sure,
-        0.04 + 0.96 * exp(-(rd.x + rd.y + rd.z) * u.p[0].x),
-        0.04 + 0.96 * exp(-(bd.x + bd.y + bd.z) * u.p[0].x),
+        u.p[0].y + (1.0 - u.p[0].y) * exp(-(rd.x + rd.y + rd.z) * u.p[0].x),
+        u.p[0].y + (1.0 - u.p[0].y) * exp(-(bd.x + bd.y + bd.z) * u.p[0].x),
         0.0,
     );
     return o;
@@ -275,7 +279,7 @@ fn fs_data(@builtin(position) f: vec4f) -> Two {
 
 fn pull(w: vec2f, n: vec2f, g: f32) -> vec3f {
     let d = n - w;
-    let k = g / sqrt(dot(d, d) + 0.01);
+    let k = g / sqrt(dot(d, d) + u.p[0].w);
     return vec3f(n * k, k);
 }
 
@@ -362,14 +366,68 @@ fn fs_check(@builtin(position) f: vec4f) -> @location(0) vec4f {
     return vec4f(w, seen, smoothstep(0.04, 0.12, cost(a, w)));
 }
 
+// What isn't seen in the other picture can't be found there: it moves like what is next to it, on the side where no edge
+// is in between. That is what lies behind, not what comes over it. t0 = features, t1 = checked movement
+@fragment
+fn fs_mend(@builtin(position) f: vec4f) -> @location(0) vec4f {
+    let a = at(f);
+    let p = vec2i(a.x);
+    let was = one(t1, p, a.side, u.size);
+    if was.z >= 0.5 {
+        return was;
+    }
+    let c = one(t0, p, a.side, u.size).xyz;
+    var ways: array<vec3f, 12>;
+    var best = vec3f(was.xy, 1e9);
+    for (var d = 0; d < 12; d++) {
+        let turn = f32(d) * PI / 6.0;
+        let dir = vec2f(cos(turn), sin(turn));
+        var last = c;
+        var sum = 0.0;
+        ways[d] = vec3f(0.0, 0.0, 1e9);
+        var r = 0.0;
+        for (var i = 0; i < 11; i++) {
+            r = ceil(r * 1.35 + 0.8);
+            let q = p + vec2i(round(dir * r));
+            if any(q < vec2i(0)) || any(q >= vec2i(u.size)) {
+                break;
+            }
+            let v = one(t0, q, a.side, u.size).xyz;
+            let e = abs(v - last);
+            sum += max(e.x + e.y + e.z - 0.01, 0.0);
+            last = v;
+            let w = one(t1, q, a.side, u.size);
+            if w.z >= 0.5 {
+                ways[d] = vec3f(w.xy, sum + 0.004 * r);
+                break;
+            }
+        }
+        if ways[d].z < best.z {
+            best = ways[d];
+        }
+    }
+    if best.z > 1e8 {
+        return was;
+    }
+    var sum = vec3f(0.0);
+    for (var d = 0; d < 12; d++) {
+        let w = ways[d];
+        if w.z < 1e8 && length(w.xy - best.xy) < 1.0 + 0.1 * length(best.xy) {
+            sum += vec3f(w.xy, 1.0) * exp(-40.0 * w.z);
+        }
+    }
+    let to = select(best.xy, sum.xy / sum.z, sum.z > 1e-6);
+    return vec4f(to, was.zw);
+}
+
 // The mean of an area.
 @fragment
 fn fs_mean(@builtin(position) f: vec4f) -> @location(0) vec4f {
-    let k = u.from / u.size;
+    let k = u.base / u.size;
     var sum = vec4f(0.0);
     for (var i = 0; i < 16; i++) {
         let x = (f.xy - 0.5 + (vec2f(f32(i % 4), f32(i / 4)) + 0.5) / 4.0) * k;
-        sum += tap(t0, x, u.from);
+        sum += tap(t0, x, u.base);
     }
     return sum / 16.0;
 }
@@ -418,7 +476,7 @@ fn fs_splat(v: Piece) -> Deep {
         discard;
     }
     let sign_ = 1.0 - 2.0 * v.side;
-    return Deep(vec4f(c.xy * sign_, c.z, 1.0), 0.9 - 0.5 * c.z + 0.3 * c.w + 0.02 * way);
+    return Deep(vec4f(c.xy * sign_, c.z, v.side), 0.9 - 0.5 * c.z + 0.3 * c.w + 0.02 * way);
 }
 
 // Under it, for holes: what both pictures say about this place.
@@ -428,7 +486,7 @@ fn fs_under(@builtin(position) f: vec4f) -> @location(0) vec4f {
     let b = read(t0, f.xy, 1.0, u.size);
     let k = clamp((1.0 - u.p[0].x) * (a.z + 0.05), 0.0, 1.0);
     let l = clamp(u.p[0].x * (b.z + 0.05), 0.0, 1.0);
-    return vec4f((a.xy * k - b.xy * l) / (k + l), 0.0, 0.0);
+    return vec4f((a.xy * k - b.xy * l) / (k + l), 0.0, 0.5);
 }
 
 // Single wrong pieces are dropped.
@@ -456,7 +514,7 @@ fn fs_tidy(@builtin(position) f: vec4f) -> @location(0) vec4f {
 }
 
 // ---- pictures in between. t0, t1, t2 = the first picture, t3, t4, t5 = the second, t6 = movement at that moment,
-// t7 = checked movement, t8 = its mean; p[0] = moment, 1 when they are YUV. `size` = that of a picture, `from` = of the movement
+// t7 = checked movement, t8 = its mean, t9 = the means of large areas; p[0] = moment, 1 when they are YUV. `size` = that of a picture, `base` = of the movement
 
 fn colour0(x: vec2f) -> vec4f {
     if u.p[0].y > 0.5 {
@@ -504,11 +562,11 @@ fn seen(x: vec2f, w: vec2f, k: vec2f, s: f32) -> vec2f {
     let a = x / k - s * w;
     let b = x / k + (1.0 - s) * w;
     let near = 0.8 + 0.06 * length(w);
-    let da = length(read(t7, a, 0.0, u.from).xy - w);
-    let db = length(read(t7, b, 1.0, u.from).xy + w);
+    let da = length(read(t7, a, 0.0, u.base).xy - w);
+    let db = length(read(t7, b, 1.0, u.base).xy + w);
     return vec2f(
-        (1.0 - smoothstep(near, 2.5 * near, da)) * within(a, u.from),
-        (1.0 - smoothstep(near, 2.5 * near, db)) * within(b, u.from),
+        (1.0 - smoothstep(near, 2.5 * near, da)) * within(a, u.base),
+        (1.0 - smoothstep(near, 2.5 * near, db)) * within(b, u.base),
     );
 }
 
@@ -528,21 +586,34 @@ fn unlike(x: vec2f, w: vec2f, k: vec2f, s: f32) -> f32 {
 fn fs_between(@builtin(position) f: vec4f) -> @location(0) vec4f {
     let x = f.xy;
     let s = u.p[0].x;
-    let k = u.size / u.from;
+    let k = u.size / u.base;
     let mean = textureLoad(t8, vec2i(0), 0);
+    //DEBUG
+    if u.p[0].w > 0.5 {
+        let q = x / k;
+        let mode = i32(u.p[0].w);
+        var c = vec4f(0.0);
+        if mode == 1 { c = tap(t6, q, u.base); }
+        if mode == 2 { c = read(t7, q, 0.0, u.base); }
+        if mode == 3 { c = read(t7, q, 1.0, u.base); }
+        return vec4f(0.5 + c.x * 0.006, 0.5 + c.y * 0.006, c.z, 1.0);
+    }
+    //END
     // two pictures that have nothing to do with each other: a cut
     if mean.w > u.p[0].z {
         return select(colour1(x), colour0(x), vec4<bool>(s < 0.5));
     }
     let m = x / k;
-    var w = tap(t6, m, u.from).xy;
+    var w = tap(t6, m, u.base).xy;
+    var side = textureLoad(t6, vec2i(m), 0).w;
     var vis = seen(x, w, k, s);
     var least = mix(0.05, unlike(x, w, k, s), vis.x * vis.y);
     least = least * 0.85 - 0.004 + 0.06 * (1.0 - max(vis.x, vis.y));
     for (var i = 0; i < 8; i++) {
         let far = select(1.5, 3.0, i > 3);
         let o = select(vec2f(f32(i % 2) * 2.0 - 1.0, f32(i / 2 % 2) * 2.0 - 1.0) * far, vec2f(f32(i & 1), 1.0 - f32(i & 1)) * f32((i & 2) - 1) * 3.0, i > 3);
-        let v = textureLoad(t6, clamp(vec2i(m + o), vec2i(0), vec2i(u.from) - 1), 0).xy;
+        let there = textureLoad(t6, clamp(vec2i(m + o), vec2i(0), vec2i(u.base) - 1), 0);
+        let v = there.xy;
         if length(v - w) < 0.3 {
             continue;
         }
@@ -552,14 +623,18 @@ fn fs_between(@builtin(position) f: vec4f) -> @location(0) vec4f {
             least = c;
             w = v;
             vis = q;
+            side = there.w;
         }
     }
     let a = colour0(x - s * w * k);
     let b = colour1(x + (1.0 - s) * w * k);
-    let wa = (1.0 - s) * vis.x + 1e-4 * (1.0 - s);
-    let wb = s * vis.y + 1e-4 * s;
+    let wa = (1.0 - s) * vis.x + 1e-3 * (1.0 - side);
+    let wb = s * vis.y + 1e-3 * side;
     let moved = (a * wa + b * wb) / (wa + wb);
-    let sure = smoothstep(0.1, 0.5, max(vis.x, vis.y));
+    // Where hardly anything of one picture is found in the other, pieces would only make a mess.
+    let area = u.base / 64.0;
+    let known = min(read(t9, m / 64.0, 0.0, area).z, read(t9, m / 64.0, 1.0, area).z);
+    let sure = max(smoothstep(0.1, 0.5, max(vis.x, vis.y)), smoothstep(0.1, 0.3, known));
     if sure >= 1.0 {
         return moved;
     }
@@ -571,7 +646,7 @@ fn fs_between(@builtin(position) f: vec4f) -> @location(0) vec4f {
 // The longest movement of a tile, and the movement of what gets hidden there, which is behind the rest.
 @fragment
 fn fs_tiles(@builtin(position) f: vec4f) -> Two {
-    let k = u.from / u.size;
+    let k = u.base / u.size;
     let n = vec2i(ceil(k * 0.5));
     var most = vec2f(0.0);
     var long = 0.0;
@@ -579,14 +654,14 @@ fn fs_tiles(@builtin(position) f: vec4f) -> Two {
     for (var j = 0; j < n.y; j++) {
         for (var i = 0; i < n.x; i++) {
             let x = (f.xy - 0.5 + (vec2f(f32(i), f32(j)) + 0.5) / vec2f(n)) * k;
-            let w = tap(t0, x, u.from).xy;
+            let w = tap(t0, x, u.base).xy;
             let l = dot(w, w);
             if l > long {
                 long = l;
                 most = w;
             }
-            let a = read(t1, x, 0.0, u.from);
-            let b = read(t1, x, 1.0, u.from);
+            let a = read(t1, x, 0.0, u.base);
+            let b = read(t1, x, 1.0, u.base);
             hid += vec3f(a.xy, 1.0) * (1.0 - a.z) + vec3f(-b.xy, 1.0) * (1.0 - b.z);
         }
     }
@@ -614,7 +689,7 @@ fn fs_spread(@builtin(position) f: vec4f) -> Two {
 @fragment
 fn fs_smear(@builtin(position) f: vec4f) -> @location(0) vec4f {
     let x = f.xy;
-    let k = u.size / u.from;
+    let k = u.size / u.base;
     let half = u.p[1].x;
     let noise = fract(52.9829189 * fract(dot(f.xy, vec2f(0.06711056, 0.00583715)))) - 0.5;
     let tile = x / k / u.p[1].y;
@@ -626,7 +701,7 @@ fn fs_smear(@builtin(position) f: vec4f) -> @location(0) vec4f {
         return c;
     }
     // along its own way: what passes here while the shutter is open
-    let v = tap(t1, x / k, u.from).xy * half * k;
+    let v = tap(t1, x / k, u.base).xy * half * k;
     var sum = c;
     let n = clamp(ceil(length(v) * 1.2), 0.0, 32.0);
     if length(v) > 0.3 {
@@ -647,7 +722,7 @@ fn fs_smear(@builtin(position) f: vec4f) -> @location(0) vec4f {
     if front > 0.0 && distance(v, most) > 0.2 * long {
         for (var i = 0.0; i < m; i += 1.0) {
             let d = most * ((i + 0.5 + noise) / m * 2.0 - 1.0);
-            let w = tap(t1, (x + d) / k, u.from).xy * half * k;
+            let w = tap(t1, (x + d) / k, u.base).xy * half * k;
             // it reaches here, and isn't what is here
             let hit = clamp(length(w) - length(d) + 1.0, 0.0, 1.0) * smoothstep(0.3, 0.6, distance(w, v) / long);
             over += hit * tap(t0, x + d, u.size);
@@ -692,4 +767,9 @@ fn fs_trail(@builtin(position) f: vec4f) -> @location(0) vec4f {
 @fragment
 fn fs_sum(@builtin(position) f: vec4f) -> @location(0) vec4f {
     return textureLoad(t0, vec2i(f.xy), 0) * u.p[0].x;
+}
+
+@fragment
+fn fs_keep(@builtin(position) f: vec4f) -> @location(0) vec4f {
+    return textureLoad(t0, vec2i(f.xy), 0);
 }
