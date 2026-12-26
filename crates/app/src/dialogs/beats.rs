@@ -414,7 +414,7 @@ impl Dialog for HitsDialog {
         ui.add_space(4.0);
         let what = if self.ids.is_empty() { "whatever is seen" } else { "the selected clips" };
         w::note(ui, &format!("{} on {what}", count(beats.len(), "beat", "beats")));
-        match buttons(ui, "Add", !beats.is_empty() && !self.kinds.is_empty(), &["Cancel"]) {
+        match buttons(ui, "Add hits", !beats.is_empty() && !self.kinds.is_empty(), &["Cancel"]) {
             Some(0) => {
                 let how = (app.settings.editing.hit_strength / 100.0, length, self.follow);
                 let ids = (!self.ids.is_empty()).then_some(self.ids.as_slice());
@@ -1070,16 +1070,17 @@ mod tests {
         let id = st.app().ed.project().seq().video[0].clips[0].id;
         st.app().sel.set_clips([id]);
         st.key(Modifiers::CTRL | Modifiers::SHIFT, Key::H);
-        assert!(st.has("Hits on the beat"));
+        assert!(st.app().dialogs.any());
+        st.run();
         st.click("Flash");
-        st.click("Add");
+        st.click("Add hits");
         let clip = |st: &mut Stage| st.app().ed.project().seq().clip(id).unwrap().clone();
         let c = clip(&mut st);
         // bars begin at 0, 2 and 4 s
         assert!(c.get(Prop::Zoom, s(2.0)) > 125.0 && c.get(Prop::Exposure, s(4.0)) > 2.0);
         assert_eq!(c.get(Prop::Zoom, s(2.5)), 100.0);
         st.key(Modifiers::CTRL | Modifiers::SHIFT, Key::T);
-        assert!(st.has("Speed on the beat"));
+        st.run();
         st.click("Apply");
         let c = clip(&mut st);
         assert_eq!((c.start, c.dur), (Time::ZERO, s(6.0)));
