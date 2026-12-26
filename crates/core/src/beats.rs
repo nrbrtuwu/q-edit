@@ -93,7 +93,7 @@ impl Beats {
         };
         match r {
             Rhythm::Every => self.beats.clone(),
-            Rhythm::Second => some(&|i| self.place(i) % 2 == 0),
+            Rhythm::Second => some(&|i| self.place(i).is_multiple_of(2)),
             Rhythm::Fourth => some(&|i| self.place(i) == 0),
             Rhythm::Strong => some(&|i| self.strong(i)),
             Rhythm::Bass => self.kicks.iter().map(hit).collect(),
@@ -111,10 +111,10 @@ impl Beats {
                         Some(n) if n < 32 => fast,
                         Some(_) => 2,
                         None if !drops.is_empty() || i < self.first % 4 + 8 => 4,
-                        None if (i - self.first % 4) / 8 % 2 == 0 => fast,
+                        None if ((i - self.first % 4) / 8).is_multiple_of(2) => fast,
                         None => 2,
                     };
-                    self.place(i) % step == 0
+                    self.place(i).is_multiple_of(step)
                 })
             }
         }
