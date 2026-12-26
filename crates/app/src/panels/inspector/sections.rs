@@ -3,11 +3,14 @@ use super::keys::{self, Num};
 use super::{caption, ramp, source_at};
 use crate::App;
 use crate::icons::Icon;
+use crate::panels::timeline::change_transition;
+use crate::panels::timeline::pace::{EASES, PACES, pace};
+use crate::selection::Edge;
 use crate::theme::{self, theme};
 use crate::widgets as w;
 use egui::{Pos2, Sense, Shape, Stroke, Ui, pos2, vec2};
 use qedit_core::{
-    Backdrop, Blend, Clip, ClipId, Color, Ease, Group, HideStyle, Meta, Prop, Source, Time, Transition,
+    Backdrop, Blend, Clip, ClipId, Color, Ease, Group, HideStyle, Meta, Project, Prop, Source, Time, Transition,
     TransitionKind, Unit, edit,
 };
 
@@ -233,9 +236,6 @@ fn fades(app: &mut App, ui: &mut Ui, ids: &[ClipId], lead: &Clip) {
     }
 }
 
-const EASES: [(Ease, &str); 4] =
-    [(Ease::Linear, "Linear"), (Ease::In, "Ease in"), (Ease::Out, "Ease out"), (Ease::InOut, "Ease in and out")];
-
 /// Kind, length and ease of the transition at one end of the clips.
 fn transition_rows(app: &mut App, ui: &mut Ui, ids: &[ClipId], lead: &Clip, start: bool) {
     let now = if start { lead.trans_in } else { lead.trans_out };
@@ -259,16 +259,31 @@ fn transition_rows(app: &mut App, ui: &mut Ui, ids: &[ClipId], lead: &Clip, star
         }
     });
     let Some(mut tr) = now else { return };
+    // length and movement go to the linked sound too, as on the timeline
+    let change = |p: &mut Project, f: &dyn Fn(&mut Transition)| {
+        for &clip in ids {
+            change_transition(p, Edge { clip, start }, f);
+        }
+    };
+    w::row(ui, "Speed", |ui| {
+        let now = pace(tr.dur);
+        let name = now.map_or_else(|| "Own".to_owned(), |i| PACES[i].1.to_owned());
+        let text = |i: usize| format!("{} ({} s)", PACES[i].1, PACES[i].0);
+        if let Some(i) = w::Combo::new(&name).show(ui, now, PACES.len(), text) {
+            let d = app.fps().round(Time::from_secs(PACES[i].0));
+            app.ed.edit("Change transition speed", |p| change(p, &|t| t.dur = d));
+        }
+    });
     let mut v = tr.dur.secs();
     w::row(ui, "Length", |ui| {
         let e = w::slider(ui, &mut v, &seconds(lead.dur.secs().min(5.0)));
         tr.dur = Time::from_secs(v).max(app.fps().frame_dur());
-        drag_each(app, &e, ids, "Change transition length", |c| set(c, Some(tr)));
+        app.change(&e, "Change transition speed", |p| change(p, &|t| t.dur = tr.dur));
     });
     let mut ease = tr.ease;
     w::row(ui, "Movement", |ui| {
         if w::combo(ui, &mut ease, &EASES).changed() {
-            each(app, ids, "Change transition", |c| set(c, Some(Transition { ease, ..tr })));
+            app.ed.edit("Change transition", |p| change(p, &|t| t.ease = ease));
         }
     });
 }
@@ -280,6 +295,28 @@ pub(super) fn transition_page(app: &mut App, ui: &mut Ui) {
     let Some(lead) = clips(app, &ids).pop() else { return };
     w::Section::new("Transition").show(ui, |ui| {
         transition_rows(app, ui, &ids, &lead, edge.start);
+        let now = if edge.start { lead.trans_in } else { lead.trans_out };
+        if let Some(now) = now {
+            ui.add_space(4.0);
+            w::row(ui, "All others", |ui| {
+                if w::Btn::new("Same speed").small().help("All transitions get this length and movement.").show(ui).clicked() {
+                    app.ed.edit("Change speed of transitions", |p| {
+                        edit::change_transitions(p, None, |t| (t.dur, t.ease) = (now.dur, now.ease))
+                    });
+                }
+                if w::Btn::new("Same transition").small().help("All transitions become this one.").show(ui).clicked() {
+                    app.ed.edit("Same transition everywhere", |p| edit::change_transitions(p, None, |t| *t = now));
+                }
+            });
+            w::row(ui, "New ones", |ui| {
+                let s = &mut app.settings.editing;
+                let same = s.default_transition == now.kind && (s.transition - now.dur.secs()).abs() < 0.021;
+                let help = "Ctrl+T adds this transition with this length from now on.";
+                if w::Btn::new("Use for new ones").small().enabled(!same).help(help).show(ui).clicked() {
+                    (s.default_transition, s.transition) = (now.kind, now.dur.secs());
+                }
+            });
+        }
         w::row(ui, "", |ui| {
             if w::Btn::new("Remove transition").icon(Icon::Delete).show(ui).clicked() {
                 each(app, &ids, "Remove transition", |c| {

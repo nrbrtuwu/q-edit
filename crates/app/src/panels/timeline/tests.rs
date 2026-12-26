@@ -446,7 +446,7 @@ fn the_speed_curve_is_drawn_with_the_mouse() {
     // frames are a quarter of a second long here: a pause after the last click, then two in a row
     (0..20).for_each(|_| s.harness().step());
     s.app().ctx.options_mut(|o| o.input_options.max_double_click_delay = 1.5);
-    [true, false, true, false].map(|down| button(&mut s, NONE, at, down));
+    [true, false, true, false].iter().for_each(|down| button(&mut s, NONE, at, *down));
     s.run();
     assert_eq!(clip(&mut s, V1, 1).ramp.len(), 6);
     s.app().run("speed-curve-remove");

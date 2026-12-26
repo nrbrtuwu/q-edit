@@ -1,7 +1,7 @@
 //! The commands of the timeline, with their keys and menus, and what they do.
 use super::dialogs::{MarkerDialog, RenameClip, SpeedDialog};
 use super::view::{self, View};
-use super::{Rename, Tool, mouse::What};
+use super::{Rename, Tool, mouse::What, pace};
 use crate::App;
 use crate::commands::Cmd;
 use crate::icons::Icon;
@@ -140,6 +140,16 @@ pub const CMDS: &[Cmd] = &[
         "Takes the transitions off the selected clips.", some, |app| {
             let ids = picked(app);
             app.ed.edit("Remove transitions", |p| edit::remove_transitions(p, &ids));
+        }),
+    cmd("transition-speed", "Speed of transitions…", ("Clip", 402), Icon::Transition, &["Ctrl+Alt+T"],
+        "Makes all transitions, or those of the selected clips, faster or slower.", any, |app| {
+            let d = pace::Transitions::new(app);
+            app.open(d);
+        }),
+    cmd("animation-speed", "Speed of animations…", ("Clip", 403), Icon::Keyframe, &[],
+        "How fast titles and captions come and go, and keyframes made faster or slower.", any, |app| {
+            let d = pace::Animations::new(app);
+            app.open(d);
         }),
     Cmd { repeat: true, ..cmd("nudge-left", "Nudge left", ("Clip/Move", 500), Icon::ArrowLeft, &["Alt+Left"],
         "Moves the selected clips by a frame, as far as there is room.", some, |app| nudge(app, -1, false)) },
@@ -524,7 +534,7 @@ pub(super) fn transition_of(p: &Project, cut: Cut) -> Option<Transition> {
 }
 
 /// The same end of a clip and of the sound linked to it.
-fn family(p: &Project, cut: Cut) -> Vec<ClipId> {
+fn transition_family(p: &Project, cut: Cut) -> Vec<ClipId> {
     let place = |c: &Clip| if cut.start { c.start } else { c.end() };
     let Some(at) = p.seq().clip(cut.clip).map(place) else { return vec![] };
     let ids = edit::linked(p.seq(), &[cut.clip]);
@@ -532,9 +542,9 @@ fn family(p: &Project, cut: Cut) -> Vec<ClipId> {
 }
 
 /// Changes a transition, and that of the linked sound, as far as the clips are long enough.
-pub(super) fn change_transition(p: &mut Project, cut: Cut, f: impl Fn(&mut Transition)) {
+pub(crate) fn change_transition(p: &mut Project, cut: Cut, f: impl Fn(&mut Transition)) {
     let frame = p.seq().fps.frame_dur();
-    for id in family(p, cut) {
+    for id in transition_family(p, cut) {
         let seq = p.seq();
         let Some((r, i)) = seq.find(id) else { continue };
         let clips = &seq.track(r).map(|t| &t.clips).unwrap();
@@ -555,7 +565,7 @@ pub(super) fn change_transition(p: &mut Project, cut: Cut, f: impl Fn(&mut Trans
 }
 
 pub(super) fn remove_transition(p: &mut Project, cut: Cut) {
-    for id in family(p, cut) {
+    for id in transition_family(p, cut) {
         if let Some(c) = p.seq_mut().clip_mut(id) {
             *(if cut.start { &mut c.trans_in } else { &mut c.trans_out }) = None;
         }

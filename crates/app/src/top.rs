@@ -47,7 +47,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         w::at(ui, place(110.0f32.min(free.width())), |ui| {
             let selected = names.iter().position(|n| *n == now);
             let current = now.clone();
-            if let Some(i) = w::Combo::new(&current).show(ui, selected, names.len(), |i| names[i].clone()) {
+            if let Some(i) = w::Combo::new(&current)
+                .name("Workspace")
+                .show(ui, selected, names.len(), |i| names[i].clone())
+            {
                 now = names[i].clone();
             }
         });

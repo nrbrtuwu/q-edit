@@ -3,7 +3,7 @@ use egui::{Modifiers, vec2};
 use q_edit::panels::inspector::Tab;
 use q_edit::testing::{self, Stage};
 use q_edit::{App, Panel};
-use qedit_core::{ClipId, Effect, EffectKind, Prop, Source, Time, TrackKind};
+use qedit_core::{ClipId, Effect, EffectKind, Prop, Source, Time, TrackKind, Transition};
 
 fn video_clips(app: &App, n: usize) -> Vec<ClipId> {
     app.ed.project().seq().video[0].clips.iter().take(n).map(|c| c.id).collect()
@@ -159,6 +159,50 @@ fn keyframes_drag_and_open_in_the_curve_editor() {
     if std::env::var_os("QEDIT_PICTURES").is_some() {
         s.picture("curve-editor");
     }
+}
+
+#[test]
+fn transitions_get_another_speed() {
+    let mut s = Stage::sized(vec2(1400.0, 1100.0), 1.0, |app| {
+        app.set_project(testing::sample(), None);
+        app.dock.show_panel(Panel::Inspector);
+        let p = app.ed.project();
+        let c = p.seq().video[0].clips.iter().find(|c| c.trans_in.is_some()).unwrap();
+        let edge = q_edit::selection::Edge { clip: c.id, start: true };
+        app.sel.transition = Some(edge);
+    });
+    let all = |s: &mut Stage| -> Vec<(f64, Transition)> {
+        let clips = s.app().ed.project().seq().clone();
+        let clips = clips.video[0].clips.iter().filter_map(|c| c.trans_in);
+        clips.map(|t| ((t.dur.secs() * 100.0).round() / 100.0, t)).collect()
+    };
+    let before = all(&mut s);
+    assert!(before.len() > 1);
+    s.click("Speed");
+    s.key(Modifiers::NONE, egui::Key::Home);
+    if std::env::var_os("QEDIT_PICTURES").is_some() {
+        s.picture("transition-speed");
+    }
+    s.key(Modifiers::NONE, egui::Key::Escape);
+    s.app().sel.transition.unwrap();
+    s.app().ed.edit("x", |p| {
+        qedit_core::edit::change_transitions(p, None, |t| t.dur = Time::from_secs(0.5));
+    });
+    s.run();
+    s.click("Same transition");
+    let now = all(&mut s);
+    assert!(now.iter().all(|t| t.1.kind == now[0].1.kind && t.0 == 0.5), "{now:?}");
+
+    // the dialog for all of them
+    s.app().sel.clear();
+    s.app().run("transition-speed");
+    s.run();
+    assert!(s.has("All transitions"));
+    if std::env::var_os("QEDIT_PICTURES").is_some() {
+        s.picture("transition-dialog");
+    }
+    s.key(Modifiers::NONE, egui::Key::Enter);
+    s.run();
 }
 
 fn dressed(app: &App) -> Vec<ClipId> {
