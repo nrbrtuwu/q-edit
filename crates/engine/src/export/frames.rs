@@ -51,8 +51,8 @@ enum Way {
     Even { start: Time, step: i64 },
     /// Along the curve of a clip whose speed changes.
     Curve(Box<FrameSpec>),
-    /// Every picture of the file, the first being the one with this number.
-    All { numbers: Numbers, first: i64 },
+    /// Every picture of the file, the first being the one with this number; `back`: in the other direction.
+    All { numbers: Numbers, first: i64, back: bool },
 }
 
 /// One decoder.
@@ -92,7 +92,10 @@ impl Stream {
                 let i = s.number(source).round() as i64;
                 ((s.time(i) - source).abs().0 <= NEAR).then_some(i)
             }
-            Way::All { numbers, first } => Some(numbers.key(source).n - first),
+            Way::All { numbers, first, back } => {
+                let n = numbers.key(source).n - first;
+                Some(if *back { -n } else { n })
+            }
         }
     }
 
@@ -200,9 +203,11 @@ impl Feeder {
                 (index, s)
             }
             None => {
-                let s = self.open(&need, k)?;
+                let mut s = self.open(&need, k)?;
+                s.index = if need.each { s.number(need.source).unwrap_or(0) } else { 0 };
                 self.streams.push(s);
-                (0, self.streams.last_mut().unwrap())
+                let s = self.streams.last_mut().unwrap();
+                (s.index, s)
             }
         };
         s.used = self.planned;
@@ -278,6 +283,9 @@ impl Feeder {
         if media.kind == MediaKind::Image {
             return even(frame, spec);
         }
+        if need.each {
+            return self.each(need, media, spec);
+        }
         let (mut path, mut best) = (vec![need.source], None::<i64>);
         for n in self.planned + 1..(self.planned + 13).min(self.total) {
             let s = self.scene(n);
@@ -318,7 +326,33 @@ impl Feeder {
         let numbers = Numbers::of(media);
         let first = numbers.key(need.source).n;
         let fps = numbers.rate.unwrap_or_default();
-        (Way::All { numbers, first }, FrameSpec { start: fps.time(first), fps, ..spec })
+        let back = path.last() < path.first();
+        (Way::All { numbers, first, back }, FrameSpec { start: fps.time(first), fps, reversed: back, ..spec })
+    }
+
+    /// Slow motion with pictures in between: every picture of the file, and always two of them at a time.
+    fn each(&self, need: &Need, media: &Media, spec: FrameSpec) -> (Way, FrameSpec) {
+        // the first picture of the clip's pair, in one of the moments to come
+        let low = |n: i64| {
+            let s = self.scene(n);
+            let of = |x: &&Need| (x.clip, x.media, x.extra) == (need.clip, need.media, false);
+            s.needs().iter().find(of).map(|x| x.source)
+        };
+        let now = low(self.planned);
+        let next =
+            (self.planned + 1..(self.planned + 121).min(self.total)).map_while(low).find(|t| Some(*t) != now);
+        let back = match next {
+            Some(t) => Some(t) < now,
+            None => self.project.sequences.iter().find_map(|s| s.clip(need.clip)).is_some_and(|c| c.reversed),
+        };
+        let mut start = need.source;
+        if back {
+            let s = self.scene(self.planned);
+            let pair = s.needs().into_iter().filter(|x| (x.clip, x.media) == (need.clip, need.media));
+            start = pair.map(|x| x.source).max().unwrap_or(start);
+        }
+        let spec = FrameSpec { start, fps: media.info.fps.unwrap_or_default(), reversed: back, ..spec };
+        (Way::Curve(spec.clone().into()), spec)
     }
 }
 

@@ -585,3 +585,37 @@ fn speed() {
         );
     }
 }
+
+/// Slow motion with pictures in between: the real ones are still the right ones, both ways, and what is made between them is
+/// the same in the file as in the preview.
+#[test]
+fn slow_motion_is_filled_in() {
+    let mut s = Stage::new();
+    let a = s.add("a.mov");
+    s.clip(a, 30, 0, 40, |c| (c.speed, c.between) = (0.5, Between::Blend));
+    s.clip(a, 10, 40, 40, |c| (c.speed, c.between, c.reversed) = (0.5, Between::Motion, true));
+    let done = s.export("slow.mkv", exact());
+    let got = numbers(&done.path);
+    let real = |f: i64| {
+        if f < 40 { (f % 2 == 0).then_some(30 + f / 2) } else { (f % 2 == 1).then_some(10 + (79 - f) / 2) }
+    };
+    let want: Vec<(i64, i64)> = (0..80).filter_map(|f| Some((f, real(f)?))).collect();
+    assert_eq!(want.iter().map(|w| (w.0, got[w.0 as usize])).collect::<Vec<_>>(), want);
+    let (kind, info) = probe(&done.path).unwrap();
+    let out = Media2 { path: done.path, kind, info, ..blank() };
+    for n in [1, 7, 39, 42, 60] {
+        let t = s.0.seq().fps.time(n);
+        let draw = |p: &Project| still(p, p.active, t, &exact().frame(p.seq(), S), false).unwrap().rgba;
+        let want = draw(&s.0);
+        let size = (out.info.width, out.info.height);
+        let spec = qedit_media::FrameSpec::of(&out, false, t, s.0.seq().fps, size);
+        let file = qedit_media::still(&spec).unwrap().rgba();
+        let off = |a: &[u8], b: &[u8]| {
+            a.iter().zip(b).map(|(a, b)| a.abs_diff(*b) as f64).sum::<f64>() / a.len() as f64
+        };
+        assert!(off(&file, &want) < 1.0, "{n}: {}", off(&file, &want));
+        let mut plain = s.0.clone();
+        plain.seq_mut().video[0].clips.iter_mut().for_each(|c| c.between = Between::Nearest);
+        assert!(off(&draw(&plain), &want) > 1.5, "{n}: {}", off(&draw(&plain), &want));
+    }
+}
