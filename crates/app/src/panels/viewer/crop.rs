@@ -86,7 +86,7 @@ fn at_work(app: &App) -> Option<Work> {
     let p = app.ed.project();
     let s = p.seq();
     match app.ui.viewer.mode {
-        Mode::Move => None,
+        Mode::Move | Mode::Pen(_) => None,
         Mode::CropFrame => {
             let (w, h) = (s.width as f64, s.height as f64);
             let place = Place { x: w / 2.0, y: h / 2.0, w, h, turn: 0.0 };
@@ -158,7 +158,7 @@ pub fn begin(app: &mut App, id: ClipId) {
 
 /// Whether the mode still makes sense; else it ends by itself.
 pub fn check(app: &mut App) {
-    if app.ui.viewer.mode != Mode::Move && at_work(app).is_none() {
+    if !matches!(app.ui.viewer.mode, Mode::Move | Mode::Pen(_)) && at_work(app).is_none() {
         app.ui.viewer.mode = Mode::Move;
     }
 }
