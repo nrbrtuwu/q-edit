@@ -3,6 +3,7 @@ mod meters;
 mod mixer;
 mod output;
 mod record;
+pub mod sounds;
 mod treat;
 
 pub use meters::{Meter, Meters};

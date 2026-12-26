@@ -105,8 +105,8 @@ impl Echo {
     #[inline]
     fn run(&mut self, x: Frame, every: usize, back: f32) -> Frame {
         let d = self.tap.read(&self.ring, self.at, every);
-        for c in 0..2 {
-            self.dull[c] += (d[c] - self.dull[c]) * 0.42 + TINY;
+        for (c, d) in d.iter().enumerate() {
+            self.dull[c] += (d - self.dull[c]) * 0.42 + TINY;
             self.mud[c] += (self.dull[c] - self.mud[c]) * 0.0156;
         }
         let d = [0, 1].map(|c| self.dull[c] - self.mud[c]);
@@ -189,9 +189,9 @@ impl Hall {
         self.before[self.at] = x;
         let mut x = self.tap.read(&self.before, self.at, self.late);
         self.at = (self.at + 1) & (self.before.len() - 1);
-        for c in 0..2 {
-            self.mud[c] += (x[c] - self.mud[c]) * 0.013;
-            x[c] += TINY - self.mud[c];
+        for (x, mud) in x.iter_mut().zip(&mut self.mud) {
+            *mud += (*x - *mud) * 0.013;
+            *x += TINY - *mud;
         }
         for ((s, at), ring) in SMEAR.iter().zip(&mut self.smear_at).zip(&mut self.smear) {
             for (c, len) in [s.0, s.1].into_iter().enumerate() {

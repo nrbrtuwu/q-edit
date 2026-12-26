@@ -184,7 +184,7 @@ fn sync(app: &mut App) {
     }
 }
 
-fn pause(app: &mut App) {
+pub(super) fn pause(app: &mut App) {
     let st = &mut app.ui.source;
     if let (Some(e), Some(o)) = (&st.engine, &mut st.open)
         && std::mem::replace(&mut o.playing, false)

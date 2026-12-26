@@ -106,6 +106,16 @@ fn pick(s: &mut Stage, kind: TrackKind, track: usize, clip: usize) {
 
 /// Every workspace, panel, dialog and menu with the demo footage (QEDIT_DEMO). QEDIT_LOOK=edit,color makes only those
 /// whose names start like this.
+/// A sound is selected that has a style, with the numbers of it on the audio page.
+fn sound_style(s: &mut Stage) {
+    let app = s.app();
+    let id = app.ed.project().seq().audio.iter().flat_map(|t| &t.clips).next().map(|c| c.id);
+    app.sel.clips.only(id.expect("a sound"));
+    app.run("sound-slowed-reverb");
+    s.run();
+    s.click("Audio");
+}
+
 const ATLAS: &[Shot] = &[
     ("edit", FULL, 1.0, |_| {}),
     ("edit-1280", SMALL, 1.0, |_| {}),
@@ -136,6 +146,11 @@ const ATLAS: &[Shot] = &[
     ("export", FULL, 1.0, |s| at(s, "Export")),
     ("export-1280", SMALL, 1.0, |s| at(s, "Export")),
     ("panel-effects", FULL, 1.0, |s| panel(s, Panel::Effects)),
+    ("panel-sounds", FULL, 1.0, |s| {
+        panel(s, Panel::Sounds);
+        sound_style(s);
+    }),
+    ("panel-sounds-150", (1280.0, 760.0), 1.5, |s| panel(s, Panel::Sounds)),
     ("panel-titles", FULL, 1.0, |s| {
         panel(s, Panel::Titles);
         panel(s, Panel::History);
