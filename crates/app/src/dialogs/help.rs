@@ -39,6 +39,7 @@ const STEPS: &[(Icon, &str, &str)] = &[
 
 /// What changed, newest version first. Shown once after an update.
 const NEW: &[&str] = &[
+    "Sliders follow the mouse all the way again (3.1.1).",
     "Speed curves: the speed of a clip changes within it. Drag the points on the clip or in the inspector.",
     "Edits to music: q-edit finds the beat, and Add > Cut to the beat makes a whole edit from your clips and a song.",
     "Smooth slow motion with optical flow, and motion blur.",

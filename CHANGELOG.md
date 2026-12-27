@@ -4,6 +4,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Dat
 GitHub releases. Versions 1.1.1 to 1.7.1 were put on GitHub together when the code was published.
 There is no 1.6.0 installer.
 
+## [3.1.1] - 2026-12-27
+
+### Fixed
+- Sliders and number fields stopped following the mouse after the first step when everything in their section was
+  still at its default, or came back to it. Dials and open colour pickers had the same fault.
+- The sliders for a width and height of their own disappeared under the mouse at 100 %.
+- Sliders stick less to their default, so that small changes are easier.
+- The hint of "Smooth motion" said that clips at normal speed stay as they are. They get pictures in between, too, when
+  the project has more pictures per second than the video.
+
 ## [3.1.0] - 2026-12-27
 
 Tools for edits to music, as on TikTok, and for AMVs.

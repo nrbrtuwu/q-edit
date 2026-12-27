@@ -147,6 +147,20 @@ pub fn at<R>(ui: &mut Ui, rect: Rect, f: impl FnOnce(&mut Ui) -> R) -> R {
     f(&mut child)
 }
 
+/// An id that stays the same whatever else is drawn: from the name, and how many of that name came before it in `ui`.
+/// egui numbers what is drawn one by one. When a reset button appears above a slider that is being dragged, everything
+/// below gets another number, and the slider doesn't know any more that it is the one being dragged.
+pub(crate) fn steady_id(ui: &Ui, name: &str) -> Id {
+    let id = ui.scope_id().with(("steady", name));
+    let pass = ui.ctx().cumulative_pass_nr();
+    let n = ui.data_mut(|d| {
+        let last = d.get_temp_mut_or_insert_with(id, || (pass, 0_u32));
+        *last = if last.0 == pass { (pass, last.1 + 1) } else { (pass, 1) };
+        last.1
+    });
+    id.with(n)
+}
+
 /// Cuts a strip off the top, left ... of a rectangle: (strip, rest).
 pub fn cut_top(r: Rect, h: f32) -> (Rect, Rect) {
     r.split_top_bottom_at_y((r.top() + h).min(r.bottom()))
