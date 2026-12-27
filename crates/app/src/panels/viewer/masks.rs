@@ -821,8 +821,8 @@ pub fn draw(app: &App, p: &Painter, view: &View, t: &Theme) {
             for i in (0..4).filter(|_| !s.small) {
                 knob(p, s.sides[i], false, false, hot(Hit::Side(i)), color);
             }
-            for i in 0..4 {
-                knob(p, s.corners[i], false, false, hot(Hit::Corner(i)), color);
+            for (i, at) in s.corners.iter().enumerate() {
+                knob(p, *at, false, false, hot(Hit::Corner(i)), color);
             }
         }
     }

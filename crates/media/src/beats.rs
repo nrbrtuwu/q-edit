@@ -542,7 +542,7 @@ fn settle(chain: &[usize], v: &[f32]) -> Option<(Vec<f64>, f64)> {
             (w, x, y, xx, xy) = (w + k, x + k * i, y + k * p.0, xx + k * i * i, xy + k * i * p.0);
         }
         let d = w * xx - x * x;
-        (d > 1e-6).then(|| ((y * xx - x * xy) / d, (w * xy - x * y) / d))
+        (d > 1e-6).then_some(((y * xx - x * xy) / d, (w * xy - x * y) / d))
     };
     let (mut at, mut step) = line(0, n, &|_| 1.0)?;
     for _ in 0..4 {

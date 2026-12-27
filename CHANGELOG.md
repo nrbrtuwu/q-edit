@@ -29,6 +29,7 @@ Tools for edits to music, as on TikTok, and for AMVs.
 
 ### Fixed
 - Changing the speed of a video in the inspector left its sound behind.
+- `q-edit render` stopped when the program that read its progress ended.
 - Clips played backwards could lose their last picture, and were read more slowly than needed in exports.
 
 ## [3.0.0] - 2026-12-25
