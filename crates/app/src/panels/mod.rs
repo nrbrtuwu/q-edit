@@ -90,7 +90,7 @@ macro_rules! panels {
             ..Cmd::NEW
         }),*];
 
-        pub(crate) const CMDS: &[&[Cmd]] = &[OPEN, $($module::CMDS),*];
+        pub(crate) const CMDS: &[&[Cmd]] = &[OPEN, $($module::CMDS),*, crate::dialogs::treat::CMDS, crate::dialogs::shots::CMDS];
     };
 }
 
@@ -112,6 +112,7 @@ panels! {
     History history "History" History &[], false;
     Queue queue "Export queue" Queue &[], true;
     Export export "Export" Export &[], false;
+    Sounds sounds "Sounds" Music &[], false;
 }
 
 fn toggle(app: &mut App, p: Panel) {

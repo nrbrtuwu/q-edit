@@ -37,7 +37,7 @@ const WORKSPACES: &[(&str, Plan)] = &[
             (
                 0.6,
                 Plan::Row(&[
-                    (0.22, Plan::Tabs(&[Media, Effects, Titles])),
+                    (0.22, Plan::Tabs(&[Media, Effects, Titles, Sounds])),
                     (0.55, Plan::Tabs(&[Viewer, Source])),
                     (0.23, Plan::Tabs(&[Inspector, History])),
                 ]),
@@ -245,8 +245,8 @@ fn keep_meters(tree: &mut Tree<Panel>, now: f32, before: f32) {
 /// Where a panel goes when it is opened: next to the first of these that is there.
 fn friends(p: Panel) -> &'static [Panel] {
     match p {
-        Media | Effects | Titles | Captions | Markers => {
-            &[Media, Effects, Titles, Captions, Markers, Scopes, Inspector]
+        Media | Effects | Titles | Captions | Markers | Sounds => {
+            &[Media, Effects, Titles, Sounds, Captions, Markers, Scopes, Inspector]
         }
         Viewer | Source => &[Viewer, Source],
         Inspector | History | Scopes => &[Inspector, History, Scopes, Media],

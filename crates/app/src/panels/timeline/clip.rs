@@ -331,8 +331,8 @@ fn strip(cx: &Cx, paint: &Painter, c: &Clip, p: Parts, seen: Rect, ink: Color32,
     if !c.on {
         sign("Off", ink, dark);
     }
-    let looks = [Group::Color, Group::Wheels, Group::Detail, Group::Equalizer];
-    if c.effects.iter().any(|e| e.on) || c.clean_voice || looks.iter().any(|g| c.props.any(*g)) {
+    let looks = [Group::Color, Group::Wheels, Group::Detail, Group::Equalizer, Group::Treat];
+    if c.effects.iter().any(|e| e.on) || c.clean_voice || c.pitch != 0.0 || looks.iter().any(|g| c.props.any(*g)) {
         sign("fx", ink, dark);
     }
     if !c.plain_speed() {

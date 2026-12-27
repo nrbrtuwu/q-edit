@@ -67,8 +67,15 @@ fn main() {
         if art.is_empty() && !info.audio.is_empty() {
             let speed = 1f64.to_bits();
             let path = file.clone().into();
-            let key =
-                PcmKey { path, stream: 0, speed, keep_pitch: true, reversed: false, clean_voice: false };
+            let key = PcmKey {
+                path,
+                stream: 0,
+                speed,
+                keep_pitch: true,
+                reversed: false,
+                clean_voice: false,
+                pitch: 0,
+            };
             let dir = std::env::temp_dir().join(format!("qedit-speed-{}", std::process::id()));
             let (store, t) = (PcmStore::at(dir.clone()), Instant::now());
             let sound = store.get(&key);

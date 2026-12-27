@@ -143,7 +143,7 @@ pub fn paste_attributes(p: &mut Project, from: &Clip, targets: &[ClipId], which:
             (video && which.crop, &[Group::Crop]),
             (video && which.composite, &[Group::Composite]),
             (video && which.color, &[Group::Color, Group::Wheels, Group::Detail]),
-            (!video && which.sound, &[Group::Sound, Group::Equalizer]),
+            (!video && which.sound, &[Group::Sound, Group::Equalizer, Group::Treat]),
             (video && which.motion, &[Group::Motion]),
         ];
         for (_, groups) in groups.iter().filter(|g| g.0) {
@@ -176,7 +176,7 @@ pub fn paste_attributes(p: &mut Project, from: &Clip, targets: &[ClipId], which:
             clip.masks.iter_mut().for_each(|m| m.shift_keys(shift));
         }
         if !video && which.sound {
-            clip.clean_voice = from.clean_voice;
+            (clip.clean_voice, clip.pitch) = (from.clean_voice, from.pitch);
         }
         if which.fades {
             (clip.fade_in, clip.fade_out) = (from.fade_in, from.fade_out);

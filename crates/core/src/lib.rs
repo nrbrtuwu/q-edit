@@ -16,6 +16,7 @@ pub mod ramp;
 pub mod subtitles;
 pub mod templates;
 pub mod time;
+pub mod treat;
 
 pub use beats::*;
 pub use effects::*;
@@ -25,3 +26,4 @@ pub use model::*;
 pub use props::*;
 pub use ramp::*;
 pub use time::*;
+pub use treat::*;

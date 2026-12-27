@@ -29,7 +29,7 @@ fn expand(path: &Path, folders: &mut Vec<String>, out: &mut Vec<Wanted>) {
 }
 
 /// The bin with this name in `parent`, made if there is none.
-fn bin(p: &mut Project, parent: Option<BinId>, name: &str) -> BinId {
+pub(crate) fn bin(p: &mut Project, parent: Option<BinId>, name: &str) -> BinId {
     if let Some(b) = p.bins.iter().find(|b| b.parent == parent && b.name == name) {
         return b.id;
     }

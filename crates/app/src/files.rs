@@ -22,6 +22,14 @@ pub(crate) fn probe(path: &Path) -> Option<(MediaKind, MediaInfo)> {
     qedit_media::probe(path).map_err(|e| log::warn!("{e:#}")).ok()
 }
 
+type Opened = (qedit_core::Project, Vec<String>);
+
+/// Makes the sound effects a project uses, if it comes from another PC.
+pub(crate) fn with_sounds((mut p, notes): Opened) -> Opened {
+    qedit_audio::sounds::restore(&mut p, &qedit_audio::sounds::folder());
+    (p, notes)
+}
+
 fn is_old(json: &[u8]) -> bool {
     let json = json.strip_prefix(b"\xef\xbb\xbf").unwrap_or(json);
     serde_json::from_slice::<serde_json::Value>(json)
@@ -174,7 +182,7 @@ impl App {
                 };
                 // recovered work and templates have no file yet
                 let unsaved = old || template || path.starts_with(paths::recovery_dir());
-                found.map(|r| (r, old, unsaved))
+                found.map(|r| (with_sounds(r), old, unsaved))
             },
             move |app, r| match r {
                 Ok(((p, notes), old, unsaved)) => {
@@ -227,7 +235,7 @@ impl App {
     /// Shows a kept older version of a project; saving puts it in the place of the newer one.
     fn open_earlier(&mut self, project: PathBuf, version: PathBuf) {
         self.jobs.quietly(
-            move |_| Ok((file::open(&version, &probe)?.0, project)),
+            move |_| Ok((with_sounds(file::open(&version, &probe)?).0, project)),
             |app, r| match r {
                 Ok((p, project)) => {
                     app.set_project(p, Some(project.clone()));

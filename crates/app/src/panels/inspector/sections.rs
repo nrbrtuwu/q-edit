@@ -2,6 +2,7 @@
 use super::keys::{self, Num};
 use super::{caption, ramp, source_at};
 use crate::App;
+use crate::dialogs::treat;
 use crate::icons::Icon;
 use crate::panels::timeline::change_transition;
 use crate::panels::timeline::pace::{EASES, PACES, pace};
@@ -10,9 +11,8 @@ use crate::theme::{self, theme};
 use crate::widgets as w;
 use egui::{Pos2, Sense, Shape, Stroke, Ui, pos2, vec2};
 use qedit_core::{
-    Backdrop, Between, Blend, BlurOf, Clip, ClipId, Color, Ease, Group, HideStyle, MediaKind, Meta, Project, Prop, Source, Time,
-    TrackKind, Transition,
-    TransitionKind, Unit, edit,
+    Backdrop, Between, Blend, BlurOf, Clip, ClipId, Color, Ease, Group, HideStyle, MediaKind, Meta, Project, Prop, Source, TREATMENTS,
+    Time, TrackKind, Transition, TransitionKind, Unit, edit, treatment_of,
 };
 
 fn clips(app: &App, ids: &[ClipId]) -> Vec<Clip> {
@@ -582,11 +582,66 @@ fn curve(ui: &mut Ui, low: f64, mid: f64, high: f64) {
     p.add(Shape::line(points, Stroke::new(1.5, t.accent)));
 }
 
+/// Slowed + reverb, muffled, phone and so on: everything set at once.
+fn style(app: &mut App, ui: &mut Ui, ids: &[ClipId], lead: &Clip) {
+    let is = treatment_of(lead);
+    w::Row::new("Style").changed(is != Some(0)).show(ui, |ui| {
+        let text = is.map_or("My own", |i| TREATMENTS[i].name);
+        let name = |i: usize| TREATMENTS[i].name.to_owned();
+        if let Some(i) = w::Combo::new(text).name("Sound style").show(ui, is, TREATMENTS.len(), name) {
+            treat::apply(app, ids, i);
+        }
+    });
+}
+
+/// The numbers behind the styles.
+fn tone(app: &mut App, ui: &mut Ui, ids: &[ClipId], lead: &Clip) {
+    use Prop::*;
+    let all = [Muffle, Thin, Bass, Reverb, Room, Echo, EchoTime, EchoBack];
+    let changed = lead.pitch != 0.0 || lead.props.any(Group::Treat);
+    let mut s = w::Section::new("Tone, reverb and echo").changed(changed);
+    if !changed {
+        s = s.closed();
+    }
+    let out = s.show(ui, |ui| {
+        let mut pitch = lead.pitch;
+        let meta = Meta { unit: Unit::Semitones, step: 1.0, decimals: 1, ..w::number(0.0, -12.0, 12.0) };
+        w::Row::new("Pitch").changed(pitch != 0.0).show(ui, |ui| {
+            let e = w::slider(ui, &mut pitch, &meta);
+            drag_each(app, &e, ids, "Change pitch", |c| c.pitch = pitch);
+        });
+        rows(app, ui, ids, &[Muffle, Thin, Bass, Reverb]);
+        if !lead.props.is_default(Reverb) {
+            rows(app, ui, ids, &[Room]);
+        }
+        rows(app, ui, ids, &[Echo]);
+        if !lead.props.is_default(Echo) {
+            rows(app, ui, ids, &[EchoTime, EchoBack]);
+        }
+        w::row(ui, "", |ui| {
+            let b = w::Btn::new("Muffled until the playhead").quiet().small().icon(Icon::Curve).show(ui);
+            if w::tip(b, "Muffled until the playhead", "", "Put the playhead on the drop: muffled before, clear after.").clicked() {
+                treat::clear_here(app, ids);
+            }
+        });
+    });
+    if out.reset {
+        each(app, ids, "Reset tone, reverb and echo", |c| {
+            c.pitch = 0.0;
+            all.iter().for_each(|p| c.props.reset(*p));
+        });
+    }
+}
+
 /// The audio page.
 pub(super) fn audio(app: &mut App, ui: &mut Ui, ids: &[ClipId]) {
     use Prop::*;
     let Some(lead) = clips(app, ids).into_iter().next() else { return };
-    section(app, ui, "Sound", ids, &[Gain, Pan], false, |app, ui| rows(app, ui, ids, &[Gain, Pan]));
+    section(app, ui, "Sound", ids, &[Gain, Pan], false, |app, ui| {
+        rows(app, ui, ids, &[Gain, Pan]);
+        style(app, ui, ids, &lead);
+    });
+    tone(app, ui, ids, &lead);
     let eq = [EqLow, EqMid, EqHigh];
     section(app, ui, "Equaliser", ids, &eq, !lead.props.any(Group::Equalizer), |app, ui| {
         let at = source_at(app, &lead);

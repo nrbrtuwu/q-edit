@@ -79,6 +79,7 @@ it with everything it started; none of that waits.
   `Encoder::args`, `audio_args`, `Container` know what FFmpeg wants to hear.
 - `make_proxy(media, progress, cancel)`: small copies of key pictures only. `cache_size`, `limit_cache`, `clear_cache`.
 - `whisper` (captions), `loudness` and `silence` analysis.
+- `shots` compares the pictures of a clip, very small, and says where a new shot starts.
 - `beats`: tempo, beats, bass hits and drops of a song, and `lively`, where in a video the most happens. Both are cached.
   Beats are kept in `Media.beats`; `core::edit` has what is done with them: `beat_times`, `add_hits`, `speed_on_beats`,
   `cut_to_beat`. A new kind of hit is a line in `HITS` (core/src/edit/hits.rs) and a command in app/src/dialogs/beats.rs.
@@ -109,6 +110,12 @@ it with everything it started; none of that waits.
   equalizer, track volume, solo, ducking, a limiter on the sum. Same result whether for the sound card or a file.
 - `Output`: the sound card (cpal). Its clock is the playback clock. `Recorder`: microphone to WAV.
 - `Meters`: peak and RMS for every track and the sum.
+
+- `treat.rs`: muffled, thin, bass boost, echo and reverb of a clip (the props of `Group::Treat`). Echo and reverb go on after
+  the clip's end; after a jump they are run over what came before, so that it sounds the same wherever playing starts.
+  The pitch is changed by FFmpeg (`PcmKey::pitch`). Ready-made styles are in `core/treat.rs`.
+- `sounds.rs`: sound effects that are calculated. Projects use them as WAV files in the user folder, which are made again
+  when they are missing. Never change the `id` of one.
 
 ## crates/engine
 

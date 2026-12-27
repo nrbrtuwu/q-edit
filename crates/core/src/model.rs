@@ -385,6 +385,9 @@ pub struct Clip {
     /// Sound: hum, hiss and noise between the words are taken out.
     #[serde(default, skip_serializing_if = "is_default")]
     pub clean_voice: bool,
+    /// Sound: how many semitones higher or lower it is, without getting shorter or longer.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub pitch: f64,
     /// From a template: always as long as the other clips together.
     #[serde(default, skip_serializing_if = "is_default")]
     pub fill: bool,
@@ -729,6 +732,7 @@ impl Clip {
             trans_in: None,
             trans_out: None,
             clean_voice: false,
+            pitch: 0.0,
             fill: false,
         }
     }
