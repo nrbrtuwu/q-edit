@@ -216,6 +216,12 @@ icons! {
     Inspector "inspector"
     Minimize "minimize"
     Maximize "maximize"
+    Beat "beat"
+    BeatCut "beat-cut"
+    Hit "hit"
+    MaskBox "mask-box"
+    Follow "follow"
+    TextBehind "text-behind"
 }
 
 impl Icon {

@@ -15,7 +15,11 @@ pub fn set_speed(p: &mut Project, ids: &[ClipId], speed: f64, keep_pitch: bool, 
 
 /// Clips that `f` makes slower than normal get their pictures in between made in this way, if nothing else was chosen.
 pub fn smooth_when_slowed(p: &mut Project, ids: &[ClipId], way: Between, f: impl FnOnce(&mut Project)) {
-    let slow = |c: &Clip| c.speed < 1.0 && c.speed.is_finite();
+    // also if only a part of its curve is slow
+    let slow = |c: &Clip| match &c.ramp[..] {
+        [] => c.speed < 1.0,
+        r => r.iter().any(|k| k.speed * c.speed < 1.0),
+    };
     let before: Vec<ClipId> =
         ids.iter().copied().filter(|&i| p.seq().clip(i).is_some_and(|c| !slow(c))).collect();
     f(p);

@@ -3,6 +3,7 @@ use super::art::{Sound, Supply, Textures};
 use super::mouse::{Hit, Part};
 use super::view::{Map, Row};
 use crate::icons::Icon;
+use crate::panels::inspector::ramp::level;
 use crate::selection::Edge;
 use crate::settings::{self, ClipColor, Thumbs, Wave};
 use crate::theme::{self, Theme};
@@ -41,18 +42,18 @@ impl Facts {
     pub fn of(p: &Project, revision: u64) -> Facts {
         let seq = p.seq();
         // when the file would start on the timeline: the same for a picture and its sound
-        let origin = |c: &Clip| seq.fps.frame(seq.fps.round(c.start - c.offset.scale(1.0 / c.speed)));
+        let origin = |c: &Clip| seq.fps.frame(seq.fps.round(c.start - c.timeline_len(Time::ZERO, c.offset)));
         let mut pictures = HashMap::new();
         for c in seq.video.iter().flat_map(|t| &t.clips) {
             if let (Some(l), Some(m), false) = (c.link, c.media(), c.reversed) {
-                pictures.entry((l, m)).or_insert((origin(c), c.speed));
+                pictures.entry((l, m)).or_insert((origin(c), c));
             }
         }
         let mut shifted = HashMap::new();
         for c in seq.audio.iter().flat_map(|t| &t.clips) {
             if let (Some(l), Some(m), false) = (c.link, c.media(), c.reversed)
-                && let Some(&(at, speed)) = pictures.get(&(l, m))
-                && speed == c.speed
+                && let Some(&(at, picture)) = pictures.get(&(l, m))
+                && (picture.speed, &picture.ramp) == (c.speed, &c.ramp)
                 && (origin(c) - at).abs() > 1
             {
                 shifted.insert(c.id, origin(c) - at);
@@ -239,6 +240,10 @@ pub(super) fn draw(cx: &Cx, paint: &Painter, textures: &mut Textures, row: &Row,
     if !audio && row.height >= 44.0 {
         keyframes(cx, paint, c, content);
     }
+    if has_speed_line(c, row.track.kind, content) {
+        let on_it = matches!(cx.hover, Some(Hit::Clip { part: Part::Speed | Part::SpeedPoint(_), .. }));
+        speed_line(cx, paint, c, content, hover && on_it, hover || selected);
+    }
     fades(cx, paint, c, r, content, hover || selected);
     if ghost {
         let line = Stroke::new(1.5, t.accent);
@@ -330,9 +335,10 @@ fn strip(cx: &Cx, paint: &Painter, c: &Clip, p: Parts, seen: Rect, ink: Color32,
     if c.effects.iter().any(|e| e.on) || c.clean_voice || looks.iter().any(|g| c.props.any(*g)) {
         sign("fx", ink, dark);
     }
-    if c.speed != 1.0 || c.reversed {
+    if !c.plain_speed() {
         let back = if c.reversed { "−" } else { "" };
-        sign(&format!("{back}{:.0}%", c.speed * 100.0), ink, dark);
+        let about = if c.ramp.is_empty() { "" } else { "~" };
+        sign(&format!("{about}{back}{:.0}%", c.mean_speed() * 100.0), ink, dark);
     }
     let icon = match &c.source {
         Source::Media { .. } => media.filter(|m| m.kind == MediaKind::Image).map(|_| Icon::Image),
@@ -406,7 +412,7 @@ fn film(cx: &Cx, paint: &Painter, textures: &mut Textures, c: &Clip, media: &Med
     if body.width() < 8.0 {
         return;
     }
-    let covers = m.span(width).scale(c.speed);
+    let covers = m.span(width).scale(c.mean_speed());
     let step = thumb_step(covers, m.fps);
     let still = media.kind == MediaKind::Image;
     let (first, last) = (c.source_time(c.start), c.source_time(c.end() - m.fps.frame_dur()));
@@ -476,9 +482,37 @@ fn sound(
         let color = theme::mix(fill, t.text, if on { k } else { k * 0.4 });
         wave(cx, paint, c, area.shrink2(vec2(0.0, 1.0)), s.as_ref(), color);
     }
+    if cx.s.beats {
+        beats(cx, paint, c, area);
+    }
     if !low && r.width() > 12.0 {
         let hot = hover && matches!(cx.hover, Some(Hit::Clip { part: Part::Volume | Part::Key(_), .. }));
         volume(cx, paint, c, area, hot, on);
+    }
+}
+
+/// A tick for every beat, longer for strong ones and for those that begin a bar. Where there is no room for all of them,
+/// only the bars.
+fn beats(cx: &Cx, paint: &Painter, c: &Clip, area: Rect) {
+    let (Some(b), m) = (edit::known_beats(cx.p, c), cx.m) else { return };
+    let apart = (60.0 / b.bpm.max(1.0) / c.mean_speed().max(1e-3) * m.view.zoom) as f32;
+    let step = match apart {
+        a if a >= 6.0 => 1,
+        a if a * 4.0 >= 6.0 => 4,
+        _ => return,
+    };
+    let color = cx.t.text;
+    for (i, beat) in b.beats.iter().enumerate().filter(|(i, _)| b.place(*i) % step == 0) {
+        let t = c.timeline_time(beat.t);
+        let x = m.x(t);
+        if !c.covers(t) || x < m.lanes.left() - 1.0 || x > m.lanes.right() + 1.0 {
+            continue;
+        }
+        let long = if b.strong(i) && step == 1 { 0.42 } else { 0.2 };
+        let h = (area.height() * long).clamp(3.0, 18.0);
+        let x = (x * m.ppp).round() / m.ppp + 0.5 / m.ppp;
+        let stroke = egui::Stroke::new(1.0, color.gamma_multiply(if long > 0.3 { 0.9 } else { 0.5 }));
+        paint.vline(x, area.top()..=area.top() + h, stroke);
     }
 }
 
@@ -508,9 +542,18 @@ fn wave(cx: &Cx, paint: &Painter, c: &Clip, area: Rect, s: &dyn Sound, color: Co
     let mut mesh = Mesh::default();
     mesh.reserve_vertices(n as usize * 8);
     mesh.reserve_triangles(n as usize * 4);
-    let step = px as f64 / m.view.zoom * c.speed * if c.reversed { -1.0 } else { 1.0 };
     let mut peaks = vec![Peak::default(); n as usize];
-    s.columns(c.source_time(m.time(from)).secs(), step, &mut peaks);
+    if c.ramp.is_empty() {
+        let step = px as f64 / m.view.zoom * c.speed * if c.reversed { -1.0 } else { 1.0 };
+        s.columns(c.source_time(m.time(from)).secs(), step, &mut peaks);
+    } else {
+        // the speed changes: short pieces, each with its own
+        let at = |i: usize| c.source_time(m.time(from + i as f32 * px)).secs();
+        for (k, part) in peaks.chunks_mut(8).enumerate() {
+            let (a, b) = (at(k * 8), at(k * 8 + part.len()));
+            s.columns(a, (b - a) / part.len() as f64, part);
+        }
+    }
     for (i, p) in peaks.iter().enumerate() {
         let x = from + i as f32 * px;
         let at = m.time(x + px);
@@ -553,12 +596,56 @@ fn volume(cx: &Cx, paint: &Painter, c: &Clip, body: Rect, hot: bool, on: bool) {
     }
 }
 
+/// The place of a speed on a clip's body.
+pub(super) fn speed_y(body: Rect, speed: f64) -> f32 {
+    egui::lerp(body.bottom() - 4.0..=body.top() + 4.0, level(speed))
+}
+
+/// Whether a clip shows its speed curve: only those that have one, and pictures rather than their sound.
+pub(super) fn has_speed_line(c: &Clip, kind: TrackKind, body: Rect) -> bool {
+    kind == TrackKind::Video && !c.ramp.is_empty() && body.height() >= 22.0 && body.width() > 12.0
+}
+
+/// The points of the speed curve that lie within the clip, with their numbers.
+pub(super) fn speed_points<'a>(m: &'a Map, c: &'a Clip, body: Rect) -> impl Iterator<Item = (usize, Pos2)> + 'a {
+    let within = move |k: &(usize, &SpeedPoint)| (c.offset..=c.source_end()).contains(&k.1.at);
+    let place = move |k: &SpeedPoint| pos2(m.x(c.timeline_time(k.at)), speed_y(body, k.speed * c.speed));
+    c.ramp.iter().enumerate().filter(within).map(move |(i, k)| (i, place(k)))
+}
+
+/// How fast the clip goes where, as a line over its pictures.
+fn speed_line(cx: &Cx, paint: &Painter, c: &Clip, body: Rect, hot: bool, handles: bool) {
+    let (t, m) = (cx.t, cx.m);
+    let (from, to) = (body.left().max(m.lanes.left()), body.right().min(m.lanes.right()));
+    if to <= from {
+        return;
+    }
+    let normal = speed_y(body, 1.0);
+    paint.hline(from..=to, normal, Stroke::new(1.0, t.text.gamma_multiply(0.22)));
+    let n = ((to - from) / 2.0).ceil().max(1.0) as i32;
+    let warp = c.warp();
+    let point = |i: i32| {
+        let x = egui::lerp(from..=to, i as f32 / n as f32);
+        pos2(x, speed_y(body, warp.speed(c.source_time(m.time(x)).0 as f64)))
+    };
+    let line: Vec<Pos2> = (0..=n).map(point).collect();
+    // dark below it, so that it can be seen on every picture
+    paint.add(Shape::line(line.clone(), Stroke::new(if hot { 4.5 } else { 3.5 }, t.window.gamma_multiply(0.65))));
+    paint.add(Shape::line(line, Stroke::new(if hot { 2.25 } else { 1.5 }, t.text)));
+    for (_, at) in speed_points(m, c, body).filter(|k| handles && body.x_range().contains(k.1.x)) {
+        paint.circle(at, 4.0, t.text, Stroke::new(1.5, t.window));
+    }
+}
+
 /// Small diamonds along the bottom for everything that changes over time.
 fn keyframes(cx: &Cx, paint: &Painter, c: &Clip, body: Rect) {
     let props = c.props.0.values().flat_map(|p| &p.keys);
     let effects = c.effects.iter().flat_map(|e| &e.params).flat_map(|p| &p.keys);
     let mut last = f32::MIN;
-    let mut places: Vec<f32> = props.chain(effects).map(|k| cx.m.x(c.timeline_time(k.t))).collect();
+    let mut places: Vec<f32> = {
+        let masks = c.masks.iter().flat_map(|m| m.key_times());
+        props.chain(effects).map(|k| k.t).chain(masks).map(|t| cx.m.x(c.timeline_time(t))).collect()
+    };
     places.sort_by(f32::total_cmp);
     for x in places {
         if x - last >= 1.0 && body.x_range().contains(x) {

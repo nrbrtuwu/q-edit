@@ -41,6 +41,9 @@ with names, ranges and defaults; keyframes), `effects.rs` (table of effects), `h
 
 - Clips lie in `Track::clips`, sorted, never overlapping. A clip on a video track is a picture, on an audio track a sound;
   a video file's picture and sound are two clips with the same `link`.
+- A clip's speed can change (`Clip::ramp`, `ramp.rs`). Between timeline and source only `source_time`, `timeline_time`,
+  `source_after`, `timeline_len`, `source_end` and `speed_at` are right; never multiply by `Clip::speed`, which is a factor on
+  top. The speed changes evenly over timeline time, so that both directions are plain formulas.
 - Keyframes and word times are in the clip's **source time**, so they stay with the content when it is moved, trimmed,
   split or sped up. `Clip::get(prop, t)` takes timeline time and does the conversion.
 - `Zoom` 100 % means fitted into the frame. `PosY` counts upwards.
@@ -49,6 +52,10 @@ with names, ranges and defaults; keyframes), `effects.rs` (table of effects), `h
   Locked tracks are never changed. Ripple edits move all unlocked tracks and markers together.
 - `file.rs`: `.qedit` project files (JSON of `Project`); `legacy.rs`: import of versions 1.x and 2.x; `templates.rs`;
   `autosave.rs`: recovery and backups; `subtitles.rs`: .srt / .vtt; `captions.rs`: words to captions, text styles.
+
+- `mask.rs`: masks on clips (`Clip.masks`): rectangle, ellipse or a path, with numbers and paths that can have keyframes. They
+  live in the clip's own picture, so they move with it. `Clip.mask_effects`: they don't cut, they say where colours and
+  effects work. `edit::add_mask`, `edit::text_behind`.
 
 ## crates/media
 
@@ -72,6 +79,9 @@ it with everything it started; none of that waits.
   `Encoder::args`, `audio_args`, `Container` know what FFmpeg wants to hear.
 - `make_proxy(media, progress, cancel)`: small copies of key pictures only. `cache_size`, `limit_cache`, `clear_cache`.
 - `whisper` (captions), `loudness` and `silence` analysis.
+- `beats`: tempo, beats, bass hits and drops of a song, and `lively`, where in a video the most happens. Both are cached.
+  Beats are kept in `Media.beats`; `core::edit` has what is done with them: `beat_times`, `add_hits`, `speed_on_beats`,
+  `cut_to_beat`. A new kind of hit is a line in `HITS` (core/src/edit/hits.rs) and a command in app/src/dialogs/beats.rs.
 
 ## crates/render
 
@@ -88,6 +98,10 @@ it with everything it started; none of that waits.
   `cargo run --release -p qedit-render --example between` compares with real pictures and measures the time.
 - `Readback`: finished frames back to memory as NV12, several in flight, for the encoder.
 - `Scopes`: waveform, parade, vectorscope and histogram of a texture.
+
+- Masks (renderer/mask.rs) are drawn small by the processor, kept as long as they don't change, and softened and applied on the
+  graphics card before the effects, so that shadows and glow go around what is cut out. `clip_space` is the way between the
+  frame and a clip's own picture.
 
 ## crates/audio
 
@@ -119,6 +133,8 @@ it with everything it started; none of that waits.
     the `Mixer` through a named pipe (`media::SideInput`). If an encoder fails, the next one that works takes over.
   - `presets()` and `Settings` say what can be chosen; `Settings::frame / fps / estimate / encoders` what comes of it.
   - `still(...)`, `Stills`: single pictures exactly as exported, in the background for the export page.
+
+- `follow::follow(&Follow, ..)`: finds out how something moves through a file, for masks and what is attached to them.
 
 ## crates/app
 

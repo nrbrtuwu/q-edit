@@ -72,6 +72,10 @@ impl Editor {
             self.revision += 1;
         }
     }
+    /// The project as it was at begin(), while a step is open.
+    pub fn before(&self) -> Option<&Project> {
+        self.open.as_ref().map(|s| &*s.project)
+    }
     pub fn end(&mut self) {
         if let Some(s) = self.open.take()
             && s.project != self.project

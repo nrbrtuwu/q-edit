@@ -1,4 +1,6 @@
 //! Draws a [`Scene`].
+mod mask;
+
 use crate::effects::{Numbers, Shape, is_outer, reach};
 use crate::flow::Flows;
 use crate::geometry::{Motion, Place};
@@ -37,6 +39,8 @@ pub struct Renderer {
 pub(crate) enum Key {
     Frame(u64),
     Text(u64),
+    /// The shape of a mask, by what it is made of.
+    Mask(u64),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -45,6 +49,8 @@ pub(crate) enum Form {
     /// Alpha still to be multiplied in.
     Straight,
     Premultiplied,
+    /// One channel: how much of a pixel a shape covers.
+    Cover,
 }
 
 /// A frame or text on the graphics card.
@@ -578,6 +584,11 @@ impl Renderer {
             self.over(&c, l.opacity, to);
             return self.work.give(c);
         }
+        if !l.masks.is_empty()
+            && (l.mask_effects || matches!(l.content, Content::Adjustment | Content::Hide { .. }))
+        {
+            return self.limited(l, to, below, cx);
+        }
         match l.content {
             Content::Adjustment => return self.adjustment(l, to, below, cx),
             Content::Hide { style, ellipse, color, strength } => {
@@ -602,7 +613,7 @@ impl Renderer {
     fn paint(&mut self, l: &Layer, src: &Src, spot: &Spot, to: &mut Canvas, unit: f64) {
         let shown = Edge::new(&l.mask, src.area, spot);
         let seen = spot.visible(to);
-        if l.effects.is_empty() && l.grade.get(Prop::Sharpen) == 0.0 {
+        if l.effects.is_empty() && l.grade.get(Prop::Sharpen) == 0.0 && l.masks.is_empty() {
             let rect = shown.area.grow(1.0).clip(seen.grow(1.0));
             if !rect.empty() {
                 let mut d = Draw::new(to, spot, rect, unit);
@@ -703,6 +714,15 @@ impl Renderer {
             d.edge(&Edge::hard(src.area));
         }
         self.work.pass(Pipe::Draw, &mut c, &src.refs(), &d);
+        if !l.masks.is_empty() {
+            let one = |spot: f64, scale: f64| spot / (unit * scale).max(1e-9);
+            let size = if src.open {
+                (one(spot.w, l.motion.scale.0), one(spot.h, l.motion.scale.1))
+            } else {
+                l.size
+            };
+            c = self.cut(c, l, spot, size, k);
+        }
 
         let keyed = |f: &crate::Fx| matches!(f.kind, EffectKind::ChromaKey | EffectKind::LumaKey);
         let mut shape = Shape { edge: shown.area, round: shown.round, alpha: false, turn: l.motion.turn };
@@ -726,7 +746,7 @@ impl Renderer {
         let mut edge = (!src.open || l.mask != Mask::default()).then_some(shown);
         if l.effects.iter().any(|f| is_outer(f.kind)) {
             // these go around what is left after cropping
-            shape.alpha = src.open || l.effects.iter().any(keyed);
+            shape.alpha = src.open || !l.masks.is_empty() || l.effects.iter().any(keyed);
             let inner = Src::canvas(&c, k);
             let region = edge.map_or(inner.area, |e| e.area).grow(far).clip(seen.grow(far));
             let Some((mut cut, k)) = self.region(region, spot, to, unit, true) else {
@@ -1077,6 +1097,7 @@ impl Renderer {
                 fill(queue, &u.textures[2], cr, cw);
             }
             Form::Premultiplied => fill(queue, &u.textures[0], data, w * 4),
+            Form::Cover => fill(queue, &u.textures[0], data, w),
             Form::Straight => {
                 let usage = TextureUsages::COPY_DST | TextureUsages::TEXTURE_BINDING;
                 let raw = texture_2d(&self.work.gpu.device, w, h, TextureFormat::Rgba8Unorm, usage);
@@ -1094,6 +1115,7 @@ impl Renderer {
         let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
         let (planes, format) = match form {
             Form::Yuv => (vec![(w, h), (cw, ch), (cw, ch)], TextureFormat::R8Unorm),
+            Form::Cover => (vec![(w, h)], TextureFormat::R8Unorm),
             _ => (vec![(w, h)], TextureFormat::Rgba8Unorm),
         };
         let mut usage = TextureUsages::COPY_DST | TextureUsages::TEXTURE_BINDING;

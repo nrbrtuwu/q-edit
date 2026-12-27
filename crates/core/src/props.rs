@@ -43,6 +43,8 @@ pub enum Group {
     Equalizer,
     HideBox,
     Motion,
+    /// Of a mask, not of the clip: see mask.rs.
+    Mask,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -127,6 +129,16 @@ props! {
     Strength HideBox "Strength" Percent = 50.0, 1.0..100.0, slider 1.0..100.0, step 1.0, 0;
     // how long the shutter is open, in % of a frame of the timeline
     MotionBlur Motion "Motion blur" Percent = 0.0, 0.0..400.0, slider 0.0..200.0, step 5.0, 0;
+    // of a mask: place and size in % of the picture, from its middle, y up; a path at 100 % is as it was drawn
+    MaskX Mask "Position X" Percent = 0.0, -500.0..500.0, slider -50.0..50.0, step 0.1, 1;
+    MaskY Mask "Position Y" Percent = 0.0, -500.0..500.0, slider -50.0..50.0, step 0.1, 1;
+    MaskW Mask "Width" Percent = 100.0, 0.1..2000.0, slider 1.0..200.0, step 0.5, 1;
+    MaskH Mask "Height" Percent = 100.0, 0.1..2000.0, slider 1.0..200.0, step 0.5, 1;
+    MaskTurn Mask "Rotation" Degrees = 0.0, -3600.0..3600.0, slider -180.0..180.0, step 0.5, 1;
+    MaskRound Mask "Round corners" Percent = 0.0, 0.0..100.0, slider 0.0..100.0, step 1.0, 0;
+    MaskFeather Mask "Feather" Px = 0.0, 0.0..2000.0, slider 0.0..200.0, step 1.0, 1;
+    MaskExpand Mask "Expand" Px = 0.0, -2000.0..2000.0, slider -100.0..100.0, step 1.0, 1;
+    MaskOpacity Mask "Opacity" Percent = 100.0, 0.0..100.0, slider 0.0..100.0, step 1.0, 0;
 }
 
 impl Prop {

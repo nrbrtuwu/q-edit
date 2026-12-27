@@ -60,6 +60,7 @@ fn put(p: &mut Project, track: usize, name: &str, start: f64, dur: f64) -> ClipI
         mark_in: None,
         mark_out: None,
         proxy: None,
+        beats: None,
         offline: false,
     });
     let clip = ClipId(p.new_id());

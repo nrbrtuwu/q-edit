@@ -1,5 +1,5 @@
 //! What a project consists of. Times are ticks on the timeline unless said otherwise.
-use crate::{Ease, Effect, Fps, Prop, Props, SpeedPoint, Time, Warp};
+use crate::{Beats, Ease, Effect, Fps, Mask, Prop, Props, SpeedPoint, Time, Warp};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -10,7 +10,7 @@ macro_rules! ids {
         pub struct $name(pub u64);
     )*};
 }
-ids!(MediaId BinId SeqId TrackId ClipId LinkId MarkerId);
+ids!(MediaId BinId SeqId TrackId ClipId LinkId MarkerId MaskId);
 
 /// Written as "#rrggbb" or "#rrggbbaa".
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -132,6 +132,9 @@ pub struct Media {
     /// Small, quick to decode copy for the preview.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy: Option<PathBuf>,
+    /// Where the beats of its sound are, once somebody has looked for them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beats: Option<Beats>,
     /// The file is missing; found out on loading, not saved.
     #[serde(skip)]
     pub offline: bool,
@@ -361,6 +364,12 @@ pub struct Clip {
     pub backdrop: Backdrop,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub effects: Vec<Effect>,
+    /// Shapes that say which part of the picture is seen, the first one first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub masks: Vec<Mask>,
+    /// They cut nothing away: they say where the clip's colours and effects work.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub mask_effects: bool,
     /// Fades of picture or sound at the clip's ends, on top of everything else.
     #[serde(default, skip_serializing_if = "is_default")]
     pub fade_in: Time,
@@ -606,6 +615,9 @@ pub struct Text {
     pub highlight_box: bool,
     pub anim_in: TextAnim,
     pub anim_out: TextAnim,
+    /// How fast it comes and goes, in %. Words that follow speech keep to it.
+    pub in_speed: f64,
+    pub out_speed: f64,
 }
 
 impl Default for Text {
@@ -635,6 +647,8 @@ impl Default for Text {
             highlight_box: false,
             anim_in: TextAnim::None,
             anim_out: TextAnim::None,
+            in_speed: 100.0,
+            out_speed: 100.0,
         }
     }
 }
@@ -708,6 +722,8 @@ impl Clip {
             blend: Blend::Normal,
             backdrop: Backdrop::None,
             effects: vec![],
+            masks: vec![],
+            mask_effects: false,
             fade_in: Time::ZERO,
             fade_out: Time::ZERO,
             trans_in: None,
@@ -799,6 +815,12 @@ impl Clip {
             Source::Text(t) => Some(t),
             _ => None,
         }
+    }
+    pub fn mask(&self, id: MaskId) -> Option<&Mask> {
+        self.masks.iter().find(|m| m.id == id)
+    }
+    pub fn mask_mut(&mut self, id: MaskId) -> Option<&mut Mask> {
+        self.masks.iter_mut().find(|m| m.id == id)
     }
     pub fn is_caption(&self) -> bool {
         self.text().is_some_and(|t| t.caption)

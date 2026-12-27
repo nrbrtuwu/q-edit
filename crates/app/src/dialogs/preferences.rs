@@ -182,6 +182,8 @@ pub fn items() -> Vec<Item> {
                 ("snap_playhead", "Snap to the playhead", Check),
                 ("snap_markers", "Snap to markers", Check),
                 ("snap_marks", "Snap to in and out", Check),
+                ("snap_beats", "Snap to beats", Check),
+                ("beats", "Beats on clips", Check),
             ],
         ),
         (
@@ -207,6 +209,8 @@ pub fn items() -> Vec<Item> {
                 ("marker_number", "Number new markers", Check),
                 ("marker_ask", "Name new markers at once", Check),
                 ("smooth_slow", "New slow motion", pick(&qedit_core::Between::ALL)),
+                ("hit_strength", "Strength of hits", Number(10.0, 200.0, 0, "%")),
+                ("hit_length", "Length of hits", Number(0.05, 3.0, 2, "s")),
             ],
         ),
         (

@@ -74,6 +74,7 @@ impl Stage {
             mark_in: None,
             mark_out: None,
             proxy: None,
+            beats: None,
             offline: false,
         });
         self.frames.insert(id, Arc::new(frame));

@@ -214,6 +214,10 @@ settings! {
         snap_clips: bool = true;
         /// Snap to the in and out marks.
         snap_marks: bool = true;
+        /// Snap to the beats of music.
+        snap_beats: bool = true;
+        /// Show the beats of music on its clips, once they were looked for.
+        beats: bool = true;
         /// Selecting a video also selects its sound, and the other way round.
         linked: bool = true;
         /// A click on an empty place also moves the playhead there.
@@ -272,6 +276,10 @@ settings! {
         /// What clips get when you make them slower than normal. Blend fades from picture to picture, optical flow follows
         /// what moves. It can be changed for each clip in the inspector.
         smooth_slow: Between = Between::Nearest;
+        /// How strong a hit on a beat is, in %.
+        hit_strength: f64 = 100.0;
+        /// Seconds until a hit is over.
+        hit_length: f64 = 0.4;
     }
     /// The preview.
     playback Playback {

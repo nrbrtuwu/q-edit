@@ -267,7 +267,7 @@ fn entry<'a>(files: &'a mut HashMap<PathBuf, Entry>, media: &Media) -> &'a mut E
 }
 
 /// Name of a file's things in the cache; another one as soon as the file changes.
-fn name(media: &Media) -> String {
+pub(crate) fn name(media: &Media) -> String {
     let mut h = DefaultHasher::new();
     (1u32, &media.path, media.info.bytes, media.info.modified).hash(&mut h);
     format!("{:016x}", h.finish())
@@ -824,13 +824,13 @@ fn read_wave(file: &Path) -> Option<Peaks> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::probe;
     use crate::testing::*;
     use qedit_core::MediaId;
 
-    fn media(path: &Path) -> Media {
+    pub(crate) fn media(path: &Path) -> Media {
         let (kind, info) = probe(path).unwrap();
         Media {
             id: MediaId(1),
@@ -844,6 +844,7 @@ mod tests {
             mark_in: None,
             mark_out: None,
             proxy: None,
+            beats: None,
             offline: false,
         }
     }

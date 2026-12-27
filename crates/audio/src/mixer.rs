@@ -1,4 +1,5 @@
 //! The sound of a sequence, the same for the sound card and for a file.
+use crate::stretch::{Path, Stretch};
 use crate::{Biquad, Meters, RATE};
 use qedit_core::{Clip, Group, Project, Prop, SeqId, Sequence, Source, Time, TrackId, TrackRef, Transition};
 use qedit_media::{PcmKey, Sound};
@@ -38,15 +39,15 @@ enum Src {
         sound: Arc<dyn Sound>,
         base: i64,
     },
+    /// A decoded stream whose speed changes.
+    Stretch(Box<Stretch>),
     Nest(Box<Nest>),
 }
 
 /// A sequence used as a clip.
 struct Nest {
     bus: Bus,
-    /// Its sample at the clip's start and how far it goes per sample here (negative: backwards).
-    base: f64,
-    step: f64,
+    path: Path,
     /// Mixed samples of the sequence from `from` on.
     cache: Vec<Frame>,
     from: i64,
@@ -198,6 +199,7 @@ impl Voice {
         let tmp = &mut tmp[..(b - a) as usize];
         let ready = match &mut self.src {
             Src::File { sound, base, .. } => sound.read(*base + a - self.start, tmp),
+            Src::Stretch(s) => s.read(a - self.start, tmp),
             Src::Nest(nest) => nest.read(a - self.start, tmp),
         };
         if self.has_eq && self.eq_next != a {
@@ -250,8 +252,9 @@ impl Voice {
         }
         match &self.src {
             Src::File { sound, base, .. } => sound.wait(base + b - self.start),
+            Src::Stretch(s) => s.wait(b - self.start),
             Src::Nest(n) => {
-                let p = |s: i64| n.base + (s - self.start) as f64 * n.step;
+                let p = |s: i64| n.path.at((s - self.start) as f64);
                 let (x, y) = (p(a), p(b));
                 n.bus.wait(x.min(y) as i64, x.max(y).ceil() as i64 + 1);
             }
@@ -262,11 +265,11 @@ impl Voice {
 impl Nest {
     /// The sequence's sound for the samples of the clip from `into` on.
     fn read(&mut self, into: i64, out: &mut [Frame]) -> bool {
-        let p = |i: usize| self.base + (into + i as i64) as f64 * self.step;
+        let p = |i: usize| self.path.at((into + i as i64) as f64);
         let (x, y) = (p(0), p(out.len() - 1));
         let (lo, hi) = (x.min(y).floor() as i64, x.max(y).floor() as i64 + 2);
         // keep what was mixed before, so that the sequence is mixed in one go when played forwards
-        let kept = if self.step > 0.0 && lo >= self.from && lo <= self.from + self.cache.len() as i64 {
+        let kept = if self.path.forwards() && lo >= self.from && lo <= self.from + self.cache.len() as i64 {
             let drop = (lo - self.from) as usize;
             self.cache.copy_within(drop.., 0);
             self.cache.len() - drop
@@ -278,9 +281,9 @@ impl Nest {
         self.from = lo;
         let ready = self.bus.render(lo + kept as i64, &mut self.cache[kept..], None, i64::MIN);
         for (i, o) in out.iter_mut().enumerate() {
-            let pos = self.base + (into + i as i64) as f64 * self.step - lo as f64;
+            let pos = (self.path.at((into + i as i64) as f64) - lo as f64).max(0.0);
             let (j, f) = (pos as usize, pos.fract() as f32);
-            let (a, b) = (self.cache[j], self.cache[(j + 1).min(len - 1)]);
+            let (a, b) = (self.cache[j.min(len - 1)], self.cache[(j + 1).min(len - 1)]);
             *o = [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
         }
         ready
@@ -373,6 +376,9 @@ impl Bus {
             for v in &mut s.voices {
                 if let Some(ov) = o.voices.iter().find(|ov| ov.clip.id == v.clip.id) {
                     (v.eq, v.eq_db, v.eq_next) = (ov.eq, ov.eq_db, ov.eq_next);
+                    if let (Src::Stretch(new), Src::Stretch(old)) = (&mut v.src, &ov.src) {
+                        new.inherit(old);
+                    }
                 }
             }
         }
@@ -455,6 +461,10 @@ fn source(project: &Project, clip: &Clip, sounds: &Sounds, path: &mut Vec<SeqId>
         Source::Media { .. } => {
             let media = project.media_of(clip).filter(|m| !m.offline)?;
             let key = PcmKey::of(media, clip)?;
+            if !clip.ramp.is_empty() {
+                let path = Path::new(clip, clip.reversed.then_some(media.info.dur));
+                return Some(Src::Stretch(Stretch::new(sounds(&key), path, clip.keep_pitch, CHUNK).into()));
+            }
             let base = if clip.reversed {
                 (media.info.dur - clip.offset).scale(1.0 / speed) - clip.dur
             } else {
@@ -464,11 +474,11 @@ fn source(project: &Project, clip: &Clip, sounds: &Sounds, path: &mut Vec<SeqId>
         }
         Source::Sequence { id } if !path.contains(&id) && path.len() < 6 => {
             let bus = Bus::new(project, project.sequence(id)?, sounds, path);
+            let path = Path::new(clip, None);
             Some(Src::Nest(Box::new(Nest {
                 bus,
-                base: clip.source_time(clip.start).secs() * RATE as f64,
-                step: if clip.reversed { -speed } else { speed },
-                cache: Vec::with_capacity((CHUNK as f64 * speed) as usize + 8),
+                cache: Vec::with_capacity((CHUNK as f64 * path.fastest()) as usize + 8),
+                path,
                 from: i64::MIN / 2,
             })))
         }

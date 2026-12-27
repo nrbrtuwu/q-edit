@@ -4,6 +4,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Dat
 GitHub releases. Versions 1.1.1 to 1.7.1 were put on GitHub together when the code was published.
 There is no 1.6.0 installer.
 
+## [3.1.0] - unreleased
+
+Tools for edits to music, as on TikTok, and for AMVs.
+
+### Added
+- Speed curves (time remapping): the speed of a clip changes within it. Points are dragged on the timeline or in the
+  inspector's graph, with nine ready-made curves; the sound follows, with its pitch kept or like a tape.
+- Transitions have a speed, from very fast to very slow. "Speed of transitions" (Ctrl+Alt+T) changes all of them at once.
+- Titles and captions come and go faster or slower, and "Speed of animations" speeds up keyframes.
+
+### Fixed
+- Changing the speed of a video in the inspector left its sound behind.
+
 ## [3.0.0] - 2026-12-25
 
 q-edit is written anew in Rust. The window and the video are drawn by the graphics card, with Vulkan or, where

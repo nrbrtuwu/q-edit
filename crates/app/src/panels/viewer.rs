@@ -4,6 +4,7 @@ mod crop;
 pub mod full;
 pub mod guides;
 mod handles;
+pub mod masks;
 mod typing;
 pub mod view;
 
@@ -33,6 +34,8 @@ pub enum Mode {
     CropClip(ClipId),
     /// Crops the whole timeline's picture.
     CropFrame,
+    /// Draws a mask on this clip.
+    Pen(ClipId),
 }
 
 /// What the picture is made from: the project itself or a changed copy for a special view of it.
@@ -88,6 +91,8 @@ pub struct State {
     #[serde(skip)]
     shape: Option<f64>,
     #[serde(skip)]
+    pub masks: crate::masks::State,
+    #[serde(skip)]
     text: Option<typing::Typing>,
     /// When the arrow keys moved something.
     #[serde(skip)]
@@ -134,6 +139,7 @@ impl Default for State {
             grab: None,
             crop: None,
             shape: None,
+            masks: Default::default(),
             text: None,
             nudged: None,
             take_keys: false,
@@ -355,7 +361,8 @@ pub(crate) fn keys(app: &mut App, ctx: &egui::Context) {
     let picking = w::eyedropper(ctx);
     // while something is dragged, Esc calls that off
     let cropping = app.ui.viewer.mode != Mode::Move && !app.ed.editing();
-    if !(picking || app.ui.viewer.cinema.on || cropping) || egui::Popup::is_any_open(ctx) || app.has_dialog() {
+    let masking = masks::selected(app).is_some() && !app.ed.editing();
+    if !(picking || app.ui.viewer.cinema.on || cropping || masking) || egui::Popup::is_any_open(ctx) || app.has_dialog() {
         return;
     }
     if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
@@ -364,8 +371,10 @@ pub(crate) fn keys(app: &mut App, ctx: &egui::Context) {
             w::pick_color(ctx, None);
         } else if app.ui.viewer.cinema.on {
             full::toggle(app);
-        } else {
+        } else if cropping {
             app.ui.viewer.start(Mode::Move);
+        } else {
+            (app.ui.viewer.masks.sel, app.ui.viewer.masks.points) = (None, vec![]);
         }
     }
 }
@@ -455,6 +464,7 @@ const CLIP_MENU: &[&str] = &[
     "crop",
     "anchor-move",
     "picture-reset",
+    ">Clip/Masks",
     "-",
     "copy-attributes",
     "paste-attributes",
@@ -480,6 +490,7 @@ fn stage(app: &mut App, ui: &mut Ui, area: Rect) {
         (st.pixels, st.project, st.grab, st.text) = (None, app.opened, None, None);
     }
     crop::check(app);
+    masks::check(app);
     let frame = {
         let s = app.ed.project().seq();
         (s.width as f64, s.height as f64)
@@ -498,14 +509,17 @@ fn stage(app: &mut App, ui: &mut Ui, area: Rect) {
         let filter = EventFilter { horizontal_arrows: true, vertical_arrows: true, escape: true, ..Default::default() };
         ui.memory_mut(|m| m.set_focus_lock_filter(r.id, filter));
         commands::pass_keys(ui.ctx(), r.id);
-        if app.ui.viewer.mode != Mode::Move {
+        if masks::drawing(app) {
+            // its keys are read where it is drawn
+        } else if app.ui.viewer.mode != Mode::Move {
             let done = |i: &mut egui::InputState| {
                 i.consume_key(Modifiers::NONE, Key::Enter) || i.consume_key(Modifiers::NONE, Key::Escape)
             };
             if ui.input_mut(done) {
                 app.ui.viewer.mode = Mode::Move;
             }
-        } else if !handles::pictured(app).is_empty() {
+        } else if masks::selected(app).is_some() || !handles::pictured(app).is_empty() {
+            masks::keys(app, ui);
             handles::nudge(app, ui);
         }
     }
@@ -513,17 +527,20 @@ fn stage(app: &mut App, ui: &mut Ui, area: Rect) {
     let hand = app.ui.timeline.tool == Tool::Hand;
     if picking || hand && app.ui.viewer.mode == Mode::Move {
         app.ui.viewer.over = None;
+    } else if masks::drawing(app) {
+        masks::draw_line(app, ui, &r, &view);
     } else if app.ui.viewer.mode != Mode::Move {
         crop::interact(app, ui, &r, &view);
     } else if app.ui.viewer.text.is_some() {
         typing::interact(app, ui, &r, &view);
-    } else {
+    } else if !masks::interact(app, ui, &r, &view) {
         handles::interact(app, ui, &r, &view);
         if r.double_clicked() && app.ui.viewer.pressed.is_none() {
             app.ui.viewer.zoom = None;
         }
     }
-    commands::context(&r, app, CLIP_MENU);
+    let menu = if masks::selected(app).is_some() { crate::masks::MENU } else { CLIP_MENU };
+    commands::context(&r, app, menu);
 
     program(app, ui, &view);
     if app.ui.viewer.compare {
@@ -543,10 +560,13 @@ fn stage(app: &mut App, ui: &mut Ui, area: Rect) {
     guides::draw(&p, &view, &app.ui.viewer.guides, &t);
     if picking {
         eyedropper(app, ui, &r, &view);
+    } else if masks::drawing(app) {
+        masks::draw_pen(app, &p, &view, &t);
     } else if app.ui.viewer.mode != Mode::Move {
         crop::draw(app, &p, &view, &t);
     } else {
         handles::draw(app, &p, &view, &t);
+        masks::draw(app, &p, &view, &t);
         typing::draw(app, ui, &view);
     }
     if let Some((_, name)) = missing(app).filter(|_| !app.transport.playing()) {
@@ -570,7 +590,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     } else {
         let (strip, rest) = w::cut_bottom(rest, t.toolbar);
         ui.painter().rect_filled(strip, 0.0, t.header);
-        w::at(ui, strip.shrink2(vec2(8.0, 0.0)), |ui| ui.horizontal_centered(|ui| crop::bar(app, ui)));
+        w::at(ui, strip.shrink2(vec2(8.0, 0.0)), |ui| ui.horizontal_centered(|ui| match app.ui.viewer.mode {
+                Mode::Pen(_) => masks::bar(app, ui),
+                _ => crop::bar(app, ui),
+            }));
         rest
     };
     w::at(ui, area, |ui| stage(app, ui, area));

@@ -102,6 +102,20 @@ fn words_and_letters_appear_in_time() {
 }
 
 #[test]
+fn letters_and_words_appear_faster() {
+    let e = TextEngine::new();
+    for anim in [TextAnim::WordByWord, TextAnim::Typewriter] {
+        let with = |v: f64| {
+            let t = Text { anim_in: anim, in_speed: v, ..text("one two three") };
+            [0.16, 0.4, 3.9].map(|at| inked(&draw(&e, &t, at)))
+        };
+        let (slow, usual, fast) = (with(25.0), with(100.0), with(400.0));
+        assert!(slow[1] < usual[1] && usual[0] < fast[0], "{anim:?} {slow:?} {usual:?} {fast:?}");
+        assert!(slow[2] == usual[2] && usual[2] == fast[2], "all of it is there in the end");
+    }
+}
+
+#[test]
 fn awkward_text() {
     let e = TextEngine::new();
     for empty in ["", "\n\n", "   "] {

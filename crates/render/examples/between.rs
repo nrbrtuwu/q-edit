@@ -27,6 +27,7 @@ fn media(p: &mut Project, info: MediaInfo) -> MediaId {
         mark_in: None,
         mark_out: None,
         proxy: None,
+        beats: None,
         offline: false,
     });
     id

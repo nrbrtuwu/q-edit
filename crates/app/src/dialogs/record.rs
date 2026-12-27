@@ -134,6 +134,7 @@ pub fn place(
         mark_in: None,
         mark_out: None,
         proxy: None,
+        beats: None,
         offline: false,
     });
     let track = free_track(p, armed, at, at + dur);
