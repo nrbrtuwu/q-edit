@@ -3,7 +3,7 @@ use egui::{Modifiers, vec2};
 use q_edit::panels::inspector::Tab;
 use q_edit::testing::{self, Stage};
 use q_edit::{App, Panel};
-use qedit_core::{ClipId, Effect, EffectKind, Prop, Source, Time, TrackKind, Transition};
+use qedit_core::{Between, ClipId, Effect, EffectKind, Prop, Source, Time, TrackKind, Transition, edit};
 
 fn video_clips(app: &App, n: usize) -> Vec<ClipId> {
     app.ed.project().seq().video[0].clips.iter().take(n).map(|c| c.id).collect()
@@ -254,4 +254,34 @@ fn pictures() {
         s.run();
         s.picture(&format!("inspector-audio-{tag}"));
     }
+}
+
+#[test]
+fn slow_motion_is_made_smooth() {
+    let mut s = Stage::sized(vec2(1400.0, 2400.0), 1.0, |app| {
+        app.set_project(testing::sample(), None);
+        app.dock.show_panel(Panel::Inspector);
+        let ids = video_clips(app, 2);
+        app.sel.set_clips(ids);
+        app.seek(Time::from_secs(2.0));
+    });
+    let ways = |s: &mut Stage| -> Vec<Between> {
+        s.app().ed.project().seq().video[0].clips.iter().take(2).map(|c| c.between).collect()
+    };
+    // what the preferences say, for clips that become slow
+    let ids = s.app().sel.clips.iter().collect::<Vec<_>>();
+    s.app().ed.edit("Speed", |p| {
+        edit::smooth_when_slowed(p, &ids, Between::Blend, |p| edit::set_speed(p, &ids, 0.5, true, true));
+    });
+    s.run();
+    assert_eq!(ways(&mut s), [Between::Blend; 2]);
+    s.click("Optical flow");
+    if std::env::var_os("QEDIT_PICTURES").is_some() {
+        s.picture("smooth");
+    }
+    assert_eq!(ways(&mut s), [Between::Motion; 2]);
+    s.key(Modifiers::CTRL, egui::Key::Z);
+    assert_eq!(ways(&mut s), [Between::Blend; 2]);
+    s.click("Add motion blur keyframe");
+    assert!(prop(&mut s, 0, Prop::MotionBlur).1);
 }

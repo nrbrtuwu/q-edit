@@ -2,11 +2,12 @@
 mod mask;
 
 use crate::effects::{Numbers, Shape, is_outer, reach};
-use crate::geometry::Place;
+use crate::flow::Flows;
+use crate::geometry::{Motion, Place};
 use crate::grade::{self, Grade};
 use crate::lut::LutTexture;
 use crate::passes::{Canvas, Pipe, Work, fill, texture_2d};
-use crate::scene::{Content, GRAIN_FPS, Item, Layer, Mask, Need, Scene};
+use crate::scene::{Content, GRAIN_FPS, Item, Layer, Mask, Need, Scene, TRAIL};
 use crate::{Gpu, text_engine};
 use qedit_core::{Backdrop, Blend, ClipId, Color, EffectKind, HideStyle, Prop, Time, TransitionKind};
 use qedit_media::{Frame, Layout};
@@ -26,7 +27,8 @@ const KEEP_BYTES: usize = 1 << 30;
 /// is kept and reused.
 pub struct Renderer {
     pub(crate) work: Work,
-    uploads: HashMap<Key, Upload>,
+    pub(crate) uploads: HashMap<Key, Upload>,
+    pub(crate) flows: Flows,
     /// The frame last shown of a clip.
     last: HashMap<ClipId, Key>,
     pub(crate) luts: HashMap<PathBuf, (std::time::Instant, Option<LutTexture>)>,
@@ -34,7 +36,7 @@ pub struct Renderer {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Key {
+pub(crate) enum Key {
     Frame(u64),
     Text(u64),
     /// The shape of a mask, by what it is made of.
@@ -42,7 +44,7 @@ enum Key {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Form {
+pub(crate) enum Form {
     Yuv,
     /// Alpha still to be multiplied in.
     Straight,
@@ -52,12 +54,12 @@ enum Form {
 }
 
 /// A frame or text on the graphics card.
-struct Upload {
-    form: Form,
-    w: u32,
-    h: u32,
+pub(crate) struct Upload {
+    pub form: Form,
+    pub w: u32,
+    pub h: u32,
     textures: Vec<wgpu::Texture>,
-    views: Vec<TextureView>,
+    pub views: Vec<TextureView>,
     used: u64,
 }
 
@@ -363,6 +365,7 @@ impl Renderer {
         Renderer {
             work: Work::new(gpu),
             uploads: HashMap::new(),
+            flows: Flows::default(),
             last: HashMap::new(),
             luts: HashMap::new(),
             out: None,
@@ -460,7 +463,7 @@ impl Renderer {
     fn draw(&mut self, item: &Item, to: &mut Canvas, below: Option<&TextureView>, cx: &Cx) {
         match item {
             Item::Layer(l) => self.layer(l, to, below, cx),
-            Item::Transition { from, to: next, kind, at } => {
+            Item::Transition { from, to: next, kind, at, sweep } => {
                 if below.is_none() {
                     self.work.ready(to);
                 }
@@ -474,12 +477,47 @@ impl Renderer {
                     c
                 });
                 let full = |i: &Option<Box<Item>>| f32::from(i.as_ref().is_some_and(|i| i.covers(cx.frame)));
-                self.transition(&sides, [full(from), full(next)], *kind, *at, to);
+                let full = [full(from), full(next)];
+                // motion blur; colours that change don't move
+                let moves = !matches!(
+                    kind,
+                    TransitionKind::Dissolve | TransitionKind::DipBlack | TransitionKind::DipWhite
+                );
+                let way = if moves { (sweep.1 - sweep.0).abs() * to.w.max(to.h) as f64 } else { 0.0 };
+                if way < 1.0 {
+                    self.transition(&sides, full, *kind, *at, to);
+                } else {
+                    let one = |r: &mut Renderer, x: f64, c: &mut Canvas| {
+                        r.transition(&sides, full, *kind, sweep.0 + (sweep.1 - sweep.0) * x, c);
+                    };
+                    let c = self.average((way / 4.0).clamp(4.0, 32.0) as usize, (to.w, to.h), one);
+                    self.over(&c, 1.0, to);
+                    self.work.give(c);
+                }
                 for c in sides {
                     self.work.give(c);
                 }
             }
         }
+    }
+
+    /// The mean of what `one` draws `n` times, each time told how far it is (0..1).
+    fn average(
+        &mut self,
+        n: usize,
+        (w, h): (u32, u32),
+        mut one: impl FnMut(&mut Renderer, f64, &mut Canvas),
+    ) -> Canvas {
+        let mut sum = self.work.canvas(w, h);
+        self.work.ready(&mut sum);
+        for i in 0..n {
+            let mut c = self.work.canvas(w, h);
+            one(self, (i as f64 + 0.5) / n as f64, &mut c);
+            self.work.ready(&mut c);
+            self.add(&c, 1.0 / n as f64, &sum);
+            self.work.give(c);
+        }
+        sum
     }
 
     fn transition(
@@ -561,13 +599,25 @@ impl Renderer {
         let mut nested = None;
         let Some((src, spot)) = self.source(l, cx, &mut nested) else { return };
         self.backdrop(l, &src, to, cx);
-        let shown = Edge::new(&l.mask, src.area, &spot);
+        if l.trail.is_empty() {
+            self.paint(l, &src, &spot, to, cx.view.unit());
+        } else {
+            self.trailed(l, &src, &spot, to, cx);
+        }
+        if let Some(c) = nested {
+            self.work.give(c);
+        }
+    }
+
+    /// Brings a layer's picture to its place, with its colours and effects.
+    fn paint(&mut self, l: &Layer, src: &Src, spot: &Spot, to: &mut Canvas, unit: f64) {
+        let shown = Edge::new(&l.mask, src.area, spot);
         let seen = spot.visible(to);
         if l.effects.is_empty() && l.grade.get(Prop::Sharpen) == 0.0 && l.masks.is_empty() {
             let rect = shown.area.grow(1.0).clip(seen.grow(1.0));
             if !rect.empty() {
-                let mut d = Draw::new(to, &spot, rect, cx.view.unit());
-                d.source(&src, &spot);
+                let mut d = Draw::new(to, spot, rect, unit);
+                d.source(src, spot);
                 d.grade(&l.grade);
                 d.edge(&shown);
                 d.finish(l, shown.area);
@@ -575,11 +625,57 @@ impl Renderer {
                 self.work.pass(Pipe::Draw, to, &src.refs(), &d);
             }
         } else {
-            self.worked(l, &src, &spot, shown, seen, to, cx.view.unit());
+            self.worked(l, src, spot, shown, seen, to, unit);
         }
-        if let Some(c) = nested {
-            self.work.give(c);
+    }
+
+    /// A layer that moves while the shutter is open: painted once, not turned, and then drawn in all its places.
+    fn trailed(&mut self, l: &Layer, src: &Src, spot: &Spot, to: &mut Canvas, cx: &Cx) {
+        let unit = cx.view.unit();
+        let one = if spot.turned { (unit, unit) } else { cx.view.k };
+        let part = |v: f64, by: f64| if by.abs() > 1e-9 { v / by } else { 0.0 };
+        let size = (part(spot.w, one.0 * l.motion.scale.0), part(spot.h, one.1 * l.motion.scale.1));
+        let place = |m: &Motion| Spot::new(&m.place(cx.frame, size), &cx.view);
+        let mut spots = [*spot; TRAIL];
+        spots.iter_mut().zip(&l.trail).for_each(|(s, m)| *s = place(m));
+        // the part of the picture that is seen from any of them
+        let around: f64 = 2.0 + l.effects.iter().map(|f| reach(f, unit, (spot.w, spot.h)).0).sum::<f64>();
+        let mut seen = Area { l: f64::MAX, t: f64::MAX, r: f64::MIN, b: f64::MIN };
+        for s in &spots {
+            let v = s.visible(to);
+            let (x, y) = (part(spot.w, s.w), part(spot.h, s.h));
+            seen = Area {
+                l: seen.l.min(v.l * x),
+                t: seen.t.min(v.t * y),
+                r: seen.r.max(v.r * x),
+                b: seen.b.max(v.b * y),
+            };
         }
+        let area = seen.grow(1.0).clip(src.area.grow(around));
+        if area.empty() {
+            return;
+        }
+        let mut c = self.work.canvas((area.r - area.l).ceil() as u32, (area.b - area.t).ceil() as u32);
+        let flat = Spot { x: -area.l, y: -area.t, m: [1.0, 0.0, 0.0, 1.0], turned: false, ..*spot };
+        self.paint(&Layer { opacity: 1.0, ..l.clone() }, src, &flat, &mut c, unit);
+        self.work.ready(&mut c);
+        let maps = spots.map(|s| {
+            let [a, b, c, d] = s.m;
+            let det = a * d - b * c;
+            let (kx, ky) = (part(spot.w, s.w) / det, part(spot.h, s.h) / det);
+            let m = [d * kx, -c * kx, -b * ky, a * ky];
+            [m[0], m[1], flat.x - m[0] * s.x - m[1] * s.y, m[2], m[3], flat.y - m[2] * s.x - m[3] * s.y]
+        });
+        // as many places as the longest way has pixels
+        let (w, h) = (to.w as f64, to.h as f64);
+        let way = |(x, y): (f64, f64)| -> f64 {
+            let at = |m: &[f64; 6]| (m[0] * x + m[1] * y + m[2], m[3] * x + m[4] * y + m[5]);
+            maps.windows(2).map(|m| (at(&m[0]), at(&m[1]))).map(|(a, b)| (a.0 - b.0).hypot(a.1 - b.1)).sum()
+        };
+        let long = [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h), (w / 2.0, h / 2.0)].map(way);
+        let n = long.into_iter().fold(0.0, f64::max) / 1.2 + 2.0;
+        self.trail(&c, &maps, n, l.opacity, to);
+        self.work.give(c);
     }
 
     /// A layer with effects: they are done on the picture as large as it is shown, but not turned
@@ -632,6 +728,19 @@ impl Renderer {
         let mut shape = Shape { edge: shown.area, round: shown.round, alpha: false, turn: l.motion.turn };
         c = self.sharpen(c, l.grade.get(Prop::Sharpen) as f64 / 100.0);
         for f in l.effects.iter().filter(|f| !is_outer(f.kind)) {
+            if f.kind == EffectKind::Shake && l.shutter > 0.0 {
+                let mut all = self.average(8, (c.w, c.h), |r, x, to| {
+                    let mut copy = r.work.canvas(c.w, c.h);
+                    (copy.at, copy.pic, copy.unit, copy.open) = (c.at, c.pic, c.unit, c.open);
+                    let whole = Draw::copy(&copy, (c.w, c.h), (0.0, 0.0), 1.0);
+                    r.work.pass(Pipe::Draw, &mut copy, &[&c.view()], &whole);
+                    let done = r.effect(copy, f, &shape, l.time + (x - 0.5) * l.shutter, k);
+                    r.work.give(std::mem::replace(to, done));
+                });
+                (all.at, all.pic, all.unit, all.open) = (c.at, c.pic, c.unit, c.open);
+                self.work.give(std::mem::replace(&mut c, all));
+                continue;
+            }
             c = self.effect(c, f, &shape, l.time, k);
         }
         let mut edge = (!src.open || l.mask != Mask::default()).then_some(shown);
@@ -701,18 +810,29 @@ impl Renderer {
     fn source(&mut self, l: &Layer, cx: &Cx, nested: &mut Option<Canvas>) -> Option<(Src, Spot)> {
         let place = |size| Spot::new(&l.motion.place(cx.frame, size), &cx.view);
         match &l.content {
-            Content::Media { need, alpha } => {
-                let key = match (cx.frames)(need) {
-                    Some(f) => self.frame(&f),
+            Content::Media { need, alpha, mid } => {
+                let there = (cx.frames)(need);
+                let key = match &there {
+                    Some(f) => self.frame(f),
                     None => *self.last.get(&need.clip)?,
                 };
+                if let Some(m) = mid.as_ref().filter(|_| there.is_some())
+                    && let Some(next) = (cx.frames)(&m.next)
+                {
+                    let next = self.frame(&next);
+                    *nested = self.between(key, next, m);
+                }
                 self.last.insert(need.clip, key);
                 let u = self.uploads.get_mut(&key)?;
                 u.used = self.work.tick;
                 let spot = place(l.size);
                 let kind = if u.form == Form::Yuv { 2 } else { 1 };
                 let tex = (u.w as f64, u.h as f64);
-                let src = Src::picture(kind, u.views.clone(), tex, &spot, l.flip);
+                let (kind, views) = match &*nested {
+                    Some(c) => (1, vec![c.view()]),
+                    None => (kind, u.views.clone()),
+                };
+                let src = Src::picture(kind, views, tex, &spot, l.flip);
                 Some((Src { open: *alpha, ..src }, spot))
             }
             Content::Offline => {
@@ -1025,6 +1145,7 @@ impl Renderer {
                 bytes -= size;
             }
         }
+        self.flows.tidy(tick);
         let uploads = &self.uploads;
         self.last.retain(|_, k| uploads.contains_key(k));
     }

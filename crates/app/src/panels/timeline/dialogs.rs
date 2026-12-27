@@ -100,6 +100,7 @@ impl Dialog for SpeedDialog {
         match buttons(ui, "Apply", true, &["Cancel"]) {
             Some(0) => {
                 let (ids, speed) = (&self.ids, self.percent / 100.0);
+                let smooth = app.settings.editing.smooth_slow;
                 app.ed.edit("Change speed", |p| {
                     let seq = p.seq();
                     let turn = |c: &&ClipId| seq.clip(**c).is_some_and(|c| c.reversed != self.reversed);
@@ -107,7 +108,9 @@ impl Dialog for SpeedDialog {
                     if !turn.is_empty() {
                         edit::reverse(p, &turn);
                     }
-                    edit::set_speed(p, ids, speed, self.pitch, self.ripple);
+                    edit::smooth_when_slowed(p, ids, smooth, |p| {
+                        edit::set_speed(p, ids, speed, self.pitch, self.ripple);
+                    });
                 });
                 false
             }

@@ -10,7 +10,8 @@ use crate::theme::{self, theme};
 use crate::widgets as w;
 use egui::{Pos2, Sense, Shape, Stroke, Ui, pos2, vec2};
 use qedit_core::{
-    Backdrop, Blend, Clip, ClipId, Color, Ease, Group, HideStyle, Meta, Project, Prop, Source, Time, Transition,
+    Backdrop, Between, Blend, BlurOf, Clip, ClipId, Color, Ease, Group, HideStyle, MediaKind, Meta, Project, Prop, Source, Time,
+    TrackKind, Transition,
     TransitionKind, Unit, edit,
 };
 
@@ -347,7 +348,10 @@ fn speed(app: &mut App, ui: &mut Ui, ids: &[ClipId], lead: &Clip) {
             if e.changed && !app.drag_cancelled() {
                 app.ed.begin("Change speed");
                 app.ed.restart();
-                app.ed.live(|p| edit::set_speed(p, ids, percent / 100.0, keep, true));
+                let smooth = app.settings.editing.smooth_slow;
+                app.ed.live(|p| {
+                    edit::smooth_when_slowed(p, ids, smooth, |p| edit::set_speed(p, ids, percent / 100.0, keep, true));
+                });
             }
             if e.ended {
                 app.ed.end();
@@ -367,6 +371,7 @@ fn speed(app: &mut App, ui: &mut Ui, ids: &[ClipId], lead: &Clip) {
                 each(app, ids, "Keep pitch", |c| c.keep_pitch = keep);
             }
         });
+        smooth(app, ui, ids, lead);
     });
     if out.reset {
         app.ed.edit("Reset speed", |p| {
@@ -379,7 +384,47 @@ fn speed(app: &mut App, ui: &mut Ui, ids: &[ClipId], lead: &Clip) {
     }
 }
 
-fn hide_box(app: &mut App, ui: &mut Ui, ids: &[ClipId], lead: &Clip) {
+/// Whether a clip shows a video, so that there is something between its pictures.
+fn is_video(app: &App, c: &Clip) -> bool {
+    let p = app.ed.project();
+    let seen = p.seq().find(c.id).is_some_and(|(t, _)| t.kind == TrackKind::Video);
+    seen && c.media().and_then(|m| p.media(m)).is_some_and(|m| m.kind == MediaKind::Video)
+}
+
+fn smooth(app: &mut App, ui: &mut Ui, ids: &[ClipId], lead: &Clip) {
+    if !is_video(app, lead) {
+        return;
+    }
+    let mut way = lead.between;
+    let help = "Makes the pictures that slow motion lacks. Blend fades from one to the next. Optical flow follows what moves \
+                and is the smoothest, but needs a good graphics card. Clips at normal speed stay as they are.";
+    w::Row::new("Smooth motion").changed(way != Between::Nearest).help(help).show(ui, |ui| {
+        if w::segmented(ui, &mut way, &Between::ALL).changed() {
+            each(app, ids, "Smooth slow motion", |c| c.between = way);
+        }
+    });
+}
+
+fn motion_blur(app: &mut App, ui: &mut Ui, ids: &[ClipId], lead: &Clip) {
+    let video = is_video(app, lead);
+    section(app, ui, "Motion blur", ids, &[Prop::MotionBlur], false, |app, ui| {
+        rows(app, ui, ids, &[Prop::MotionBlur]);
+        if !video {
+            return;
+        }
+        let mut of = lead.blur_of;
+        let help = "Animation blurs movement made here: keyframes, transitions and shaking. Video blurs what moves in the \
+                    picture itself.";
+        w::Row::new("Blur").changed(of != BlurOf::Made).help(help).show(ui, |ui| {
+            if w::segmented(ui, &mut of, &BlurOf::ALL).changed() {
+                each(app, ids, "Motion blur", |c| c.blur_of = of);
+            }
+        });
+    });
+}
+
+fn hide_box(
+app: &mut App, ui: &mut Ui, ids: &[ClipId], lead: &Clip) {
     let Source::Hide { style, ellipse, color } = lead.source else { return };
     section(app, ui, "Blur box", ids, &[Prop::BoxW, Prop::BoxH, Prop::Strength], false, |app, ui| {
         let set = |c: &mut Clip, s: HideStyle, e: bool, col: Color| {
@@ -484,6 +529,7 @@ pub(super) fn video(app: &mut App, ui: &mut Ui, ids: &[ClipId]) {
         });
     }
     speed(app, ui, ids, &lead);
+    motion_blur(app, ui, ids, &lead);
     backdrop(app, ui, ids, &lead);
     if !adjustment {
         let closed = lead.props.is_default(SlowZoom);

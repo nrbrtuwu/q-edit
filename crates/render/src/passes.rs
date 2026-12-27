@@ -70,6 +70,7 @@ pub(crate) struct Pipes {
     made: Vec<OnceLock<wgpu::RenderPipeline>>,
     sampler: wgpu::Sampler,
     blank: wgpu::TextureView,
+    pub flow: OnceLock<crate::flow::Pipes>,
 }
 
 impl Pipes {
@@ -139,6 +140,7 @@ impl Pipes {
             made: (0..PIPES.len()).map(|_| OnceLock::new()).collect(),
             sampler,
             blank: blank.create_view(&Default::default()),
+            flow: OnceLock::new(),
         }
     }
 
@@ -259,8 +261,8 @@ impl Canvas {
 
 pub(crate) struct Work {
     pub gpu: Gpu,
-    pipes: Arc<Pipes>,
-    numbers: wgpu::Buffer,
+    pub pipes: Arc<Pipes>,
+    pub numbers: wgpu::Buffer,
     data: Vec<u8>,
     enc: Option<wgpu::CommandEncoder>,
     free: Vec<Target>,
@@ -311,9 +313,20 @@ impl Work {
         self.free.push(Target { used: self.tick, ..c.target });
     }
 
-    fn encoder(&mut self) -> &mut wgpu::CommandEncoder {
+    pub fn encoder(&mut self) -> &mut wgpu::CommandEncoder {
         let device = &self.gpu.device;
         self.enc.get_or_insert_with(|| device.create_command_encoder(&Default::default()))
+    }
+
+    /// Keeps the numbers of the next pass; returns where they are in the buffer.
+    pub fn store<U: bytemuck::Pod>(&mut self, u: &U) -> u32 {
+        assert_eq!(size_of::<U>(), SLOT);
+        if self.data.len() == SLOT * PASSES {
+            self.flush();
+        }
+        let offset = self.data.len() as u32;
+        self.data.extend_from_slice(bytemuck::bytes_of(u));
+        offset
     }
 
     /// Makes sure that a canvas nothing was drawn on is empty before it is read.
@@ -341,12 +354,7 @@ impl Work {
         tex: &[&wgpu::TextureView],
         u: &U,
     ) {
-        assert_eq!(size_of::<U>(), SLOT);
-        if self.data.len() == SLOT * PASSES {
-            self.flush();
-        }
-        let offset = self.data.len() as u32;
-        self.data.extend_from_slice(bytemuck::bytes_of(u));
+        let offset = self.store(u);
         let pipes = self.pipes.clone();
         let texture = |i: usize| wgpu::BindGroupEntry {
             binding: 2 + i as u32,

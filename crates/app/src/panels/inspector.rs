@@ -241,6 +241,7 @@ impl Dialog for Paste {
             (&mut a.effects, "Effects"),
             (&mut a.masks, "Masks"),
             (&mut a.speed, "Speed"),
+            (&mut a.motion, "Smooth slow motion and motion blur"),
             (&mut a.sound, "Sound"),
             (&mut a.fades, "Fades and transitions"),
             (&mut a.text_style, "Text style"),

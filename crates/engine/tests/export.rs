@@ -586,6 +586,80 @@ fn speed() {
     }
 }
 
+/// Slow motion with pictures in between: the real ones are still the right ones, both ways, and what is made between them is
+/// the same in the file as in the preview.
+#[test]
+fn slow_motion_is_filled_in() {
+    let mut s = Stage::new();
+    let a = s.add("a.mov");
+    s.clip(a, 30, 0, 40, |c| (c.speed, c.between) = (0.5, Between::Blend));
+    s.clip(a, 10, 40, 40, |c| (c.speed, c.between, c.reversed) = (0.5, Between::Motion, true));
+    let done = s.export("slow.mkv", exact());
+    let got = numbers(&done.path);
+    let real = |f: i64| {
+        if f < 40 { (f % 2 == 0).then_some(30 + f / 2) } else { (f % 2 == 1).then_some(10 + (79 - f) / 2) }
+    };
+    let want: Vec<(i64, i64)> = (0..80).filter_map(|f| Some((f, real(f)?))).collect();
+    assert_eq!(want.iter().map(|w| (w.0, got[w.0 as usize])).collect::<Vec<_>>(), want);
+    let (kind, info) = probe(&done.path).unwrap();
+    let out = Media2 { path: done.path, kind, info, ..blank() };
+    for n in [1, 7, 37, 42, 60] {
+        let t = s.0.seq().fps.time(n);
+        let draw = |p: &Project| still(p, p.active, t, &exact().frame(p.seq(), S), false).unwrap().rgba;
+        let want = draw(&s.0);
+        let size = (out.info.width, out.info.height);
+        let spec = qedit_media::FrameSpec::of(&out, false, t, s.0.seq().fps, size);
+        let file = qedit_media::still(&spec).unwrap().rgba();
+        let off = |a: &[u8], b: &[u8]| {
+            a.iter().zip(b).map(|(a, b)| a.abs_diff(*b) as f64).sum::<f64>() / a.len() as f64
+        };
+        assert!(off(&file, &want) < 1.0, "{n}: {}", off(&file, &want));
+        let mut plain = s.0.clone();
+        plain.seq_mut().video[0].clips.iter_mut().for_each(|c| c.between = Between::Nearest);
+        // about as far from the picture before it as from the one after it (rounded to whole numbers)
+        let at = |n: i64| {
+            let t = s.0.seq().fps.time(n);
+            still(&plain, plain.active, t, &exact().frame(plain.seq(), S), false).unwrap().rgba
+        };
+        let (a, b) = (off(&at(n - 1), &want), off(&at(n + 1), &want));
+        assert!(a > 0.5 && (a - b).abs() < 0.3 * (a + b), "{n}: {a} {b}");
+    }
+}
+/// The same with a speed curve: where it is slow, pictures are made, and the file shows what the preview shows.
+#[test]
+fn a_slow_part_of_a_curve_is_filled_in() {
+    let point = |at: f64, speed: f64| SpeedPoint { at: Time::from_secs(at), speed, to: Glide::Smooth };
+    let mut s = Stage::new();
+    let a = s.add("a.mov");
+    let ramp = vec![point(0.5, 2.0), point(1.5, 0.25), point(3.0, 2.0)];
+    s.clip(a, 0, 0, 100, |c| (c.ramp, c.between) = (ramp.clone(), Between::Blend));
+    s.clip(a, 0, 100, 100, |c| (c.ramp, c.between, c.reversed) = (ramp.clone(), Between::Motion, true));
+    let done = s.export("slow-curve.mkv", exact());
+    let (kind, info) = probe(&done.path).unwrap();
+    let out = Media2 { path: done.path, kind, info, ..blank() };
+    let size = (out.info.width, out.info.height);
+    let off = |a: &[u8], b: &[u8]| {
+        a.iter().zip(b).map(|(a, b)| a.abs_diff(*b) as f64).sum::<f64>() / a.len() as f64
+    };
+    let mut plain = s.0.clone();
+    plain.seq_mut().video[0].clips.iter_mut().for_each(|c| c.between = Between::Nearest);
+    let mut made = 0;
+    for n in (0..200).step_by(7) {
+        let t = s.0.seq().fps.time(n);
+        let draw = |p: &Project| still(p, p.active, t, &exact().frame(p.seq(), S), false).unwrap().rgba;
+        let (want, without) = (draw(&s.0), draw(&plain));
+        let file = qedit_media::still(&qedit_media::FrameSpec::of(&out, false, t, s.0.seq().fps, size))
+            .unwrap()
+            .rgba();
+        assert!(off(&file, &want) < 1.0, "{n}: {}", off(&file, &want));
+        let speed = s.0.seq().video[0].clips.iter().find(|c| c.covers(t)).unwrap().speed_at(t);
+        let other = off(&want, &without);
+        assert!(speed < 1.0 || other == 0.0, "{n}: {other} at speed {speed}");
+        made += usize::from(other > 0.05);
+    }
+    assert!(made >= 6, "only {made} pictures were made where it is slow");
+}
+
 /// Which picture of a file with 30 pictures a second a clip shows on frame n of the timeline.
 fn shown(c: &Clip, n: i64, last: i64) -> i64 {
     let f = Fps::new(30, 1);
