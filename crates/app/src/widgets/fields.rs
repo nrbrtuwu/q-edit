@@ -344,7 +344,7 @@ pub fn slider_bar(ui: &mut Ui, value: &mut f64, m: &Meta, width: f32) -> Edit {
             *value = round_to(raw, 10f64.powi(-(m.decimals as i32))).clamp(m.soft_min, m.soft_max);
         } else {
             let v = m.soft_min + ((p.x - rail.left()) / rail.width()).clamp(0.0, 1.0) as f64 * span;
-            let sticks = (p.x - x_of(m.default)).abs() < 5.0;
+            let sticks = (p.x - x_of(m.default)).abs() < 3.0;
             *value = if sticks { m.default } else { round_to(v, m.step).clamp(m.soft_min, m.soft_max) };
             ui.data_mut(|d| d.insert_temp(r.id, *value));
         }

@@ -101,8 +101,10 @@ fn transform(app: &mut App, ui: &mut Ui, ids: &[ClipId], lead: &Clip) {
     let all = [PosX, PosY, Zoom, ScaleX, ScaleY, Rotation, AnchorX, AnchorY];
     section(app, ui, "Transform", ids, &all, false, |app, ui| {
         rows(app, ui, ids, &[PosX, PosY, Zoom]);
-        let stretched = !lead.props.is_default(ScaleX) || !lead.props.is_default(ScaleY);
-        let mut separate = app.ui.inspector.unlinked || stretched;
+        let stretched = |c: &Clip| !c.props.is_default(ScaleX) || !c.props.is_default(ScaleY);
+        // a slider must not go away while it is dragged, also not when it gets to 100 %
+        let was = app.ed.before().and_then(|p| p.seq().clip(lead.id)).is_some_and(stretched);
+        let mut separate = app.ui.inspector.unlinked || stretched(lead) || was;
         w::row(ui, "", |ui| {
             if w::check(ui, &mut separate, "Separate width and height").changed() {
                 app.ui.inspector.unlinked = separate;
@@ -402,7 +404,8 @@ fn smooth(app: &mut App, ui: &mut Ui, ids: &[ClipId], lead: &Clip) {
     }
     let mut way = lead.between;
     let help = "Makes the pictures that slow motion lacks. Blend fades from one to the next. Optical flow follows what moves \
-                and is the smoothest, but needs a good graphics card. Clips at normal speed stay as they are.";
+                and is the smoothest, but needs a good graphics card. Clips that have a picture for every frame of the project stay \
+                as they are.";
     w::Row::new("Smooth motion").changed(way != Between::Nearest).help(help).show(ui, |ui| {
         if w::segmented(ui, &mut way, &Between::ALL).changed() {
             each(app, ids, "Smooth slow motion", |c| c.between = way);

@@ -134,6 +134,11 @@ Those that change a value return `Edit` (for `app.change`) or a `Response` with 
 | `badge`, `badge_colored`, `key_caps(ui, "Ctrl+S")`, `note(ui, text)`, `tip(response, name, keys, help)`, `empty(..)` | small parts |
 | `icon(ui, Icon::X, 16.0, color)`, `icon_at(painter, icon, rect, color)`, `text_in(painter, rect, text, font, color, align)`, `text_width` | drawing by hand; `react`, `fade`, `focus_ring` for own controls |
 
+A drag belongs to the id of a control, and egui numbers controls in the order they are drawn: when something appears above
+one that is being dragged, the drag dies silently. The contents of a `Section` and of a `Row` have ids from their names
+(`steady_id`), so put what can be dragged into a row, or give it an id of its own with `ui.interact`. `tests/sliders.rs` drags
+everything with a number in the panels; it looks at the numbers, as egui goes on believing that something is dragged.
+
 Colours only from `let t = theme(ui)` (`t.text`, `t.dim`, `t.accent`, `t.clip(..)`, `t.label(..)`, `t.level(db)`), fonts from
 `theme::{body, small, bold(size), mono(size)}`, sizes `t.row`, `t.toolbar`, `t.head`. Pictures from files:
 `pictures::file(ctx, path)`, `fit`, `cover`.

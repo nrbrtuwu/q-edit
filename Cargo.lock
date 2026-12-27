@@ -2575,7 +2575,7 @@ checksum = "ea015e6c901a4b227b5ac92585b059d1720fe90df351638af4557da4823a5aca"
 
 [[package]]
 name = "q-edit"
-version = "3.1.0"
+version = "3.1.1"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -2607,7 +2607,7 @@ dependencies = [
 
 [[package]]
 name = "qedit-audio"
-version = "3.1.0"
+version = "3.1.1"
 dependencies = [
  "anyhow",
  "cpal",
@@ -2621,7 +2621,7 @@ dependencies = [
 
 [[package]]
 name = "qedit-core"
-version = "3.1.0"
+version = "3.1.1"
 dependencies = [
  "anyhow",
  "serde",
@@ -2631,7 +2631,7 @@ dependencies = [
 
 [[package]]
 name = "qedit-engine"
-version = "3.1.0"
+version = "3.1.1"
 dependencies = [
  "anyhow",
  "crossbeam-channel",
@@ -2651,7 +2651,7 @@ dependencies = [
 
 [[package]]
 name = "qedit-media"
-version = "3.1.0"
+version = "3.1.1"
 dependencies = [
  "anyhow",
  "crossbeam-channel",
@@ -2668,7 +2668,7 @@ dependencies = [
 
 [[package]]
 name = "qedit-render"
-version = "3.1.0"
+version = "3.1.1"
 dependencies = [
  "anyhow",
  "bytemuck",

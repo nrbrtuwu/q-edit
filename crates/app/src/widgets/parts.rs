@@ -332,7 +332,8 @@ impl<'a> Section<'a> {
             out.header = tip(r, self.title, "", self.help);
         }
         if open {
-            f(ui);
+            let id = steady_id(ui, self.id);
+            ui.scope_builder(UiBuilder::new().scope_id(id), f);
             ui.add_space(6.0);
         }
         out
@@ -381,7 +382,8 @@ impl<'a> Row<'a> {
         }
         let w = label_width(ui);
         let label = Rect::from_min_size(full.min, vec2(w, t.row));
-        let mut r = ui.interact(label, ui.next_auto_id().with(self.label), Sense::click());
+        let id = steady_id(ui, self.label);
+        let mut r = ui.interact(label, id.with("label"), Sense::click());
         let color = if self.changed { t.text } else { t.dim };
         let cut = text_in(
             ui.painter(),
@@ -397,7 +399,7 @@ impl<'a> Row<'a> {
         let place =
             Rect::from_min_max(pos2(label.right(), full.top()), pos2(full.right(), full.top() + t.row));
         let layout = Layout::left_to_right(Align::Center);
-        let mut child = ui.new_child(UiBuilder::new().max_rect(place).layout(layout));
+        let mut child = ui.new_child(UiBuilder::new().scope_id(id).max_rect(place).layout(layout));
         child.spacing_mut().item_spacing.x = 6.0;
         set_row_label(&child, self.label);
         let out = control(&mut child);
