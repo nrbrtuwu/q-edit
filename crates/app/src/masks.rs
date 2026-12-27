@@ -508,7 +508,7 @@ pub const CMDS: &[Cmd] = &[
     },
     Cmd {
         icon: Some(Icon::Pen),
-        keys: &["G"],
+        keys: &["Shift+G"],
         checked: Some(|app| matches!(app.ui.viewer.mode, crate::panels::viewer::Mode::Pen(_))),
         run: |app| {
             if lines::drawing(app) {
