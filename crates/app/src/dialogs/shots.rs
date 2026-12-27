@@ -151,8 +151,13 @@ impl Dialog for SplitShots {
         }
         ui.add_space(6.0);
         w::row(ui, "Fewer or more", |ui| w::slider(ui, &mut self.more, &w::number(50.0, 0.0, 100.0)));
-        let meta = qedit_core::Meta { step: 0.05, decimals: 2, ..w::number(0.2, 0.05, 5.0) };
-        w::row(ui, "Shortest shot (seconds)", |ui| w::slider(ui, &mut self.shortest, &meta));
+        let meta = qedit_core::Meta {
+            step: 0.05,
+            decimals: 2,
+            unit: qedit_core::Unit::Seconds,
+            ..w::number(0.2, 0.05, 5.0)
+        };
+        w::row(ui, "Shortest shot", |ui| w::slider(ui, &mut self.shortest, &meta));
         let n: usize = cuts.iter().map(|c| c.1.len()).sum();
         w::note(
             ui,

@@ -6,7 +6,7 @@ use q_edit::theme::{self, theme};
 use q_edit::widgets::{self as w, *};
 use q_edit::{App, Dialog, Panel, Tone, testing, testing::Stage};
 use qedit_core::captions;
-use qedit_core::{Color, Meta, Prop, Source, Time, TrackKind, Unit};
+use qedit_core::{Between, Color, Meta, Prop, Source, Time, TrackKind, Unit};
 use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
@@ -104,8 +104,6 @@ fn pick(s: &mut Stage, kind: TrackKind, track: usize, clip: usize) {
     s.run();
 }
 
-/// Every workspace, panel, dialog and menu with the demo footage (QEDIT_DEMO). QEDIT_LOOK=edit,color makes only those
-/// whose names start like this.
 /// A sound is selected that has a style, with the numbers of it on the audio page.
 fn sound_style(s: &mut Stage) {
     let app = s.app();
@@ -115,6 +113,8 @@ fn sound_style(s: &mut Stage) {
     s.run();
 }
 
+/// Every workspace, panel, dialog and menu with the demo footage (QEDIT_DEMO). QEDIT_LOOK=edit,color makes only those
+/// whose names start like this.
 const ATLAS: &[Shot] = &[
     ("edit", FULL, 1.0, |_| {}),
     ("edit-1280", SMALL, 1.0, |_| {}),
@@ -152,6 +152,22 @@ const ATLAS: &[Shot] = &[
         run(s, "beats-find");
         settle(s);
         run(s, "speed-on-beat");
+    }),
+    ("edit-looks", FULL, 1.0, |s| {
+        panel(s, Panel::Effects);
+        s.click("Looks");
+    }),
+    ("edit-shots", FULL, 1.0, |s| {
+        pick(s, TrackKind::Video, 0, 0);
+        run(s, "split-at-shots");
+        settle(s);
+    }),
+    ("edit-speed", FULL, 1.0, |s| {
+        pick(s, TrackKind::Video, 0, 0);
+        run(s, "ramp-bullet");
+        let id = s.app().ed.project().seq().video[0].clips[0].id;
+        s.app().ed.edit("x", |p| p.seq_mut().clip_mut(id).unwrap().between = Between::Motion);
+        s.click("Transform");
     }),
     ("beat-made", FULL, 1.0, |s| {
         run(s, "beats-find");

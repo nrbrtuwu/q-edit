@@ -357,3 +357,19 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod counts {
+    /// The README says how many there are.
+    #[test]
+    fn the_readme_counts_right() {
+        let readme = include_str!("../../../README.md");
+        for (n, what) in [
+            (qedit_core::EFFECTS.len(), "effects such as"),
+            (qedit_core::TransitionKind::ALL.len(), "kinds, from"),
+            (super::Icon::ALL.len(), "icons, drawn"),
+        ] {
+            assert!(readme.contains(&format!("{n} {what}")), "{n} {what}");
+        }
+    }
+}

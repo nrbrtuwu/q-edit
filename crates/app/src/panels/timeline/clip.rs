@@ -607,10 +607,13 @@ pub(super) fn has_speed_line(c: &Clip, kind: TrackKind, body: Rect) -> bool {
 }
 
 /// The points of the speed curve that lie within the clip, with their numbers.
+/// None while they would lie on top of each other: zoomed in, or in the inspector, they can be taken hold of.
 pub(super) fn speed_points<'a>(m: &'a Map, c: &'a Clip, body: Rect) -> impl Iterator<Item = (usize, Pos2)> + 'a {
     let within = move |k: &(usize, &SpeedPoint)| (c.offset..=c.source_end()).contains(&k.1.at);
     let place = move |k: &SpeedPoint| pos2(m.x(c.timeline_time(k.at)), speed_y(body, k.speed * c.speed));
-    c.ramp.iter().enumerate().filter(within).map(move |(i, k)| (i, place(k)))
+    let shown = c.ramp.iter().enumerate().filter(within);
+    let (n, long) = (shown.clone().count(), body.width());
+    shown.filter(move |_| n < 2 || long / n as f32 >= 13.0).map(move |(i, k)| (i, place(k)))
 }
 
 /// How fast the clip goes where, as a line over its pictures.

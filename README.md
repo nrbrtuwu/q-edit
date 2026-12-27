@@ -50,8 +50,9 @@ professional editor:
 | **Tools** | Select, blade, slip, slide, select forward; ripple and roll at every cut. |
 | **Cutting** | Split, trim to the playhead, lift, cut out a marked part, freeze frame, close gaps. |
 | **Source viewer** | Mark a part of a file and insert, overwrite, append or replace with it. |
-| **Speed** | Slower, faster or backwards, with or without pitch correction, and speed curves within a clip. |
-| **Transitions** | 22 kinds, from the dissolve to wipes and slides, with moving previews. |
+| **Speed** | Slower, faster or backwards, with or without pitch correction; speed curves within a clip, and smooth slow motion with optical flow. |
+| **Transitions** | 40 kinds, from the dissolve to whips, zooms and 3D, with moving previews. |
+| **Edits to music** | Finds the beat; cuts clips to it, and puts zooms, flashes, shakes and changes of speed on it. |
 | **Nesting and markers** | Several sequences in a project, one inside another; markers, which can be exported as YouTube chapters. |
 
 ### Colour and effects
@@ -63,7 +64,8 @@ professional editor:
 | **Grading** | Lift, gamma and gain wheels, exposure, contrast, temperature, saturation and more, LUT files. |
 | **Scopes** | Waveform, parade, vectorscope and histogram, up to four at a time. |
 | **Looks** | Ready-made looks and your own; match a clip to another one, or copy its grade. |
-| **Effects** | 24 effects such as blur, glow, green screen or camera shake, plus a blur box that hides a face or a name. |
+| **Effects** | 42 effects such as blur, glow, green screen, camera shake or VHS, plus a blur box that hides a face or a name. |
+| **Masks** | Cut out a part or limit effects to it, let the mask follow what moves, put text behind a person. |
 | **Keyframes** | Animate position, zoom, rotation, opacity, colours, volume and the settings of effects. |
 | **On the picture** | Move, scale, rotate and crop clips in the viewer, with guides and snapping. |
 
@@ -222,7 +224,7 @@ This needs [Rust](https://rustup.rs), the Visual Studio C++ build tools and FFmp
 | [crates/audio](crates/audio) | the mix, playing and recording |
 | [crates/engine](crates/engine) | playback and export |
 | [crates/app](crates/app) | the window |
-| [assets](assets) | the 193 icons, drawn for q-edit, and the logo |
+| [assets](assets) | the 199 icons, drawn for q-edit, and the logo |
 | [docs](docs) | [architecture](docs/ARCHITECTURE.md), [interface](docs/UI.md), [icons](docs/ICONS.md), [building](docs/BUILDING.md) |
 
 Bug reports and ideas are welcome in the [issues](https://github.com/nrbrtuwu/q-edit/issues). For code, see

@@ -172,3 +172,116 @@ fn the_demo_project() {
         assert!((l[2].parse::<f64>().unwrap() - secs).abs() < 0.03, "{l:?}");
     }
 }
+
+/// An edit to a song as people make them, upright, with every tool for it at once, from finding the beat to the file.
+/// Each picture of the file has to look like the preview. Needs QEDIT_DEMO; QEDIT_PICTURES keeps the file.
+#[test]
+#[ignore]
+fn an_edit_to_a_song() {
+    let mut s = Stage::sized(egui::vec2(1600.0, 950.0), 1.0, |app| {
+        let mut p = testing::sample();
+        let song = p.seq().audio.iter().flat_map(|t| &t.clips).max_by_key(|c| c.dur).unwrap().clone();
+        let q = p.seq_mut();
+        (q.width, q.height) = (1080, 1920);
+        q.markers.clear();
+        q.video.iter_mut().chain(&mut q.audio).for_each(|t| t.clips.clear());
+        q.audio[0].clips.push(Clip { start: Time::ZERO, dur: Time::from_secs(15.0), link: None, ..song });
+        app.set_project(p, None);
+    });
+    let idle = |s: &mut Stage| wait(s, |app| app.jobs.list().is_empty());
+    s.app().run("beats-find");
+    s.run();
+    idle(&mut s);
+    s.app().sel.clear();
+    s.app().run("cut-to-beat");
+    s.run();
+    idle(&mut s);
+    s.click("Cut");
+    s.run();
+    idle(&mut s);
+    let clips = |s: &mut Stage| -> Vec<ClipId> {
+        let q = s.app().ed.project().seq();
+        let mut all: Vec<_> = q.video.iter().flat_map(|t| &t.clips).map(|c| (c.start, c.id)).collect();
+        all.sort();
+        all.into_iter().map(|c| c.1).collect()
+    };
+    let all = clips(&mut s);
+    println!("{} clips", all.len());
+    assert!(all.len() >= 6);
+    s.app().sel.set_clips(all.iter().copied());
+    s.app().run("hits-on-beat");
+    s.run();
+    s.click("Add hits");
+    s.app().ed.edit("Dress up", |p| {
+        let frame = (1080, 1920);
+        let ways = [Between::Motion, Between::Blend, Between::Nearest];
+        for (i, id) in all.iter().enumerate() {
+            let look = &edit_looks()[i % edit_looks().len()].0;
+            let c = p.seq_mut().clip_mut(*id).unwrap();
+            look.put(c, frame);
+            c.between = ways[i % 3];
+            c.props.set(Prop::MotionBlur, Time::ZERO, 100.0);
+            let kind = [EffectKind::MotionTile, EffectKind::FewerPictures, EffectKind::SpeedLines][i % 3];
+            c.effects.push(Effect::new(kind));
+            if i % 4 == 1 {
+                let mut m = Mask::new(MaskId(9000 + i as u64), MaskShape::Ellipse);
+                m.props.set(Prop::MaskFeather, Time::ZERO, 60.0);
+                c.masks.push(m);
+                c.mask_effects = i % 8 == 1;
+            }
+            c.backdrop = Backdrop::Blur;
+            let long = c.dur;
+            let shape = [edit::RampShape::Bullet, edit::RampShape::Hero, edit::RampShape::SlowMiddle][i % 3];
+            c.ramp = shape.for_clip(c);
+            c.dur = long; // as on the beat
+            let kinds = [
+                TransitionKind::WhipLeft,
+                TransitionKind::ThroughIn,
+                TransitionKind::Whirl,
+                TransitionKind::Ink,
+            ];
+            let dur = Time::from_secs(0.2);
+            c.trans_in = (i > 0).then_some(Transition { kind: kinds[i % 4], dur, ease: Ease::InOut });
+        }
+        let song = &mut p.seq_mut().audio[0].clips[0];
+        [(Prop::Muffle, 30.0), (Prop::Reverb, 30.0)]
+            .iter()
+            .for_each(|v| song.props.set(v.0, Time::ZERO, v.1));
+        edit::check(p);
+    });
+    s.run();
+    let p = s.app().ed.project().clone();
+    let dir = tempfile::tempdir().unwrap();
+    let (project, film) = (dir.path().join("edit.qedit"), dir.path().join("edit.mp4"));
+    file::save(&p, &project).unwrap();
+    let p = file::load(&project).unwrap().0;
+    let args = [&project, &film].map(|f| f.to_string_lossy().into_owned());
+    let begin = Instant::now();
+    assert_eq!(q_edit::cli::render(&args), 0);
+    let (from, to) = p.seq().range();
+    let count = p.seq().fps.frame(to - from);
+    println!("{count} pictures in {:?}", begin.elapsed());
+    if let Some(keep) = std::env::var_os("QEDIT_PICTURES") {
+        std::fs::copy(&film, Path::new(&keep).join("edit.mp4")).unwrap();
+        std::fs::copy(&project, Path::new(&keep).join("edit.qedit")).unwrap();
+    }
+    let (kind, info) = qedit_media::probe(&film).unwrap();
+    assert_eq!((info.width, info.height), (1080, 1920));
+    let mut out = p.media[0].clone();
+    (out.path, out.kind, out.info) = (film, kind, info);
+    let mut worst = (99.0, 0);
+    for n in (0..count).step_by((count as usize / 40).max(1)) {
+        let t = from + p.seq().fps.time(n);
+        let frame = qedit_engine::export::Settings::default().frame(p.seq(), to - from);
+        let want = qedit_engine::export::still(&p, p.active, t, &frame, false).unwrap().rgba;
+        let spec = qedit_media::FrameSpec::of(&out, false, p.seq().fps.time(n), p.seq().fps, (1080, 1920));
+        let got = qedit_media::still(&spec).unwrap().rgba();
+        let sum: f64 = got.iter().zip(&want).map(|(a, b)| (a.abs_diff(*b) as f64).powi(2)).sum();
+        let psnr = 10.0 * (255.0f64.powi(2) * want.len() as f64 / sum.max(1.0)).log10();
+        println!("{n}: {psnr:.1} dB");
+        if psnr < worst.0 {
+            worst = (psnr, n);
+        }
+    }
+    assert!(worst.0 > 27.0, "{worst:?}");
+}
