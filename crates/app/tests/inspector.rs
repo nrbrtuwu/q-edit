@@ -168,8 +168,13 @@ fn pictures() {
 
 #[test]
 fn slow_motion_is_made_smooth() {
-    let mut s = open(|app| video_clips(app, 2));
-    s.app().settings.editing.smooth_slow = Between::Blend;
+    let mut s = Stage::sized(vec2(1400.0, 2400.0), 1.0, |app| {
+        app.set_project(testing::sample(), None);
+        app.dock.show_panel(Panel::Inspector);
+        let ids = video_clips(app, 2);
+        app.sel.set_clips(ids);
+        app.seek(Time::from_secs(2.0));
+    });
     let ways = |s: &mut Stage| -> Vec<Between> {
         s.app().ed.project().seq().video[0].clips.iter().take(2).map(|c| c.between).collect()
     };
@@ -181,6 +186,9 @@ fn slow_motion_is_made_smooth() {
     s.run();
     assert_eq!(ways(&mut s), [Between::Blend; 2]);
     s.click("Optical flow");
+    if std::env::var_os("QEDIT_PICTURES").is_some() {
+        s.picture("smooth");
+    }
     assert_eq!(ways(&mut s), [Between::Motion; 2]);
     s.key(Modifiers::CTRL, egui::Key::Z);
     assert_eq!(ways(&mut s), [Between::Blend; 2]);

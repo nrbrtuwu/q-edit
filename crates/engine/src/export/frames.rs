@@ -348,7 +348,7 @@ impl Feeder {
         let mut start = need.source;
         if back {
             let s = self.scene(self.planned);
-            let pair = s.needs().into_iter().filter(|x| (x.clip, x.media) == (need.clip, need.media));
+            let pair = s.needs().iter().filter(|x| (x.clip, x.media) == (need.clip, need.media));
             start = pair.map(|x| x.source).max().unwrap_or(start);
         }
         let spec = FrameSpec { start, fps: media.info.fps.unwrap_or_default(), reversed: back, ..spec };

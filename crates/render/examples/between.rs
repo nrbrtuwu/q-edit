@@ -141,7 +141,7 @@ fn main() {
             all.push((name, video(&path, count)));
         }
     }
-    for pair in stills.chunks_exact(2) {
+    for pair in stills.as_chunks::<2>().0 {
         for (i, (name, ..)) in SCENES.iter().enumerate().filter(|(_, s)| s.0.contains(&only)) {
             // the scene goes on for 24 pictures however many are looked at
             let mut f = made(&mut r, &pair[0], &pair[1], i, 24.max(count));
@@ -206,7 +206,7 @@ fn main() {
             render(0);
             wait();
             let t = Instant::now();
-            (0..24).for_each(|n| render(n));
+            (0..24).for_each(&mut render);
             wait();
             line += &format!("{:7.2} ms", t.elapsed().as_secs_f64() * 1e3 / 24.0);
         }

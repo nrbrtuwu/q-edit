@@ -356,7 +356,7 @@ fn smooth(app: &mut App, ui: &mut Ui, ids: &[ClipId], lead: &Clip) {
     let mut way = lead.between;
     let help = "Makes the pictures that slow motion lacks. Blend fades from one to the next. Optical flow follows what moves \
                 and is the smoothest, but needs a good graphics card. Clips at normal speed stay as they are.";
-    w::Row::new("Smooth slow motion").changed(way != Between::Nearest).help(help).show(ui, |ui| {
+    w::Row::new("Smooth motion").changed(way != Between::Nearest).help(help).show(ui, |ui| {
         if w::segmented(ui, &mut way, &Between::ALL).changed() {
             each(app, ids, "Smooth slow motion", |c| c.between = way);
         }
