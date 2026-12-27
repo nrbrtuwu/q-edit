@@ -2660,7 +2660,6 @@ dependencies = [
  "memmap2",
  "parking_lot",
  "qedit-core",
- "rayon",
  "serde",
  "serde_json",
  "tempfile",
