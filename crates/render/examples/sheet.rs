@@ -1,7 +1,7 @@
 //! All effects, transitions, colour settings and blend modes on one labelled picture, to look at:
 //! `cargo run --release -p qedit-render --example sheet -- out.png first.mp4 second.mp4 [logo.png]`
 //!
-//! PART=effects, transitions, colour or blend draws only these, ONLY=Glow,Hue only those whose label
+//! PART=effects, transitions, looks, colour or blend draws only these, ONLY=Glow,Hue only those whose label
 //! begins like this. TALL=1 draws them upright, 9:16. SOFT=1 draws without the graphics card, TIME=1 also measures how
 //! long each effect takes at 1920 x 1080.
 use qedit_core::*;
@@ -171,6 +171,13 @@ fn main() {
                     Some(Transition { kind: *kind, dur, ease: Ease::Linear });
                 s.at(&format!("{name}, {} %", at * 100.0), &p, 2.0 + at);
             }
+        }
+    }
+    if want("looks") {
+        for (look, _) in edit_looks() {
+            let mut p = plain.clone();
+            look.put(p.seq_mut().clip_mut(first).unwrap(), (1920, 1080));
+            s.at(&look.name, &p, 1.0);
         }
     }
     if want("colour") {

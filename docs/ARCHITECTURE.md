@@ -84,6 +84,9 @@ it with everything it started; none of that waits.
 - `text.rs`: shaping (rustybuzz), outlines and boxes (tiny-skia), cached as textures.
 - `Readback`: finished frames back to memory as NV12, several in flight, for the encoder.
 - `Scopes`: waveform, parade, vectorscope and histogram of a texture.
+- Effects and transitions for edits: which passes they are made of is in `edits.rs` and `moves.rs`, what they look like in
+  `shaders/edits.wgsl` and `shaders/moves.wgsl`. Direct3D's compiler gives up on `v[i] = ..` for vectors in loops: run the
+  tests with `QEDIT_SOFTWARE=1` after changing a shader. `examples/sheet.rs` draws all of them (`TALL=1`, `TIME=1`).
 
 ## crates/audio
 

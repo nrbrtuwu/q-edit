@@ -289,7 +289,7 @@ const EDIT_LOOKS: &[Look] = {
             "Warm glow",
             "Golden light that spreads.",
             &[(Temperature, 26.0), (Tint, 5.0), (Contrast, 6.0), (Shadows, 10.0), (Vibrance, 14.0)],
-            &[(E::DeepGlow, &[(0, 85.0), (1, 380.0), (2, 48.0), (3, 55.0)], Some(Color::rgb(255, 176, 96)))],
+            &[(E::DeepGlow, &[(0, 60.0), (1, 380.0), (2, 52.0), (3, 55.0)], Some(Color::rgb(255, 176, 96)))],
         ),
         (
             "Cold night",
@@ -302,7 +302,7 @@ const EDIT_LOOKS: &[Look] = {
                 (LiftB, 0.06),
                 (Vignette, 30.0),
             ],
-            &[(E::LightStreaks, &[(0, 55.0), (1, 700.0), (2, 70.0)], Some(Color::rgb(110, 170, 255)))],
+            &[(E::LightStreaks, &[(0, 32.0), (1, 700.0), (2, 80.0)], Some(Color::rgb(110, 170, 255)))],
         ),
         (
             "Anime bright",
@@ -365,11 +365,7 @@ const EDIT_LOOKS: &[Look] = {
                 (Tint, 8.0),
                 (GammaB, 0.04),
             ],
-            &[(
-                E::DeepGlow,
-                &[(0, 130.0), (1, 460.0), (2, 38.0), (3, 25.0)],
-                Some(Color::rgb(255, 190, 220)),
-            )],
+            &[(E::DeepGlow, &[(0, 70.0), (1, 460.0), (2, 52.0), (3, 25.0)], Some(Color::rgb(255, 190, 220)))],
         ),
         (
             "Red rage",
