@@ -386,17 +386,6 @@ fn fs_edges(@builtin(position) f: vec4f) -> @location(0) vec4f {
 
 // ---- distort
 
-// Beyond the edge of the picture its mirror image goes on.
-fn fold(x: vec2f) -> vec2f {
-    if u.open.x > 0.5 {
-        return x;
-    }
-    let first = -u.pic * 0.5 - u.at;
-    let q = x - first;
-    let m = q - floor(q / (2.0 * u.pic)) * 2.0 * u.pic;
-    return first + u.pic - abs(u.pic - m);
-}
-
 // p[0] = direction across the mirror, how far it is from the middle
 @fragment
 fn fs_mirror(@builtin(position) f: vec4f) -> @location(0) vec4f {

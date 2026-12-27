@@ -100,7 +100,7 @@ impl Renderer {
             let before = all.as_ref().map(Canvas::view);
             let blank = to.view();
             let views = [before.as_ref().unwrap_or(&blank), view.as_ref().unwrap_or(&blank)];
-            self.work.pass(Pipe::Cover, &mut next, &views, &n);
+            self.work.pass(Pipe::MaskShape, &mut next, &views, &n);
             soft.into_iter().chain(all.replace(next)).for_each(|c| self.work.give(c));
         }
         all.unwrap_or_else(|| self.work.canvas(to.w, to.h))

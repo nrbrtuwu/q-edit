@@ -1,4 +1,5 @@
 //! Effects: which passes each is made of. What they look like is in shaders/effects.wgsl.
+use crate::edits;
 use crate::lut::LutTexture;
 use crate::passes::{Canvas, Pipe};
 use crate::renderer::{Area, Renderer, rgba};
@@ -11,8 +12,8 @@ use std::time::{Duration, Instant};
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct Numbers {
-    size: [f32; 2],
-    at: [f32; 2],
+    pub size: [f32; 2],
+    pub at: [f32; 2],
     pic: [f32; 2],
     time: f32,
     unit: f32,
@@ -46,7 +47,7 @@ pub(crate) struct Shape {
 
 /// Effects that go around the cropped picture, after all others.
 pub(crate) fn is_outer(k: EffectKind) -> bool {
-    matches!(k, EffectKind::Border | EffectKind::DropShadow)
+    matches!(k, EffectKind::Border | EffectKind::DropShadow | EffectKind::StickerOutline)
 }
 
 /// How many pixels an effect looks around or spreads, and whether it needs the whole picture, also
@@ -63,23 +64,30 @@ pub(crate) fn reach(f: &Fx, unit: f64, size: (f64, f64)) -> (f64, bool) {
         EffectKind::RgbSplit | EffectKind::Border => (px(0), false),
         EffectKind::Edges => (3.0 * unit, false),
         EffectKind::Glitch => (long * 0.12, true),
-        EffectKind::Shake => (long * 0.05, true),
+        EffectKind::Shake => (long * 0.05 * (f.v[2].max(f.v[3]) / 100.0).max(1.0), true),
         EffectKind::Scanlines | EffectKind::Mirror | EffectKind::Fisheye => (0.0, true),
         EffectKind::DropShadow => (px(0) + px(2) * 1.5, false),
-        _ => (0.0, false),
+        _ => edits::reach(f, unit, size),
     }
 }
 
 impl Renderer {
     /// A canvas of the same size and place.
-    fn same(&mut self, c: &Canvas) -> Canvas {
+    pub(crate) fn same(&mut self, c: &Canvas) -> Canvas {
         let mut n = self.work.canvas(c.w, c.h);
         (n.at, n.pic, n.unit, n.open) = (c.at, c.pic, c.unit, c.open);
         n
     }
 
     /// One pass over a whole canvas.
-    fn step(&mut self, pipe: Pipe, c: Canvas, more: &[&Canvas], time: f64, p: &[[f64; 4]]) -> Canvas {
+    pub(crate) fn step(
+        &mut self,
+        pipe: Pipe,
+        c: Canvas,
+        more: &[&Canvas],
+        time: f64,
+        p: &[[f64; 4]],
+    ) -> Canvas {
         let mut out = self.same(&c);
         let mut n = Numbers::of(&c);
         n.time = time as f32;
@@ -187,7 +195,12 @@ impl Renderer {
                 let (x, y) = (part[1] * c.pic.0 - c.at.0, -part[2] * c.pic.1 - c.at.1);
                 let step = (1.0 - 0.5 * part[0]).powf(1.0 / 256.0);
                 for k in [step, step.powi(16)] {
-                    c = self.step(Pipe::Zoom, c, &[], time, &[[x, y, k, 16.0]]);
+                    if part[0] > 0.0 {
+                        c = self.step(Pipe::Zoom, c, &[], time, &[[x, y, k, 16.0]]);
+                    }
+                }
+                if part[3] > 0.0 {
+                    c = self.step(Pipe::Fringe, c, &[], time, &[[x, y, 0.05 * part[3], 0.0]]);
                 }
                 c
             }
@@ -250,20 +263,7 @@ impl Renderer {
                 self.step(Pipe::Mirror, c, &[], time, &[[x, y, at, 0.0]])
             }
             EffectKind::Fisheye => self.step(Pipe::Lens, c, &[], time, &[[part[0], 0.0, 0.0, 0.0]]),
-            EffectKind::Shake => {
-                // a hand: slow swaying with some faster trembling on it
-                let t = time * (0.3 + 2.2 * part[1]);
-                let sway = |a: f64, b: f64| {
-                    0.55 * (t * 2.1 + a).sin() + 0.3 * (t * 5.3 + b).sin() + 0.15 * (t * 12.7 + a * b).sin()
-                };
-                let most = part[0] * 0.05 * c.pic.0.min(c.pic.1);
-                let (x, y) = (sway(0.3, 1.9) * most, sway(4.1, 0.7) * most);
-                let turn = (sway(2.2, 5.0) * part[0] * 1.2f64).to_radians();
-                // closer, so that the edges stay outside
-                let zoom = 1.0 + 0.1 * part[0] + 2.0 * turn.abs();
-                let (s, k) = turn.sin_cos();
-                self.step(Pipe::Shake, c, &[], time, &[[k / zoom, s / zoom, x, y]])
-            }
+            EffectKind::Shake => self.shake(c, f, time),
             EffectKind::Border => {
                 let e = shape.edge;
                 let edge = [e.l * k, e.t * k, e.r * k, e.b * k];
@@ -279,6 +279,7 @@ impl Renderer {
                 self.work.give(soft);
                 out
             }
+            _ => self.edit(c, f, shape, time, k),
         }
     }
 

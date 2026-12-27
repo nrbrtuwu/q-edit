@@ -4,7 +4,9 @@ use crate::App;
 use crate::icons::Icon;
 use crate::theme::{self, theme};
 use egui::{Context, DragAndDrop, Id, LayerId, Order, Rect, Response, Ui, pos2, vec2};
-use qedit_core::{Effect, Media, MediaId, MediaKind, Project, Props, Source, Text, Time, TransitionKind};
+use qedit_core::{
+    Effect, Media, MediaId, MediaKind, Preset, Project, Props, Source, Text, Time, TransitionKind,
+};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -20,8 +22,8 @@ pub enum Drag {
     Parts { name: String, bin: Option<String>, parts: Vec<FilePart> },
     /// A clip without a file: title, colour, adjustment layer, blur box, another sequence.
     New(Box<NewClip>),
-    /// Effects and numbers to add to the clip they are dropped on: an effect, a colour look, a LUT.
-    Look(Box<LookDrag>),
+    /// Effects and numbers to add to the clip they are dropped on: an effect, a look, a preset.
+    Look(Box<Preset>),
     /// For the cut or the clip's end it is dropped on.
     Transition(TransitionKind),
     /// The appearance of a text (not its words), for the text clip it is dropped on.
@@ -50,14 +52,6 @@ pub struct NewClip {
     pub name: String,
     pub source: Source,
     pub dur: Time,
-    pub props: Props,
-    pub effects: Vec<Effect>,
-}
-
-/// Something to put on an existing clip.
-#[derive(Clone, Debug, PartialEq)]
-pub struct LookDrag {
-    pub name: String,
     pub props: Props,
     pub effects: Vec<Effect>,
 }

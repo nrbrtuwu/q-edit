@@ -593,7 +593,7 @@ fn transition(c: &Cx, clip: &Clip, before: Option<&Clip>, kind: TransitionKind, 
     if let Some(b) = before {
         most = most.min(b.dur);
     }
-    Transition { kind, dur: c.q(dur).max(c.fps.frame_dur()).min(most), ease: Ease::InOut }
+    Transition { kind, dur: c.q(dur).max(c.fps.frame_dur()).min(most), ease: kind.ease() }
 }
 
 impl Cx<'_> {

@@ -505,7 +505,12 @@ impl Dialog for SpeedOnBeat {
                     between: self.between / 100.0,
                     sound: self.sound,
                 };
-                let n = app.ed.edit("Speed on the beat", |p| edit::speed_on_beats(p, &self.ids, &beats, &v));
+                let (smooth, mut n) = (app.settings.editing.smooth_slow, 0);
+                app.ed.edit("Speed on the beat", |p| {
+                    edit::smooth_when_slowed(p, &self.ids, smooth, |p| {
+                        n = edit::speed_on_beats(p, &self.ids, &beats, &v)
+                    });
+                });
                 if n == 0 {
                     app.toasts.warn("There are no beats in the selected clips.");
                 }

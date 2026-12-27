@@ -5,7 +5,7 @@
 // p[1]: mode (0 add, 1 subtract, 2 intersect), 1 = inverted, opacity, what there is before the first one;
 // p[2]: texels of the shape in use, 1 = it is the first one, 1 = there is a shape at all
 @fragment
-fn fs_cover(@builtin(position) f: vec4f) -> @location(0) vec4f {
+fn fs_mask_shape(@builtin(position) f: vec4f) -> @location(0) vec4f {
     var a = u.p[1].w;
     if u.p[2].z < 0.5 {
         a = textureLoad(t0, vec2i(f.xy), 0).r;

@@ -1,18 +1,21 @@
 //! All effects, transitions, colour settings and blend modes on one labelled picture, to look at:
 //! `cargo run --release -p qedit-render --example sheet -- out.png first.mp4 second.mp4 [logo.png]`
 //!
-//! PART=effects, transitions, colour or blend draws only these, ONLY=Glow,Hue only those whose label
-//! begins like this.
+//! PART=effects, transitions, looks, colour or blend draws only these, ONLY=Glow,Hue only those whose label
+//! begins like this. TALL=1 draws them upright, 9:16. SOFT=1 draws without the graphics card, TIME=1 also measures how
+//! long each effect takes at 1920 x 1080.
 use qedit_core::*;
 use qedit_media::{Frame, Layout, tools};
 use qedit_render::{Gpu, Need, Renderer, Scene, Scope, Scopes, read_rgba, scene, text_engine};
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
-const COLUMNS: usize = 4;
-const CELL: (usize, usize) = (384, 216);
 const LABEL: usize = 26;
 const GAP: usize = 6;
+
+static TALL: LazyLock<bool> = LazyLock::new(|| std::env::var("TALL").is_ok());
+static CELL: LazyLock<(usize, usize)> = LazyLock::new(|| if *TALL { (216, 384) } else { (384, 216) });
+static COLUMNS: LazyLock<usize> = LazyLock::new(|| if *TALL { 7 } else { 4 });
 
 struct Sheet {
     renderer: Renderer,
@@ -68,14 +71,21 @@ impl Sheet {
     }
     /// A project with the first picture on V1 for 2 s and the second one after it.
     fn project(&self) -> (Project, ClipId, ClipId) {
-        let mut p = Project::new(1920, 1080, Fps::new(25, 1), 4, 0);
+        let mut p = {
+            let (w, h) = if *TALL { (1080, 1920) } else { (1920, 1080) };
+            Project::new(w, h, Fps::new(25, 1), 4, 0)
+        };
         p.media = self.media.clone();
         p.last_id = 100;
         let two = Time::from_secs(2.0);
         let ids = [ClipId(11), ClipId(12)];
         for (i, id) in ids.into_iter().enumerate() {
             let source = Source::Media { id: MediaId(1 + i as u64), stream: 0 };
-            p.seq_mut().video[0].clips.push(Clip::new(id, source, Time(two.0 * i as i64), two));
+            let mut c = Clip::new(id, source, Time(two.0 * i as i64), two);
+            if *TALL {
+                c.props.set(Prop::Zoom, Time::ZERO, 316.05);
+            }
+            p.seq_mut().video[0].clips.push(c);
         }
         (p, ids[0], ids[1])
     }
@@ -92,7 +102,8 @@ impl Sheet {
     fn close(&mut self, name: &str, p: &Project, t: f64) {
         let mut s = scene(p, p.active, Time::from_secs(t));
         let (w, h) = (CELL.0 as f64, CELL.1 as f64);
-        s.view = Rect { x: 960.0 - w / 2.0, y: 620.0 - h / 2.0, w, h };
+        let (x, y) = (s.width as f64 / 2.0, s.height as f64 * 0.574);
+        s.view = Rect { x: x - w / 2.0, y: y - h / 2.0, w, h };
         self.draw(&format!("{name}, 1:1"), &s);
     }
     fn write(&mut self, path: &str) {
@@ -100,10 +111,10 @@ impl Sheet {
             self.cells.retain(|(name, _)| only.split(',').any(|o| name.starts_with(o)));
         }
         let (w, h) = (CELL.0 + GAP, CELL.1 + LABEL + GAP);
-        let (all_w, all_h) = (w * COLUMNS + GAP, h * self.cells.len().div_ceil(COLUMNS) + GAP);
+        let (all_w, all_h) = (w * (*COLUMNS) + GAP, h * self.cells.len().div_ceil(*COLUMNS) + GAP);
         let mut all: Vec<u8> = [24, 25, 28, 255].repeat(all_w * all_h);
         for (i, (name, data)) in self.cells.iter().enumerate() {
-            let (x, y) = (GAP + i % COLUMNS * w, GAP + i / COLUMNS * h);
+            let (x, y) = (GAP + i % (*COLUMNS) * w, GAP + i / (*COLUMNS) * h);
             for (row, line) in data.chunks(CELL.0 * 4).enumerate() {
                 let at = ((y + LABEL + row) * all_w + x) * 4;
                 for (to, c) in all[at..at + line.len()].chunks_mut(4).zip(line.chunks(4)) {
@@ -129,6 +140,11 @@ fn main() {
         eprintln!("sheet out.png first.mp4 second.mp4 [logo.png]");
         return;
     };
+    let soft = std::env::var("SOFT").is_ok();
+    if soft {
+        // SAFETY: nothing else runs yet
+        unsafe { std::env::set_var("QEDIT_SOFTWARE", "1") };
+    }
     let gpu = Gpu::headless(None).unwrap();
     println!("{} ({})", gpu.name, gpu.backend);
     let (renderer, scopes) = (Renderer::new(&gpu), Scopes::new(&gpu));
@@ -137,6 +153,9 @@ fn main() {
     s.media(2, still(b, false), false);
     if let Some(logo) = rest.first() {
         s.media(3, still(logo, true), true);
+    }
+    if std::env::var("TIME").is_ok() {
+        measure(&mut s);
     }
     let want = |part: &str| std::env::var("PART").is_ok_and(|p| p == part) || std::env::var("PART").is_err();
     let (plain, first, second) = s.project();
@@ -155,6 +174,13 @@ fn main() {
             }
         }
     }
+    if want("looks") {
+        for (look, _) in edit_looks() {
+            let mut p = plain.clone();
+            look.put(p.seq_mut().clip_mut(first).unwrap(), (1920, 1080));
+            s.at(&look.name, &p, 1.0);
+        }
+    }
     if want("colour") {
         colour(&mut s, &plain, first);
     }
@@ -164,11 +190,57 @@ fn main() {
     s.write(out);
 }
 
+/// How long the graphics card needs for each effect and transition, beyond the picture itself.
+fn measure(s: &mut Sheet) {
+    let (plain, first, second) = s.project();
+    let frames = s.frames.clone();
+    let find = |n: &Need| frames.get(&n.media).cloned();
+    let mut time = |p: &Project, at: f64| {
+        let gpu = s.renderer.gpu().clone();
+        let now = scene(p, p.active, Time::from_secs(at));
+        let (w, h) = (now.width, now.height);
+        let mut best = f64::MAX;
+        for _ in 0..4 {
+            let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+            let start = std::time::Instant::now();
+            for _ in 0..12 {
+                s.renderer.render(&now, &find, w, h);
+            }
+            let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+            best = best.min(start.elapsed().as_secs_f64() * 1000.0 / 12.0);
+        }
+        best
+    };
+    let none = time(&plain, 0.0);
+    println!("{none:.2} ms without any");
+    let mut all = vec![];
+    for m in EFFECTS.iter().filter(|m| !m.file) {
+        let mut p = plain.clone();
+        p.seq_mut().clip_mut(first).unwrap().effects.push(Effect::new(m.kind));
+        all.push((time(&p, 0.0) - none, m.name));
+    }
+    let mut p = plain.clone();
+    for (kind, _, name) in TransitionKind::ALL {
+        let t = Transition { kind: *kind, dur: Time::from_secs(1.0), ease: Ease::Linear };
+        p.seq_mut().clip_mut(second).unwrap().trans_in = Some(t);
+        all.push((time(&p, 2.44) - none, name));
+    }
+    all.sort_by(|a, b| b.0.total_cmp(&a.0));
+    all.iter().take(24).for_each(|(ms, name)| println!("{ms:6.2} ms {name}"));
+}
+
 fn effects(s: &mut Sheet, plain: &Project, first: ClipId) {
     for m in EFFECTS.iter().filter(|m| !m.file) {
         let mut p = plain.clone();
         let c = p.seq_mut().clip_mut(first).unwrap();
         c.effects.push(Effect::new(m.kind));
+        if m.kind == EffectKind::ImpactFrame {
+            c.effects[0].params[1].value = 0.0;
+        }
+        if m.kind == EffectKind::MotionTile {
+            c.props.set(Prop::Zoom, Time::ZERO, 55.0);
+            c.props.set(Prop::Rotation, Time::ZERO, 12.0);
+        }
         if m.group == "Frame" {
             c.props.set(Prop::Zoom, Time::ZERO, 70.0);
             c.backdrop = Backdrop::Color(Color::rgb(236, 232, 224));
@@ -184,7 +256,15 @@ fn effects(s: &mut Sheet, plain: &Project, first: ClipId) {
         }
     }
     if s.media.len() > 2 {
-        for kind in [EffectKind::Glow, EffectKind::Border, EffectKind::DropShadow, EffectKind::LightLeak] {
+        for kind in [
+            EffectKind::Glow,
+            EffectKind::Border,
+            EffectKind::DropShadow,
+            EffectKind::LightLeak,
+            EffectKind::StickerOutline,
+            EffectKind::DeepGlow,
+            EffectKind::Shake,
+        ] {
             let mut p = plain.clone();
             let mut c = Clip::new(
                 ClipId(20),

@@ -3,17 +3,19 @@ use crate::App;
 use crate::panels::color::lab::{self, Lab};
 use egui::TextureId;
 use qedit_core::{
-    Clip, ClipId, Ease, Effect, EffectKind, Fps, Media, MediaId, MediaInfo, MediaKind, Project, Source, Time,
-    TrackKind, Transition, TransitionKind,
+    Clip, ClipId, Ease, Effect, EffectKind, Fps, Media, MediaId, MediaInfo, MediaKind, Preset, Project, Prop,
+    Source, Time, TrackKind, Transition, TransitionKind,
 };
 use qedit_media::{Frame, Layout};
 use std::sync::{Arc, OnceLock};
 
 /// What a tile previews.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Preview {
+pub enum Preview<'a> {
     Effect(EffectKind),
     Transition(TransitionKind),
+    /// A look or an own preset, and a name for its picture.
+    Preset(&'a str, &'a Preset),
 }
 
 const W: u32 = 192;
@@ -58,8 +60,18 @@ fn samples() -> &'static [Arc<Frame>; 2] {
 }
 
 /// A sequence of the samples with the effect or transition on it, and the moment to show.
-fn demo(kind: Preview, phase: f32) -> (Project, Time) {
-    let mut p = Project::new(W, H, Fps::new(30, 1), 1, 0);
+fn demo(kind: Preview<'_>, phase: f32) -> (Project, Time) {
+    use EffectKind as E;
+    // sizes in pixels are meant for a large picture
+    let large = match kind {
+        Preview::Preset(..) => true,
+        Preview::Effect(k) => {
+            matches!(k, E::DeepGlow | E::LightStreaks | E::NeonEdges | E::Wave | E::Warp | E::StickerOutline)
+        }
+        Preview::Transition(_) => false,
+    };
+    let (wide, high) = if large { (W * 5, H * 5) } else { (W, H) };
+    let mut p = Project::new(wide, high, Fps::new(30, 1), 1, 0);
     for id in [1u64, 2] {
         let info = MediaInfo { width: W, height: H, ..Default::default() };
         p.media.push(Media {
@@ -89,9 +101,25 @@ fn demo(kind: Preview, phase: f32) -> (Project, Time) {
             let mut e = Effect::new(kind);
             // still ones grow and shrink while the mouse is on them; in the middle they are as they come
             if let Some(a) = e.params.first_mut() {
-                a.value *= 0.2 + 1.6 * f64::from(phase);
+                let m = &kind.meta().params[0];
+                a.value = (a.value * (0.2 + 1.6 * f64::from(phase))).clamp(m.min, m.max);
             }
+            match kind {
+                E::ImpactFrame => e.params[1].value = 0.0,
+                E::MotionTile | E::StickerOutline => {
+                    first.props.set(Prop::Zoom, Time::ZERO, 60.0);
+                    first.props.set(Prop::Rotation, Time::ZERO, 8.0);
+                }
+                _ => {}
+            }
+            // between two flashes
+            let later = if kind == E::Flash { 0.09 } else { 0.0 };
             first.effects.push(e);
+            p.seq_mut().tracks_mut(TrackKind::Video)[0].clips.push(first);
+            Time::from_secs(0.2 + later + 1.6 * f64::from(phase))
+        }
+        Preview::Preset(_, preset) => {
+            preset.put(&mut first, (wide, high));
             p.seq_mut().tracks_mut(TrackKind::Video)[0].clips.push(first);
             Time::from_secs(0.2 + 1.6 * f64::from(phase))
         }
@@ -107,14 +135,17 @@ fn demo(kind: Preview, phase: f32) -> (Project, Time) {
 
 /// A picture of what an effect or transition does, `phase` (0..1) of the way through its movement. There is none
 /// without a graphics card, or yet: they are made one after another.
-pub fn effect_picture(app: &App, kind: Preview, phase: f32) -> Option<TextureId> {
-    // a LUT without a file changes nothing
-    if kind == Preview::Effect(EffectKind::Lut) {
+pub fn effect_picture(app: &App, kind: Preview<'_>, phase: f32) -> Option<TextureId> {
+    // a LUT without a file changes nothing, and fewer pictures a second aren't seen in one
+    if matches!(kind, Preview::Effect(EffectKind::Lut | EffectKind::FewerPictures)) {
         return None;
     }
     let lab = lab::lab(app)?;
     let mut lab = lab.lock();
-    let name = format!("tile {kind:?}");
+    let name = match kind {
+        Preview::Preset(name, _) => format!("tile {name}"),
+        _ => format!("tile {kind:?}"),
+    };
     let old = lab.get(&name).map(|p| p.0);
     let frame = app.ctx.cumulative_frame_nr();
     if old.is_none() {

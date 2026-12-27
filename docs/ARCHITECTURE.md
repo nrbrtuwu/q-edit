@@ -99,6 +99,9 @@ it with everything it started; none of that waits.
   `cargo run --release -p qedit-render --example between` compares with real pictures and measures the time.
 - `Readback`: finished frames back to memory as NV12, several in flight, for the encoder.
 - `Scopes`: waveform, parade, vectorscope and histogram of a texture.
+- Effects and transitions for edits: which passes they are made of is in `edits.rs` and `moves.rs`, what they look like in
+  `shaders/edits.wgsl` and `shaders/moves.wgsl`. Direct3D's compiler gives up on `v[i] = ..` for vectors in loops: run the
+  tests with `QEDIT_SOFTWARE=1` after changing a shader. `examples/sheet.rs` draws all of them (`TALL=1`, `TIME=1`).
 
 - Masks (renderer/mask.rs) are drawn small by the processor, kept as long as they don't change, and softened and applied on the
   graphics card before the effects, so that shadows and glow go around what is cut out. `clip_space` is the way between the

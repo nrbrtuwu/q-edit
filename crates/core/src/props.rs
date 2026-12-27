@@ -15,6 +15,8 @@ pub enum Unit {
     Stops,
     Semitones,
     Seconds,
+    /// 0 = off, 1 = on.
+    Switch,
 }
 
 /// How a number is shown and limited. The slider covers soft_min..soft_max, typing min..max.

@@ -2,12 +2,14 @@
 //!
 //! [`scene()`] works out what is to be seen, [`Renderer`] draws it, [`Readback`] brings finished
 //! pictures back to memory for the encoder and [`Scopes`] measures them.
+mod edits;
 mod effects;
 mod flow;
 pub mod geometry;
 pub mod gpu;
 pub mod grade;
 pub mod lut;
+mod moves;
 mod passes;
 pub mod readback;
 pub mod renderer;
