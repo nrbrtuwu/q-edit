@@ -179,7 +179,8 @@ impl Tracker {
         let before = if self.before.0.is_empty() { &self.first } else { &self.before };
         let long = now.size().0.max(now.size().1);
         let one = Way::NONE.matrix();
-        let (mut found, mut steps): (Vec<(Pt, Pt)>, Vec<(Pt, Pt)>) = (vec![], vec![]);
+        let mut found: Vec<(Pt, Pt)> = vec![];
+        let mut steps: Vec<(Pt, Pt)> = vec![];
         for (from, last) in &self.spots {
             let Some((q, alike)) = find(before, &now, *last, *last, one, 4) else { continue };
             // the same way back has to end where it began
@@ -282,7 +283,9 @@ fn gray(f: &Frame) -> Gray {
         Layout::Yuv420 => f.data[..w * h].iter().map(|v| *v as f32).collect(),
         _ => f
             .data
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|p| 0.21 * p[0] as f32 + 0.72 * p[1] as f32 + 0.07 * p[2] as f32)
             .collect(),
     };

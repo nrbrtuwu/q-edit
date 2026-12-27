@@ -78,7 +78,7 @@ impl Levels {
 /// how the picture was turned and grown in between. Starts `levels` steps down, where far ways are short.
 pub fn find(a: &Levels, b: &Levels, p: Pt, guess: Pt, m: [f64; 4], levels: usize) -> Option<(Pt, f64)> {
     let det = m[0] * m[3] - m[1] * m[2];
-    if !(det.abs() > 1e-3) {
+    if det.is_nan() || det.abs() <= 1e-3 {
         return None;
     }
     // from an offset in b to the one in a

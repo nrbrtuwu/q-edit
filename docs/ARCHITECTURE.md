@@ -50,6 +50,10 @@ with names, ranges and defaults; keyframes), `effects.rs` (table of effects), `h
 - `file.rs`: `.qedit` project files (JSON of `Project`); `legacy.rs`: import of versions 1.x and 2.x; `templates.rs`;
   `autosave.rs`: recovery and backups; `subtitles.rs`: .srt / .vtt; `captions.rs`: words to captions, text styles.
 
+- `mask.rs`: masks on clips (`Clip.masks`): rectangle, ellipse or a path, with numbers and paths that can have keyframes. They
+  live in the clip's own picture, so they move with it. `Clip.mask_effects`: they don't cut, they say where colours and
+  effects work. `edit::add_mask`, `edit::text_behind`.
+
 ## crates/media
 
 FFmpeg runs as a program of its own, through pipes. Dropping a `Program`, using its `Cancel` or the end of q-edit kills
@@ -85,6 +89,10 @@ it with everything it started; none of that waits.
 - `Readback`: finished frames back to memory as NV12, several in flight, for the encoder.
 - `Scopes`: waveform, parade, vectorscope and histogram of a texture.
 
+- Masks (renderer/mask.rs) are drawn small by the processor, kept as long as they don't change, and softened and applied on the
+  graphics card before the effects, so that shadows and glow go around what is cut out. `clip_space` is the way between the
+  frame and a clip's own picture.
+
 ## crates/audio
 
 - `Mixer::mix(at, out, meters)`: the sequence's sound from sample `at` on: volume with keyframes, pan, fades, crossfades,
@@ -115,6 +123,8 @@ it with everything it started; none of that waits.
     the `Mixer` through a named pipe (`media::SideInput`). If an encoder fails, the next one that works takes over.
   - `presets()` and `Settings` say what can be chosen; `Settings::frame / fps / estimate / encoders` what comes of it.
   - `still(...)`, `Stills`: single pictures exactly as exported, in the background for the export page.
+
+- `follow::follow(&Follow, ..)`: finds out how something moves through a file, for masks and what is attached to them.
 
 ## crates/app
 

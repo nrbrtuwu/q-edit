@@ -15,6 +15,8 @@ use qedit_render::{clip_anchor, clip_space};
 use std::sync::Arc;
 
 type Pt = (f64, f64);
+/// A number and its values at times of the source.
+type Row = (Prop, Vec<(Time, f64)>);
 
 /// What of a mask follows the movement.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -337,7 +339,7 @@ fn attached(
     other: ClipId,
     t0: Time,
     grow: bool,
-) -> Option<Vec<(Prop, Vec<(Time, f64)>)>> {
+) -> Option<Vec<Row>> {
     let s = p.seq();
     let (c, o) = (s.clip(clip)?, s.clip(other)?);
     let m = c.mask(id)?;
@@ -612,7 +614,7 @@ pub(crate) const MENU: &[&str] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
-    use qedit_core::{Color, Fps, MediaInfo};
+    use qedit_core::{Fps, MediaInfo};
 
     fn s(x: f64) -> Time {
         Time::from_secs(x)
@@ -707,6 +709,5 @@ mod tests {
         near(at(0, 50), -50.0);
         near(at(2, 50), 150.0);
         near(at(3, 50), 0.0);
-        let _ = Color::BLACK;
     }
 }
