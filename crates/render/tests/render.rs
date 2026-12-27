@@ -854,3 +854,41 @@ fn movement_is_blurred() {
     assert!((light(&soft) / light(&sharp) - 1.0).abs() < 0.02);
     assert_eq!(soft.at(160, 90), WHITE);
 }
+
+/// Blur of what moves in a video, of a transition that moves, and of shaking.
+#[test]
+fn other_movement_is_blurred_too() {
+    let mut s = Stage::new(320, 180);
+    let bar = |x: u32, y: u32, n: f64| {
+        let inside = (60.0..120.0).contains(&(x as f64 - 24.0 * n)) && (40..140).contains(&y);
+        if inside { [200 + (y % 40) as u8, 180, 90, 255] } else { [20, 30, 60 + (y % 30) as u8, 255] }
+    };
+    let (id, frames) = film(&mut s, 5, bar);
+    // the width of the bar's left edge in the middle row
+    let edge = |i: &Image| (0..320).filter(|x| (45..175).contains(&i.at(*x, 90)[1])).count();
+    let sharp = film_at(&s, &frames, 10);
+    s.set(id, &[(Prop::MotionBlur, 100.0)]);
+    assert_eq!(sharp.differs(&film_at(&s, &frames, 10)), 0, "nothing moves but the video");
+    s.clip(id).blur_of = BlurOf::Picture;
+    let soft = film_at(&s, &frames, 10);
+    if renderer().gpu().software {
+        return assert_eq!(sharp.differs(&soft), 0);
+    }
+    assert!(edge(&sharp) <= 2 && edge(&soft) >= 4, "{} {}", edge(&sharp), edge(&soft));
+    assert_eq!(soft.at(10, 90), sharp.at(10, 90), "what stands still stays sharp");
+
+    let mut s = Stage::new(320, 180);
+    let id = s.solid(WHITE);
+    let kind = TransitionKind::ALL.iter().find(|k| k.1.contains("Push")).unwrap().0;
+    s.clip(id).trans_in = Some(Transition { kind, dur: Time::SECOND, ease: Ease::Linear });
+    let sharp = s.draw(0.52);
+    s.set(id, &[(Prop::MotionBlur, 100.0)]);
+    assert!(s.draw(0.52).differs(&sharp) > 40, "a transition");
+
+    let mut s = Stage::new(320, 180);
+    let id = s.picture(320, 180, colourful);
+    s.effect(id, EffectKind::Shake, &[]);
+    let sharp = s.draw(0.52);
+    s.set(id, &[(Prop::MotionBlur, 100.0)]);
+    assert!(s.draw(0.52).differs(&sharp) > 10, "shaking");
+}
