@@ -32,6 +32,8 @@ pub(crate) struct Want {
     pub clip: ClipId,
     media: MediaId,
     source: Time,
+    /// Every picture of the file is needed, one after the other.
+    each: bool,
 }
 
 /// One moment that will be shown.
@@ -119,6 +121,7 @@ impl Feeder {
             clip: need.clip,
             media: need.media,
             source: need.source,
+            each: need.each,
         })
     }
 
@@ -163,10 +166,12 @@ impl Feeder {
                         if self.lanes.len() >= MOST_LANES || job.what == Use::Rough && rough() >= MOST_ROUGH {
                             return (usize::MAX, 0);
                         }
-                        self.lanes.extend(self.open(p, job, i, w));
-                        made.resize(self.lanes.len(), 0);
-                        until.resize(self.lanes.len(), None);
-                        (self.lanes.len() - 1, 0)
+                        let Some(lane) = self.open(p, job, i, w) else { return (usize::MAX, 0) };
+                        let slot = if w.each { lane.slot(w).unwrap_or(0) } else { 0 };
+                        self.lanes.push(lane);
+                        made.push(0);
+                        until.push(None);
+                        (self.lanes.len() - 1, slot)
                     });
                     if let Some(u) = until.get_mut(n) {
                         let slot = if i < job.near || slot < WARM { slot } else { -1 };
@@ -229,7 +234,27 @@ impl Feeder {
             ..FrameSpec::of(m, proxy, w.source, job.fps, size)
         };
         let next = job.ticks.get(i + 1).map_or(1, |t| t.frame - job.ticks[i].frame);
-        let spec = match steps(m, &path, job.fps) {
+        let steps = if w.each { None } else { steps(m, &path, job.fps) };
+        let spec = match steps {
+            None if w.each => {
+                // slow motion may stay between the same two pictures for longer than it is looked ahead
+                let back = path.iter().find(|t| **t != w.source).map_or_else(
+                    || {
+                        p.sequences.iter().find_map(|s| s.clip(w.clip)).is_some_and(|c| c.reversed)
+                            != (next < 0)
+                    },
+                    |t| *t < w.source,
+                );
+                let pair = job.ticks[i].wants.iter().filter(|n| n.clip == w.clip && n.media == w.media);
+                let start = if back { pair.map(|n| n.source).max() } else { None };
+                FrameSpec {
+                    start: start.unwrap_or(w.source),
+                    fps: m.info.fps.unwrap_or_default(),
+                    reversed: back,
+                    ..spec
+                }
+            }
+
             Some((speed, reversed)) => FrameSpec { speed, reversed, ..spec },
             None => along(p, w.clip, &path, next, &spec).unwrap_or_else(|| FrameSpec {
                 fps: m.info.fps.unwrap_or_default(),

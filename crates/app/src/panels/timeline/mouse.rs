@@ -7,6 +7,7 @@ use super::{Tool, draw};
 use crate::App;
 use crate::icons::Icon;
 use crate::panels::Panel;
+use crate::panels::inspector::ramp::{level, moved, percent, speed_at};
 use crate::selection::{Edge as Cut, Gap};
 use crate::settings::{DropMode, Wheel, ZoomAt, DoubleClick};
 use crate::widgets::{self as w, Picked};
@@ -51,6 +52,10 @@ pub(super) enum Part {
     Volume,
     /// A keyframe of the volume, by its number.
     Key(usize),
+    /// The line of a speed that changes.
+    Speed,
+    /// A point of it, by its number.
+    SpeedPoint(usize),
 }
 
 /// What is being dragged.
@@ -86,6 +91,13 @@ pub(super) enum What {
         key: Key,
         /// It stays between its neighbours.
         between: (Time, Time),
+    },
+    /// One point of the speed curve, or the two beside a part of the line. The clips get the same curve.
+    Speed {
+        ids: Vec<ClipId>,
+        points: Vec<usize>,
+        /// How fast it is where the line was taken.
+        was: f64,
     },
     /// A frame that selects what it touches, together with these.
     Band {
@@ -202,6 +214,10 @@ pub(super) fn points(app: &App, p: &Project, without: &HashSet<ClipId>, playhead
     if s.snap_marks {
         v.extend([seq.mark_in, seq.mark_out].into_iter().flatten());
     }
+    if s.snap_beats {
+        let clips = seq.audio.iter().flat_map(|t| &t.clips).filter(|c| !without.contains(&c.id));
+        v.extend(clips.flat_map(|c| edit::clip_beats(p, c, qedit_core::Rhythm::Every)).map(|b| seq.fps.round(b.t)));
+    }
     v.sort_unstable();
     v.dedup();
     v
@@ -285,6 +301,14 @@ pub(super) fn hit(app: &App, m: &Map, p: &Project, pos: Pos2) -> Hit {
         }
         if (look::volume_y(below, c.get(Prop::Gain, at)) - pos.y).abs() < 4.0 {
             return on(c, Part::Volume);
+        }
+    }
+    if look::has_speed_line(c, track.kind, body) && body.contains(pos) {
+        if let Some((i, _)) = look::speed_points(m, c, body).find(|k| k.1.distance(pos) < 6.5) {
+            return on(c, Part::SpeedPoint(i));
+        }
+        if (look::speed_y(body, c.speed_at(at)) - pos.y).abs() < 4.0 {
+            return on(c, Part::Speed);
         }
     }
     on(c, Part::Body)
@@ -389,6 +413,15 @@ fn press(app: &mut App, m: &Map, p: &Project, here: Hit, pos: Pos2, mods: Modifi
                 *part = Part::Key(i);
             }
         }
+        (Tool::Select, Hit::Clip { id, part: Part::Speed, .. }) if mods.command => {
+            let Some(c) = p.seq().clip(id) else { return };
+            let (ramp, i) = edit::with_point(c, c.source_time(m.time(pos.x)));
+            let ids = family(app, p, id, false);
+            app.ed.edit("Add speed point", |p| edit::set_ramp(p, &ids, true, |_| ramp.clone()));
+            if let Some(Hit::Clip { part, .. }) = &mut app.ui.timeline.pressed {
+                *part = Part::SpeedPoint(i);
+            }
+        }
         (tool, Hit::Clip { id, part, .. }) => {
             // with a key held it depends on what comes next, a click or a drag
             let later = tool == Tool::Select && part == Part::Body && (mods.any());
@@ -460,6 +493,13 @@ fn twice(app: &mut App, here: Hit) {
                     c.props.tidy(Prop::Gain);
                 }
             });
+        }
+        Hit::Clip { id, part: Part::SpeedPoint(i), .. } => {
+            let p = app.ed.project().clone();
+            let Some(mut ramp) = p.seq().clip(id).map(|c| c.ramp.clone()).filter(|r| i < r.len()) else { return };
+            ramp.remove(i);
+            let ids = family(app, &p, id, false);
+            app.ed.edit("Remove speed point", |p| edit::set_ramp(p, &ids, true, |_| ramp.clone()));
         }
         Hit::Clip { id, part: Part::Volume, .. } => {
             app.ed.edit("Reset volume", |p| {
@@ -566,6 +606,14 @@ fn cursor(app: &mut App, ui: &Ui, m: &Map, here: Hit, pos: Pos2, mods: Modifiers
                 }
                 Part::Key(_) => {
                     hint("Drag to move the keyframe, double-click to remove it.");
+                    shape(C::PointingHand);
+                }
+                Part::Speed => {
+                    hint("Drag to make this part faster or slower. Ctrl+click adds a speed point.");
+                    shape(C::ResizeVertical);
+                }
+                Part::SpeedPoint(_) => {
+                    hint("Drag up for faster, down for slower, or sideways. Double-click removes the point.");
                     shape(C::PointingHand);
                 }
             },
@@ -703,6 +751,19 @@ fn start(
             let after = keys.get(i + 1).map_or(Time::MAX, |k| k.t - Time(1));
             hold(What::Key { key, between: (before, after) }, pos)
         }
+        (_, Part::Speed | Part::SpeedPoint(_)) => {
+            let c = p.seq().clip(id)?;
+            let ids = family(app, p, id, false);
+            let (was, points) = if let Part::SpeedPoint(i) = part {
+                (c.ramp.get(i)?.speed * c.speed, vec![i])
+            } else {
+                let at = m.time(pos.x);
+                let after = c.ramp.partition_point(|k| k.at <= c.source_time(at));
+                let beside = [after.checked_sub(1), Some(after).filter(|i| *i < c.ramp.len())];
+                (c.speed_at(at), beside.into_iter().flatten().collect())
+            };
+            hold(What::Speed { ids, points, was }, pos)
+        }
     }
 }
 
@@ -802,7 +863,7 @@ fn limit(p: &Project, id: ClipId, edge: Edge) -> &'static str {
     };
     let Some(len) = len else { return "No room" };
     let tail = (edge == Edge::End) != c.reversed;
-    let end = if tail { c.offset + c.dur.scale(c.speed) + frame > len } else { c.offset < frame };
+    let end = if tail { c.source_end() + frame.scale(c.speed_at(c.end())) > len } else { c.offset < frame };
     match (end, edge) {
         (true, Edge::Start) => "The file starts here",
         (true, Edge::End) => "The file ends here",
@@ -970,7 +1031,7 @@ fn step(app: &mut App, ui: &Ui, m: &Map, g: &mut Grab, mods: Modifiers) {
                 let Some(now) = p.seq().clip(id) else { return };
                 let source = now.source_time(now.start);
                 let got = if slip {
-                    let by = (source - c.source_time(c.start)).scale(1.0 / c.speed);
+                    let by = c.timeline_len(c.source_time(c.start), source);
                     if c.reversed { -by } else { by }
                 } else {
                     now.start - c.start
@@ -1055,6 +1116,36 @@ fn step(app: &mut App, ui: &Ui, m: &Map, g: &mut Grab, mods: Modifiers) {
             });
             g.was.clear();
             g.note = lines(vec![decibels(v), view::time_text(style, m.fps, at)]);
+        }
+        What::Speed { ids, points, was } => {
+            let Some((r, c)) = &held else { return };
+            let Some(row) = m.row(*r) else { return };
+            let clip = m.clip(row, c);
+            let body = look::parts(clip, app.settings.timeline.clip_names).body;
+            let body = if body.height() < 12.0 { clip } else { body };
+            let one = points.len() == 1;
+            shape(if one { CursorIcon::Grabbing } else { CursorIcon::ResizeVertical });
+            let d = g.at - g.from;
+            // straight up or to the side is easy to hit
+            let up = if d.y.abs() < 3.0 { 0.0 } else { -d.y * if mods.shift { 0.2 } else { 1.0 } };
+            let side = one && d.x.abs() >= 4.0;
+            let new = if up == 0.0 { was } else { speed_at(level(was) + up / (body.height() - 8.0).max(8.0)) };
+            let place = c.ramp.get(points[0]).map_or(c.start, |k| c.timeline_time(k.at));
+            let (at, snapped) = if side { aim(app, m, place + raw, &g.points.1, mods.shift) } else { (place, None) };
+            mark = snapped;
+            let at = at.clamp(c.start, c.end());
+            let mut ramp = c.ramp.clone();
+            for &i in &points {
+                let to = if side { c.source_time(at) } else { ramp[i].at };
+                ramp = moved(&ramp, i, to, ramp[i].speed * new / was);
+            }
+            let step = (at.0, (new * 1000.0) as i64, 1);
+            redo(app, g, step, up == 0.0 && !side, "Change speed curve", |p| {
+                edit::set_ramp(p, &ids, true, |_| ramp.clone());
+            });
+            g.was.clear();
+            let now = app.ed.project().seq().clip(c.id).map_or(c.dur, |c| c.dur);
+            g.note = lines(vec![percent(new), format!("Length {}", text(now, false))]);
         }
         What::Band { keep } => band(app, m, g, keep, mods.alt),
         What::Zoom => shape(CursorIcon::ZoomIn),

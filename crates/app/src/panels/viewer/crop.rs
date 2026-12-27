@@ -86,7 +86,7 @@ fn at_work(app: &App) -> Option<Work> {
     let p = app.ed.project();
     let s = p.seq();
     match app.ui.viewer.mode {
-        Mode::Move => None,
+        Mode::Move | Mode::Pen(_) => None,
         Mode::CropFrame => {
             let (w, h) = (s.width as f64, s.height as f64);
             let place = Place { x: w / 2.0, y: h / 2.0, w, h, turn: 0.0 };
@@ -113,7 +113,7 @@ fn at_work(app: &App) -> Option<Work> {
 fn set(app: &App, p: &mut Project, k: &Work, b: Box4) {
     let (w, h) = (k.place.w.max(1.0), k.place.h.max(1.0));
     match app.ui.viewer.mode {
-        Mode::Move => {}
+        Mode::Move | Mode::Pen(_) => {}
         Mode::CropFrame => {
             // encoders want even numbers
             let even = |v: f64| (v / 2.0).round() * 2.0;
@@ -158,7 +158,7 @@ pub fn begin(app: &mut App, id: ClipId) {
 
 /// Whether the mode still makes sense; else it ends by itself.
 pub fn check(app: &mut App) {
-    if app.ui.viewer.mode != Mode::Move && at_work(app).is_none() {
+    if !matches!(app.ui.viewer.mode, Mode::Move | Mode::Pen(_)) && at_work(app).is_none() {
         app.ui.viewer.mode = Mode::Move;
     }
 }

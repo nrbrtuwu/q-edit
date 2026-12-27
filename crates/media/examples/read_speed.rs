@@ -99,6 +99,7 @@ fn main() {
             mark_in: None,
             mark_out: None,
             proxy: None,
+            beats: None,
             offline: false,
         };
         let wait = |what: &str, ready: &dyn Fn() -> bool| {

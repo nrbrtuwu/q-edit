@@ -74,6 +74,7 @@ impl Stage {
             mark_in: None,
             mark_out: None,
             proxy: None,
+            beats: None,
             offline: false,
         });
         self.frames.insert(id, Arc::new(frame));
@@ -742,4 +743,153 @@ fn can_work_on_another_thread() {
     sent::<Renderer>();
     sent::<Readback>();
     sent::<Scopes>();
+}
+
+/// A file of 5 pictures per second on a timeline of 25, whose picture `n` is made by `f`.
+fn film(s: &mut Stage, count: u32, f: impl Fn(u32, u32, f64) -> Px) -> (ClipId, Vec<Arc<Frame>>) {
+    let (w, h) = (s.p.seq().width, s.p.seq().height);
+    let make = |n: u32| {
+        let data = (0..w * h).flat_map(|i| f(i % w, i / w, n as f64)).collect();
+        Arc::new(Frame::new(w, h, Layout::Rgba, data))
+    };
+    let frames: Vec<_> = (0..count).map(make).collect();
+    let clip = s.picture(w, h, |_, _| BLACK);
+    let m = s.p.media.last_mut().unwrap();
+    m.kind = MediaKind::Video;
+    m.info.fps = Some(Fps::new(5, 1));
+    m.info.dur = Time::from_secs(count as f64 / 5.0);
+    (clip, frames)
+}
+/// Draws one frame of the timeline.
+fn film_at(s: &Stage, frames: &[Arc<Frame>], n: i64) -> Image {
+    let (w, h) = (s.p.seq().width, s.p.seq().height);
+    let of = |t: Time| frames.get(Fps::new(5, 1).frame(t + Time(9)) as usize).cloned();
+    let mut r = renderer();
+    let scene = scene(&s.p, s.p.active, s.p.seq().fps.time(n));
+    let picture = r.render(&scene, &|n| of(n.source), w, h).clone();
+    let data = read_rgba(r.gpu(), &picture).unwrap();
+    Image { w: w as usize, h: h as usize, data }
+}
+fn psnr(a: &Image, b: &Image) -> f64 {
+    let sum: f64 = a.data.iter().zip(&b.data).map(|(a, b)| (a.abs_diff(*b) as f64).powi(2)).sum();
+    10.0 * (255.0f64.powi(2) * a.data.len() as f64 / sum.max(1.0)).log10()
+}
+
+/// Something with a pattern moves in front of a background that moves the other way. What optical flow makes between two
+/// pictures is much closer to the truth than a blend, at a cut nothing is mixed, and held drawings stay as they are.
+#[test]
+fn pictures_in_between_are_like_real_ones() {
+    let mut s = Stage::new(480, 270);
+    let look = |x: u32, y: u32, n: f64| {
+        let (px, py) = (x as f64 - 100.0 - 20.0 * n, y as f64 - 90.0 - 5.0 * n);
+        // spots of several sizes, never the same twice, like in a photo
+        let spots = |x: f64, y: f64, seed: i64| {
+            let dot = |x: f64, y: f64| {
+                let n = (x as i64 * 73_856_093) ^ (y as i64 * 19_349_663) ^ (seed * 83_492_791);
+                (n.wrapping_mul(n.wrapping_mul(n) & 0xffff_ffff) >> 11 & 255) as f64
+            };
+            let (i, j, u, v) = (x.floor(), y.floor(), x - x.floor(), y - y.floor());
+            let row = |j: f64| dot(i, j) * (1.0 - u) + dot(i + 1.0, j) * u;
+            row(j) * (1.0 - v) + row(j + 1.0) * v
+        };
+        let at = |x: f64, y: f64, a: f64| {
+            let c = |s: i64| {
+                let (x, y) = (x + 900.0, y + 900.0);
+                (0.6 * spots(x / 23.0, y / 23.0, s + a as i64) + 0.4 * spots(x / 6.0, y / 6.0, s + 50)) as u8
+            };
+            [c(1), c(2), c(3), 255]
+        };
+        if (0.0..120.0).contains(&px) && (0.0..100.0).contains(&py) {
+            at(px, py, 9.0)
+        } else {
+            at(x as f64 + 10.0 * n, y as f64, 0.0)
+        }
+    };
+    let (clip, mut frames) = film(&mut s, 4, look);
+    let mut draw = |frames: &[Arc<Frame>], way: Between, n: i64| {
+        s.clip(clip).between = way;
+        film_at(&s, frames, n)
+    };
+    for (n, share) in [(6, 1.2), (8, 1.6)] {
+        let data = (0..480 * 270).flat_map(|i| look(i % 480, i / 480, share)).collect();
+        let truth = Image { w: 480, h: 270, data };
+        let [off, blend, flow] = Between::ALL.map(|(way, _)| psnr(&draw(&frames, way, n), &truth));
+        if renderer().gpu().software {
+            assert_eq!(flow, blend, "without a graphics card it is a blend");
+        } else {
+            assert!(flow > blend + 8.0 && flow > off + 8.0, "{off:.1} {blend:.1} {flow:.1} dB");
+        }
+    }
+    let first = draw(&frames, Between::Nearest, 5);
+    assert!(psnr(&first, &draw(&frames, Between::Motion, 5)) > 60.0, "a real picture stays as it is");
+    if renderer().gpu().software {
+        return;
+    }
+    frames[2] = Arc::new(Frame::new(480, 270, Layout::Rgba, frames[1].data.to_vec()));
+    assert!(psnr(&first, &draw(&frames, Between::Motion, 7)) > 45.0, "a held drawing");
+    let other = (0..480 * 270).flat_map(|i| colourful(i % 480 / 9 + 7, i / 480 / 9)).collect();
+    frames[2] = Arc::new(Frame::new(480, 270, Layout::Rgba, other));
+    assert!(psnr(&first, &draw(&frames, Between::Motion, 6)) > 45.0, "before a cut");
+}
+
+/// Keyframed movement is smeared along its way, by as much as the shutter is open, and only while something moves.
+#[test]
+fn movement_is_blurred() {
+    let mut s = Stage::new(320, 180);
+    let id = s.solid(WHITE);
+    s.set(id, &[(Prop::Zoom, 25.0)]);
+    let x = s.clip(id).props.0.entry(Prop::PosX).or_insert(Param::new(0.0));
+    // 10 pixels a frame for a second, then it stands still
+    x.set_key(Time::ZERO, -125.0);
+    x.set_key(Time::SECOND, 125.0);
+    let sharp = s.draw(0.52);
+    let still = s.draw(2.0);
+    s.set(id, &[(Prop::MotionBlur, 100.0)]);
+    let soft = s.draw(0.52);
+    assert_eq!(still.differs(&s.draw(2.0)), 0, "nothing moves there");
+    let greys = |i: &Image| (0..320).filter(|x| (13..242).contains(&i.at(*x, 90)[0])).count();
+    let light = |i: &Image| i.pixels().map(|p| p.2[0] as f64).sum::<f64>();
+    assert!(greys(&sharp) <= 2, "{}", greys(&sharp));
+    // both edges are as wide as the way it goes in one frame
+    assert!((14..=22).contains(&greys(&soft)), "{}", greys(&soft));
+    assert!((light(&soft) / light(&sharp) - 1.0).abs() < 0.02);
+    assert_eq!(soft.at(160, 90), WHITE);
+}
+
+/// Blur of what moves in a video, of a transition that moves, and of shaking.
+#[test]
+fn other_movement_is_blurred_too() {
+    let mut s = Stage::new(320, 180);
+    let bar = |x: u32, y: u32, n: f64| {
+        let inside = (60.0..120.0).contains(&(x as f64 - 24.0 * n)) && (40..140).contains(&y);
+        if inside { [200 + (y % 40) as u8, 180, 90, 255] } else { [20, 30, 60 + (y % 30) as u8, 255] }
+    };
+    let (id, frames) = film(&mut s, 5, bar);
+    // the width of the bar's left edge in the middle row
+    let edge = |i: &Image| (0..320).filter(|x| (45..175).contains(&i.at(*x, 90)[1])).count();
+    let sharp = film_at(&s, &frames, 10);
+    s.set(id, &[(Prop::MotionBlur, 100.0)]);
+    assert_eq!(sharp.differs(&film_at(&s, &frames, 10)), 0, "nothing moves but the video");
+    s.clip(id).blur_of = BlurOf::Picture;
+    let soft = film_at(&s, &frames, 10);
+    if renderer().gpu().software {
+        return assert_eq!(sharp.differs(&soft), 0);
+    }
+    assert!(edge(&sharp) <= 2 && edge(&soft) >= 4, "{} {}", edge(&sharp), edge(&soft));
+    assert_eq!(soft.at(10, 90), sharp.at(10, 90), "what stands still stays sharp");
+
+    let mut s = Stage::new(320, 180);
+    let id = s.solid(WHITE);
+    let kind = TransitionKind::ALL.iter().find(|k| k.1.contains("Push")).unwrap().0;
+    s.clip(id).trans_in = Some(Transition { kind, dur: Time::SECOND, ease: Ease::Linear });
+    let sharp = s.draw(0.52);
+    s.set(id, &[(Prop::MotionBlur, 100.0)]);
+    assert!(s.draw(0.52).differs(&sharp) > 40, "a transition");
+
+    let mut s = Stage::new(320, 180);
+    let id = s.picture(320, 180, colourful);
+    s.effect(id, EffectKind::Shake, &[]);
+    let sharp = s.draw(0.52);
+    s.set(id, &[(Prop::MotionBlur, 100.0)]);
+    assert!(s.draw(0.52).differs(&sharp) > 10, "shaking");
 }

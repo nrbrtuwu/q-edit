@@ -709,6 +709,7 @@ mod tests {
                 mark_out: None,
                 proxy: None,
                 offline: true,
+                beats: None,
             });
         }
         assert_eq!(restore(&mut p, &here), 1);

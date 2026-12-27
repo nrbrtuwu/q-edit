@@ -74,6 +74,7 @@ fn demo(kind: Preview, phase: f32) -> (Project, Time) {
             mark_in: None,
             mark_out: None,
             proxy: None,
+            beats: None,
             offline: false,
         });
     }

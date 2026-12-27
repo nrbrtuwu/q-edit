@@ -63,6 +63,7 @@ fn put(p: &mut Project, name: &str, start: f64, dur: f64, props: &[(Prop, f64)])
         mark_out: None,
         proxy: None,
         offline: false,
+        beats: None,
     });
     let clip = ClipId(p.new_id());
     let mut c = Clip::new(clip, Source::Media { id, stream: 0 }, secs(start), secs(dur));
@@ -155,6 +156,36 @@ fn a_cut_changes_nothing_and_the_end_rings_out() {
     assert!(d < 0.004, "{d}");
     // nothing after the tail
     assert_eq!(rms(&render(&mut mixer(&p), 25.0, 0.5)), 0.0);
+}
+
+/// Sound styles go with a speed curve: filters and reverb come after it, wherever playing starts.
+#[test]
+fn a_changing_speed_keeps_its_style() {
+    let point = |at: f64, speed: f64| SpeedPoint { at: secs(at), speed, to: Glide::Smooth };
+    let make = |name: &str, keep: bool, props: &[(Prop, f64)]| {
+        let mut p = project();
+        let id = put(&mut p, name, 0.0, 6.0, props);
+        let c = p.seq_mut().clip_mut(id).unwrap();
+        (c.ramp, c.keep_pitch) = (vec![point(1.0, 2.0), point(4.0, 0.5), point(7.0, 1.0)], keep);
+        p
+    };
+    let level = |p: &Project| rms(&render(&mut mixer(p), 2.0, 1.0));
+    for keep in [true, false] {
+        let muffled = &[(Prop::Muffle, 68.0)];
+        let (low, high) = (level(&make("low", keep, muffled)), level(&make("high", keep, muffled)));
+        assert!(low > 0.1 && high < low * 0.02, "{keep}: {low} {high}");
+        let p = make("notes", keep, SPACE);
+        let whole = render(&mut mixer(&p), 0.0, 8.0);
+        assert!(rms(&whole[290_400..295_200]) > 0.002, "{keep}: rings out after its end");
+        for from in [1.5, 4.2] {
+            let part = render(&mut mixer(&p), from, 1.0);
+            let same = &whole[(from * 48_000.0) as usize..][..48_000];
+            // with the pitch kept, the pieces it is put together from may be others: as loud, not the same
+            let (a, b) = (rms(&part), rms(same));
+            assert!((a / b - 1.0).abs() < 0.2, "{keep} from {from}: {a} {b}");
+            assert!(keep || off(&part, same) < 0.003, "from {from}: {}", off(&part, same));
+        }
+    }
 }
 
 /// The sharpest corner in a sound: clicks have much sharper ones than notes.

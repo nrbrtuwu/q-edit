@@ -226,6 +226,7 @@ fn media(
         mark_in: None,
         mark_out: None,
         proxy,
+        beats: None,
         offline: false,
     });
     id

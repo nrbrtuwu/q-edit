@@ -64,6 +64,7 @@ impl Test {
             mark_in,
             mark_out,
             proxy,
+            beats: None,
             offline,
         });
         id
@@ -228,6 +229,33 @@ fn playing_shows_every_picture_at_its_time() {
 }
 
 #[test]
+fn a_changing_speed_plays_the_right_pictures() {
+    let _one = alone();
+    let mut t = Test::new();
+    let m = t.media("a.mp4", 60, 0);
+    let point = |at: f64, speed| SpeedPoint::new(Time::from_secs(at), speed);
+    t.clip(m, 0, 90, 0.5).ramp = vec![point(0.5, 1.0), point(2.0, 2.5), point(3.5, 0.3), point(5.0, 1.0)];
+    let c = t.clip(m, 90, 60, 1.0);
+    (c.reversed, c.ramp) = (true, vec![point(1.0, 0.5), point(4.0, 2.0)]);
+    let clips = t.p.seq().video[0].clips.clone();
+    let want = |f: i64| {
+        let c = &clips[usize::from(f >= 90)];
+        Fps::new(60, 1).frame(c.source_time(FPS.time(f + i64::from(c.reversed))) + Time(TICKS / 1000))
+    };
+    let (e, _) = t.engine();
+    for f in [0, 1, 45, 44, 89, 90, 91, 149, 20] {
+        assert_eq!(at(&e, f), want(f), "frame {f}");
+    }
+    e.seek(Time::ZERO);
+    wait("the start", || e.frame().is_some_and(|p| p.exact && p.time == Time::ZERO));
+    e.play(1.0, None);
+    let all = watch(&e);
+    let wrong: Vec<_> = all.iter().filter(|(f, n)| *f < 150 && *n != want(*f)).collect();
+    assert!(wrong.is_empty() && all.len() > 60, "{} pictures, wrong: {wrong:?}, {:?}", all.len(), e.stats());
+    assert!(e.stats().decoders < 8, "{:?}", e.stats());
+}
+
+#[test]
 fn a_changed_project_plays_on() {
     let _one = alone();
     let mut t = Test::new();
@@ -327,4 +355,39 @@ fn no_decoder_is_left_behind() {
     assert!(begin.elapsed() < Duration::from_millis(400), "{:?}", begin.elapsed());
     sleep(Duration::from_millis(300));
     assert_eq!(running(), 0);
+}
+
+/// Slow motion with pictures in between needs two pictures at a time, forwards, backwards and very slow.
+#[test]
+fn slow_motion_plays_with_the_right_pictures() {
+    let _one = alone();
+    let mut t = Test::new();
+    let a = t.media("a.mp4", 30, 0);
+    let c = t.clip(a, 0, 40, 1.0);
+    (c.speed, c.between) = (0.5, Between::Blend);
+    let c = t.clip(a, 40, 40, 2.0);
+    (c.speed, c.between, c.reversed) = (0.5, Between::Blend, true);
+    let c = t.clip(a, 80, 40, 3.0);
+    (c.speed, c.between) = (0.1, Between::Blend);
+    let real = |f: i64| match f {
+        0..40 if f % 2 == 0 => Some(30 + f / 2),
+        40..80 if f % 2 == 1 => Some(60 + (79 - f) / 2),
+        80..120 if f % 10 == 0 => Some(90 + (f - 80) / 10),
+        _ => None,
+    };
+    let (e, _) = t.engine();
+    for f in [100, 41, 10, 0] {
+        if let Some(n) = real(f) {
+            assert_eq!(at(&e, f), n, "frame {f}");
+        }
+    }
+    e.play(1.0, None);
+    let all = watch(&e);
+    let checked = all.iter().filter_map(|(f, n)| Some((f, n, real(*f)?)));
+    assert!(checked.clone().count() > if gpu().software { 3 } else { 30 }, "{}", all.len());
+    for (f, n, want) in checked {
+        assert_eq!(*n, want, "frame {f}");
+    }
+    // one decoder for each clip, or a second one where it had to go back
+    assert!(e.stats().dropped < 10 || gpu().software);
 }

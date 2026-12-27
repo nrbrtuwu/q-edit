@@ -1,7 +1,7 @@
 use super::clips::edge_time;
 use super::*;
 
-fn s(x: f64) -> Time {
+pub(super) fn s(x: f64) -> Time {
     Time::from_secs(x)
 }
 
@@ -9,11 +9,11 @@ const V1: TrackRef = TrackRef::video(0);
 const V2: TrackRef = TrackRef::video(1);
 const A1: TrackRef = TrackRef::audio(0);
 const A2: TrackRef = TrackRef::audio(1);
-const VIDEO: MediaId = MediaId(901);
+pub(super) const VIDEO: MediaId = MediaId(901);
 const IMAGE: MediaId = MediaId(902);
-const MUSIC: MediaId = MediaId(903);
+pub(super) const MUSIC: MediaId = MediaId(903);
 
-fn project(fps: Fps) -> Project {
+pub(super) fn project(fps: Fps) -> Project {
     let mut p = Project::new(1920, 1080, fps, 3, 3);
     for (id, kind, dur, streams) in [
         (VIDEO, MediaKind::Video, 10.0, 1),
@@ -40,6 +40,7 @@ fn project(fps: Fps) -> Project {
             mark_in: None,
             mark_out: None,
             proxy: None,
+            beats: None,
             offline: false,
         });
     }
@@ -604,4 +605,43 @@ fn random_operations_keep_the_rules() {
     random_run(2, Fps::new(30000, 1001), 4000, false);
     random_run(3, Fps::new(60, 1), 3000, true);
     random_run(4, Fps::new(25, 1), 3000, true);
+}
+
+#[test]
+fn transitions_and_keyframes_get_another_speed() {
+    let (mut p, ids) = timeline();
+    for id in &ids {
+        add_transition(&mut p, id, TransitionKind::Iris, s(1.0));
+    }
+    set_speed(&mut p, &ids[1], 20.0, true, false); // half a second is left of it
+    let ins = |p: &Project| -> Vec<(f64, TransitionKind)> {
+        let clips = p.seq().clips().filter_map(|(_, c)| c.trans_in);
+        clips.map(|t| ((t.dur.secs() * 100.0).round() / 100.0, t.kind)).collect()
+    };
+    let n = change_transitions(&mut p, None, |t| (t.dur, t.kind) = (s(2.0), TransitionKind::DipWhite));
+    assert_eq!(n, 6);
+    let kinds: HashSet<TransitionKind> =
+        p.seq().audio[0].clips.iter().filter_map(|c| Some(c.trans_in?.kind)).collect();
+    assert!(!kinds.contains(&TransitionKind::DipWhite), "sound keeps its crossfade");
+    let all = ins(&p);
+    assert!(all.iter().any(|x| x.0 == 0.5) && all.iter().any(|x| x.0 == 2.0), "as long as fits: {all:?}");
+    change_transitions(&mut p, Some(&ids[0][..1]), |t| t.dur = s(0.1));
+    let first = |p: &Project, r: TrackRef| p.seq().track(r).unwrap().clips[0].trans_in.unwrap().dur;
+    assert_eq!((first(&p, V1), first(&p, A1)), (s(0.1), s(0.1)), "with its sound");
+    assert_eq!(ins(&p).iter().filter(|x| x.0 == 0.1).count(), 2);
+
+    // twice as fast, from the first keyframe on
+    let id = ids[0][0];
+    let c = p.seq_mut().clip_mut(id).unwrap();
+    let zoom = c.props.param_mut(Prop::Zoom);
+    [(1.0, 100.0), (2.0, 150.0), (5.0, 120.0)].iter().for_each(|k| zoom.set_key(s(k.0), k.1));
+    c.props.param_mut(Prop::Rotation).set_key(s(3.0), 10.0);
+    let times = |p: &Project| -> Vec<Time> {
+        p.seq().clip(id).unwrap().props.param(Prop::Zoom).keys.iter().map(|k| k.t).collect()
+    };
+    assert_eq!(stretch_keys(&mut p, &ids[0], 2.0), 1);
+    assert_eq!(times(&p), [s(1.0), s(1.5), s(3.0)]);
+    p.seq_mut().clip_mut(id).unwrap().reversed = true;
+    stretch_keys(&mut p, &ids[0], 0.5);
+    assert_eq!(times(&p), [s(-1.0), s(0.0), s(3.0)], "backwards the last one comes first");
 }

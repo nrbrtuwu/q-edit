@@ -1,15 +1,18 @@
 //! The sections of the video and audio pages, and the page of a selected transition.
 use super::keys::{self, Num};
-use super::{caption, source_at};
+use super::{caption, ramp, source_at};
 use crate::App;
 use crate::dialogs::treat;
 use crate::icons::Icon;
+use crate::panels::timeline::change_transition;
+use crate::panels::timeline::pace::{EASES, PACES, pace};
+use crate::selection::Edge;
 use crate::theme::{self, theme};
 use crate::widgets as w;
 use egui::{Pos2, Sense, Shape, Stroke, Ui, pos2, vec2};
 use qedit_core::{
-    Backdrop, Blend, Clip, ClipId, Color, Ease, Group, HideStyle, Meta, Prop, Source, TREATMENTS, Time, Transition,
-    TransitionKind, Unit, edit, treatment_of,
+    Backdrop, Between, Blend, BlurOf, Clip, ClipId, Color, Ease, Group, HideStyle, MediaKind, Meta, Project, Prop, Source, TREATMENTS,
+    Time, TrackKind, Transition, TransitionKind, Unit, edit, treatment_of,
 };
 
 fn clips(app: &App, ids: &[ClipId]) -> Vec<Clip> {
@@ -234,9 +237,6 @@ fn fades(app: &mut App, ui: &mut Ui, ids: &[ClipId], lead: &Clip) {
     }
 }
 
-const EASES: [(Ease, &str); 4] =
-    [(Ease::Linear, "Linear"), (Ease::In, "Ease in"), (Ease::Out, "Ease out"), (Ease::InOut, "Ease in and out")];
-
 /// Kind, length and ease of the transition at one end of the clips.
 fn transition_rows(app: &mut App, ui: &mut Ui, ids: &[ClipId], lead: &Clip, start: bool) {
     let now = if start { lead.trans_in } else { lead.trans_out };
@@ -260,16 +260,31 @@ fn transition_rows(app: &mut App, ui: &mut Ui, ids: &[ClipId], lead: &Clip, star
         }
     });
     let Some(mut tr) = now else { return };
+    // length and movement go to the linked sound too, as on the timeline
+    let change = |p: &mut Project, f: &dyn Fn(&mut Transition)| {
+        for &clip in ids {
+            change_transition(p, Edge { clip, start }, f);
+        }
+    };
+    w::row(ui, "Speed", |ui| {
+        let now = pace(tr.dur);
+        let name = now.map_or_else(|| "Own".to_owned(), |i| PACES[i].1.to_owned());
+        let text = |i: usize| format!("{} ({} s)", PACES[i].1, PACES[i].0);
+        if let Some(i) = w::Combo::new(&name).show(ui, now, PACES.len(), text) {
+            let d = app.fps().round(Time::from_secs(PACES[i].0));
+            app.ed.edit("Change transition speed", |p| change(p, &|t| t.dur = d));
+        }
+    });
     let mut v = tr.dur.secs();
     w::row(ui, "Length", |ui| {
         let e = w::slider(ui, &mut v, &seconds(lead.dur.secs().min(5.0)));
         tr.dur = Time::from_secs(v).max(app.fps().frame_dur());
-        drag_each(app, &e, ids, "Change transition length", |c| set(c, Some(tr)));
+        app.change(&e, "Change transition speed", |p| change(p, &|t| t.dur = tr.dur));
     });
     let mut ease = tr.ease;
     w::row(ui, "Movement", |ui| {
         if w::combo(ui, &mut ease, &EASES).changed() {
-            each(app, ids, "Change transition", |c| set(c, Some(Transition { ease, ..tr })));
+            app.ed.edit("Change transition", |p| change(p, &|t| t.ease = ease));
         }
     });
 }
@@ -281,6 +296,28 @@ pub(super) fn transition_page(app: &mut App, ui: &mut Ui) {
     let Some(lead) = clips(app, &ids).pop() else { return };
     w::Section::new("Transition").show(ui, |ui| {
         transition_rows(app, ui, &ids, &lead, edge.start);
+        let now = if edge.start { lead.trans_in } else { lead.trans_out };
+        if let Some(now) = now {
+            ui.add_space(4.0);
+            w::row(ui, "All others", |ui| {
+                if w::Btn::new("Same speed").small().help("All transitions get this length and movement.").show(ui).clicked() {
+                    app.ed.edit("Change speed of transitions", |p| {
+                        edit::change_transitions(p, None, |t| (t.dur, t.ease) = (now.dur, now.ease))
+                    });
+                }
+                if w::Btn::new("Same transition").small().help("All transitions become this one.").show(ui).clicked() {
+                    app.ed.edit("Same transition everywhere", |p| edit::change_transitions(p, None, |t| *t = now));
+                }
+            });
+            w::row(ui, "New ones", |ui| {
+                let s = &mut app.settings.editing;
+                let same = s.default_transition == now.kind && (s.transition - now.dur.secs()).abs() < 0.021;
+                let help = "Ctrl+T adds this transition with this length from now on.";
+                if w::Btn::new("Use for new ones").small().enabled(!same).help(help).show(ui).clicked() {
+                    (s.default_transition, s.transition) = (now.kind, now.dur.secs());
+                }
+            });
+        }
         w::row(ui, "", |ui| {
             if w::Btn::new("Remove transition").icon(Icon::Delete).show(ui).clicked() {
                 each(app, &ids, "Remove transition", |c| {
@@ -295,7 +332,9 @@ fn speed(app: &mut App, ui: &mut Ui, ids: &[ClipId], lead: &Clip) {
     if !matches!(lead.source, Source::Media { .. } | Source::Sequence { .. }) {
         return;
     }
-    let changed = lead.speed != 1.0 || lead.reversed;
+    // a picture and its sound have to stay in step
+    let ids = &ramp::with_linked(app, ids)[..];
+    let changed = lead.speed != 1.0 || lead.reversed || !lead.ramp.is_empty();
     let out = w::Section::new("Speed").changed(changed).show(ui, |ui| {
         let meta = Meta { unit: Unit::Percent, decimals: 1, ..w::number(100.0, 10.0, 1000.0) };
         let mut percent = lead.speed * 100.0;
@@ -309,12 +348,16 @@ fn speed(app: &mut App, ui: &mut Ui, ids: &[ClipId], lead: &Clip) {
             if e.changed && !app.drag_cancelled() {
                 app.ed.begin("Change speed");
                 app.ed.restart();
-                app.ed.live(|p| edit::set_speed(p, ids, percent / 100.0, keep, true));
+                let smooth = app.settings.editing.smooth_slow;
+                app.ed.live(|p| {
+                    edit::smooth_when_slowed(p, ids, smooth, |p| edit::set_speed(p, ids, percent / 100.0, keep, true));
+                });
             }
             if e.ended {
                 app.ed.end();
             }
         });
+        ramp::rows(app, ui, ids, lead);
         let fps = app.fps();
         w::row(ui, "Length", |ui| ui.label(qedit_core::timecode(lead.dur, fps)));
         let (mut reversed, mut keep) = (lead.reversed, lead.keep_pitch);
@@ -328,9 +371,11 @@ fn speed(app: &mut App, ui: &mut Ui, ids: &[ClipId], lead: &Clip) {
                 each(app, ids, "Keep pitch", |c| c.keep_pitch = keep);
             }
         });
+        smooth(app, ui, ids, lead);
     });
     if out.reset {
         app.ed.edit("Reset speed", |p| {
+            edit::set_ramp(p, ids, true, |_| vec![]);
             edit::set_speed(p, ids, 1.0, true, true);
             if lead.reversed {
                 edit::reverse(p, ids);
@@ -339,7 +384,47 @@ fn speed(app: &mut App, ui: &mut Ui, ids: &[ClipId], lead: &Clip) {
     }
 }
 
-fn hide_box(app: &mut App, ui: &mut Ui, ids: &[ClipId], lead: &Clip) {
+/// Whether a clip shows a video, so that there is something between its pictures.
+fn is_video(app: &App, c: &Clip) -> bool {
+    let p = app.ed.project();
+    let seen = p.seq().find(c.id).is_some_and(|(t, _)| t.kind == TrackKind::Video);
+    seen && c.media().and_then(|m| p.media(m)).is_some_and(|m| m.kind == MediaKind::Video)
+}
+
+fn smooth(app: &mut App, ui: &mut Ui, ids: &[ClipId], lead: &Clip) {
+    if !is_video(app, lead) {
+        return;
+    }
+    let mut way = lead.between;
+    let help = "Makes the pictures that slow motion lacks. Blend fades from one to the next. Optical flow follows what moves \
+                and is the smoothest, but needs a good graphics card. Clips at normal speed stay as they are.";
+    w::Row::new("Smooth motion").changed(way != Between::Nearest).help(help).show(ui, |ui| {
+        if w::segmented(ui, &mut way, &Between::ALL).changed() {
+            each(app, ids, "Smooth slow motion", |c| c.between = way);
+        }
+    });
+}
+
+fn motion_blur(app: &mut App, ui: &mut Ui, ids: &[ClipId], lead: &Clip) {
+    let video = is_video(app, lead);
+    section(app, ui, "Motion blur", ids, &[Prop::MotionBlur], false, |app, ui| {
+        rows(app, ui, ids, &[Prop::MotionBlur]);
+        if !video {
+            return;
+        }
+        let mut of = lead.blur_of;
+        let help = "Animation blurs movement made here: keyframes, transitions and shaking. Video blurs what moves in the \
+                    picture itself.";
+        w::Row::new("Blur").changed(of != BlurOf::Made).help(help).show(ui, |ui| {
+            if w::segmented(ui, &mut of, &BlurOf::ALL).changed() {
+                each(app, ids, "Motion blur", |c| c.blur_of = of);
+            }
+        });
+    });
+}
+
+fn hide_box(
+app: &mut App, ui: &mut Ui, ids: &[ClipId], lead: &Clip) {
     let Source::Hide { style, ellipse, color } = lead.source else { return };
     section(app, ui, "Blur box", ids, &[Prop::BoxW, Prop::BoxH, Prop::Strength], false, |app, ui| {
         let set = |c: &mut Clip, s: HideStyle, e: bool, col: Color| {
@@ -403,6 +488,10 @@ pub(super) fn video(app: &mut App, ui: &mut Ui, ids: &[ClipId]) {
     use Prop::*;
     let Some(lead) = clips(app, ids).into_iter().next() else { return };
     let adjustment = lead.source == Source::Adjustment;
+    // whoever has masks works on them
+    if ids.len() == 1 && !lead.masks.is_empty() {
+        super::masks::show(app, ui, &lead);
+    }
     if !adjustment {
         hide_box(app, ui, ids, &lead);
         transform(app, ui, ids, &lead);
@@ -410,6 +499,9 @@ pub(super) fn video(app: &mut App, ui: &mut Ui, ids: &[ClipId]) {
             let crop = [CropL, CropR, CropT, CropB, CropSoft, Round];
             section(app, ui, "Crop", ids, &crop, true, |app, ui| rows(app, ui, ids, &crop));
         }
+    }
+    if ids.len() == 1 && lead.masks.is_empty() {
+        super::masks::show(app, ui, &lead);
     }
     let changed = !lead.props.is_default(Opacity) || lead.blend != Blend::Normal;
     let out = w::Section::new("Composite").changed(changed).show(ui, |ui| {
@@ -437,6 +529,7 @@ pub(super) fn video(app: &mut App, ui: &mut Ui, ids: &[ClipId]) {
         });
     }
     speed(app, ui, ids, &lead);
+    motion_blur(app, ui, ids, &lead);
     backdrop(app, ui, ids, &lead);
     if !adjustment {
         let closed = lead.props.is_default(SlowZoom);

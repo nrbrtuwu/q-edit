@@ -1,5 +1,6 @@
 //! The dialogs. A new one is a struct that implements [`crate::Dialog`], opened with `app.open(..)`.
 mod about;
+pub mod beats;
 pub mod help;
 mod media;
 pub mod notices;

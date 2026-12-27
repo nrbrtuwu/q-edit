@@ -224,6 +224,7 @@ mod tests {
                 mark_out: None,
                 proxy: None,
                 offline: false,
+                beats: None,
             });
             edit::add_media(&mut p, &[id], Time::ZERO, None, Place::Append, Time::SECOND);
             let clip = p.seq().video[0].clips[0].id;

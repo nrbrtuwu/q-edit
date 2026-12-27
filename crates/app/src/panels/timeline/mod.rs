@@ -11,6 +11,7 @@ pub(crate) mod drops;
 mod heads;
 mod menus;
 mod mouse;
+pub mod pace;
 mod ruler;
 mod tabs;
 #[cfg(test)]
@@ -18,6 +19,7 @@ mod tests;
 mod view;
 
 pub use commands::{CMDS, act, can, open_clip, open_sequence};
+pub(crate) use commands::change_transition;
 pub use drops::add_media;
 
 use crate::App;
@@ -120,6 +122,8 @@ pub struct State {
     waiting: Option<drops::Waiting>,
     #[serde(skip)]
     nudged: Option<commands::Nudged>,
+    #[serde(skip)]
+    pub(crate) taps: Option<crate::dialogs::beats::Taps>,
     #[serde(skip)]
     clipboard: Clipboard,
     #[serde(skip)]
@@ -347,7 +351,7 @@ fn toolbar(app: &mut App, ui: &mut Ui) {
         }
         if room > 740.0 {
             w::gap(ui);
-            buttons(app, ui, &["transition-add", "speed", "freeze-frame", "marker-add"]);
+            buttons(app, ui, &["transition-add", "speed", "freeze-frame", "marker-add", "cut-to-beat"]);
         }
         w::right(ui, |ui| {
             buttons(app, ui, &["zoom-fit"]);
@@ -388,6 +392,7 @@ pub fn header(app: &mut App, ui: &mut Ui) {
         w::row(ui, "While playing", |ui| w::segmented(ui, &mut s.follow, Follow::ALL));
         w::row(ui, "Mouse wheel", |ui| w::segmented(ui, &mut s.wheel, Wheel::ALL));
         w::check(ui, &mut s.clip_names, "Names on clips");
+        w::check(ui, &mut s.beats, "Beats on clips, once they are found");
         w::check(ui, &mut s.click_seeks, "A click on an empty place moves the playhead");
         w::separator(ui);
         w::note(ui, "Snap to");
@@ -395,6 +400,7 @@ pub fn header(app: &mut App, ui: &mut Ui) {
         w::check(ui, &mut s.snap_playhead, "Playhead");
         w::check(ui, &mut s.snap_markers, "Markers");
         w::check(ui, &mut s.snap_marks, "In and out marks");
+        w::check(ui, &mut s.snap_beats, "Beats of music");
     });
 }
 

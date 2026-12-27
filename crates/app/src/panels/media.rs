@@ -283,6 +283,7 @@ fn open_entry(app: &mut App, e: Entry) {
 const MENU: &[&str] = &[
     "media-add",
     "media-append",
+    "cut-to-beat",
     "media-reveal",
     "-",
     "rename",

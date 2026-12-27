@@ -57,6 +57,8 @@ pipes! {
     Outline Effects "fs_outline" Rgba16Float false;
     Shadow Effects "fs_shadow" Rgba16Float false;
     Sharpen Effects "fs_sharpen" Rgba16Float false;
+    Cover Mix "fs_cover" Rgba16Float false;
+    Masked Mix "fs_masked" Rgba16Float false;
 }
 
 /// All shaders of a graphics card, each compiled when first used.
@@ -68,6 +70,7 @@ pub(crate) struct Pipes {
     made: Vec<OnceLock<wgpu::RenderPipeline>>,
     sampler: wgpu::Sampler,
     blank: wgpu::TextureView,
+    pub flow: OnceLock<crate::flow::Pipes>,
 }
 
 impl Pipes {
@@ -137,6 +140,7 @@ impl Pipes {
             made: (0..PIPES.len()).map(|_| OnceLock::new()).collect(),
             sampler,
             blank: blank.create_view(&Default::default()),
+            flow: OnceLock::new(),
         }
     }
 
@@ -149,7 +153,10 @@ impl Pipes {
                 let code = match file {
                     File::Draw => [lib, include_str!("shaders/draw.wgsl"), ""].concat(),
                     File::Effects => [lib, numbers, include_str!("shaders/effects.wgsl")].concat(),
-                    File::Mix => [lib, numbers, include_str!("shaders/mix.wgsl")].concat(),
+                    File::Mix => {
+                        [lib, numbers, include_str!("shaders/mix.wgsl"), include_str!("shaders/mask.wgsl")]
+                            .concat()
+                    }
                 };
                 self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some(entry),
@@ -254,8 +261,8 @@ impl Canvas {
 
 pub(crate) struct Work {
     pub gpu: Gpu,
-    pipes: Arc<Pipes>,
-    numbers: wgpu::Buffer,
+    pub pipes: Arc<Pipes>,
+    pub numbers: wgpu::Buffer,
     data: Vec<u8>,
     enc: Option<wgpu::CommandEncoder>,
     free: Vec<Target>,
@@ -306,9 +313,20 @@ impl Work {
         self.free.push(Target { used: self.tick, ..c.target });
     }
 
-    fn encoder(&mut self) -> &mut wgpu::CommandEncoder {
+    pub fn encoder(&mut self) -> &mut wgpu::CommandEncoder {
         let device = &self.gpu.device;
         self.enc.get_or_insert_with(|| device.create_command_encoder(&Default::default()))
+    }
+
+    /// Keeps the numbers of the next pass; returns where they are in the buffer.
+    pub fn store<U: bytemuck::Pod>(&mut self, u: &U) -> u32 {
+        assert_eq!(size_of::<U>(), SLOT);
+        if self.data.len() == SLOT * PASSES {
+            self.flush();
+        }
+        let offset = self.data.len() as u32;
+        self.data.extend_from_slice(bytemuck::bytes_of(u));
+        offset
     }
 
     /// Makes sure that a canvas nothing was drawn on is empty before it is read.
@@ -336,12 +354,7 @@ impl Work {
         tex: &[&wgpu::TextureView],
         u: &U,
     ) {
-        assert_eq!(size_of::<U>(), SLOT);
-        if self.data.len() == SLOT * PASSES {
-            self.flush();
-        }
-        let offset = self.data.len() as u32;
-        self.data.extend_from_slice(bytemuck::bytes_of(u));
+        let offset = self.store(u);
         let pipes = self.pipes.clone();
         let texture = |i: usize| wgpu::BindGroupEntry {
             binding: 2 + i as u32,

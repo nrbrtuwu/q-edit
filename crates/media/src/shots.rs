@@ -196,6 +196,7 @@ mod tests {
             mark_out: None,
             proxy: None,
             offline: false,
+            beats: None,
         }
     }
 

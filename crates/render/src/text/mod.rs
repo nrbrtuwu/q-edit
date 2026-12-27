@@ -70,8 +70,10 @@ fn state(text: &Text, source: Time, clip: (Time, Time)) -> State {
     let dur = end - start;
     let timed = n > 0 && text.words.len() == n;
 
+    let speed = [text.in_speed, text.out_speed].map(|v| (v / 100.0).clamp(0.01, 100.0));
+
     // the last word that has started
-    let spread = if word_in { dur.min(WORD_SECS * n as f64) } else { dur };
+    let spread = if word_in { dur.min(WORD_SECS / speed[0] * n as f64) } else { dur };
     let active = (0..n).rev().find(|&i| {
         let at = if timed { text.words[i].start.secs() } else { start + spread * i as f64 / n as f64 };
         at <= t
@@ -83,31 +85,32 @@ fn state(text: &Text, source: Time, clip: (Time, Time)) -> State {
         s.words = active.map_or(0, |i| i + 1);
     }
     if word_out {
-        let window = (WORD_SECS * n as f64).min(dur / 2.0).max(1e-6);
+        let window = (WORD_SECS / speed[1] * n as f64).min(dur / 2.0).max(1e-6);
         let left = ((end - t) / window * n as f64).ceil().max(0.0) as usize;
         s.words = s.words.min(left);
     }
     if type_in || type_out {
         let letters: Vec<usize> = text.text.split_whitespace().map(|w| w.chars().count()).collect();
         let total: usize = letters.iter().sum();
-        let per = CHAR_SECS.min(dur * 0.7 / total.max(1) as f64).max(1e-6);
+        let per = speed.map(|v| (CHAR_SECS / v).min(dur * 0.7 / total.max(1) as f64).max(1e-6));
         if type_in {
             s.chars = if timed {
                 // each word is typed while it is being said
                 let mut shown = 0;
                 for (w, &len) in text.words.iter().zip(&letters) {
-                    let take = (w.end.secs() - w.start.secs()).clamp(1e-3, CHAR_SECS * len as f64);
+                    let take = (w.end.secs() - w.start.secs())
+                        .clamp(1e-3, (CHAR_SECS / speed[0] * len as f64).max(1e-3));
                     let part = ((t - w.start.secs()) / take).clamp(0.0, 1.0);
                     shown += (part * len as f64).ceil() as usize;
                 }
                 shown
             } else {
-                ((t - start).max(0.0) / per) as usize
+                ((t - start).max(0.0) / per[0]) as usize
             }
             .min(total);
         }
         if type_out {
-            s.chars = s.chars.min(((end - t).max(0.0) / per).ceil() as usize).min(total);
+            s.chars = s.chars.min(((end - t).max(0.0) / per[1]).ceil() as usize).min(total);
         }
     }
     s

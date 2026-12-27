@@ -6,7 +6,8 @@ pub const RATE: u32 = 48_000;
 
 /// A whole audio stream of a file, processed the way a clip asks for. Sample 0 is the file's start
 /// (reversed: its end), and it is already at the clip's speed: source time s of a clip is at
-/// s / speed (reversed: (length of the file - s) / speed).
+/// s / speed (reversed: (length of the file - s) / speed). Where the speed changes within the clip, it is at normal speed
+/// and the mixer does the rest.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct PcmKey {
     pub path: PathBuf,
@@ -26,8 +27,8 @@ impl PcmKey {
         ((stream as usize) < media.info.audio.len()).then(|| PcmKey {
             path: media.path.clone(),
             stream,
-            speed: clip.speed.to_bits(),
-            keep_pitch: clip.keep_pitch || clip.speed == 1.0,
+            speed: if clip.ramp.is_empty() { clip.speed } else { 1.0 }.to_bits(),
+            keep_pitch: clip.keep_pitch || clip.speed == 1.0 || !clip.ramp.is_empty(),
             reversed: clip.reversed,
             clean_voice: clip.clean_voice,
             pitch: (clip.pitch.clamp(-24.0, 24.0) + 0.0).to_bits(),

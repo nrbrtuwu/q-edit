@@ -3,7 +3,7 @@ use egui::{Modifiers, vec2};
 use q_edit::panels::inspector::Tab;
 use q_edit::testing::{self, Stage};
 use q_edit::{App, Panel};
-use qedit_core::{ClipId, Effect, EffectKind, Prop, Source, Time, TrackKind};
+use qedit_core::{Between, ClipId, Effect, EffectKind, Prop, Source, Time, TrackKind, Transition, edit};
 
 fn video_clips(app: &App, n: usize) -> Vec<ClipId> {
     app.ed.project().seq().video[0].clips.iter().take(n).map(|c| c.id).collect()
@@ -86,6 +86,52 @@ fn text_and_effects() {
 }
 
 #[test]
+fn speed_curves_keep_picture_and_sound_together() {
+    let mut s = Stage::sized(vec2(1400.0, 1800.0), 1.0, |app| {
+        app.set_project(testing::sample(), None);
+        app.dock.show_panel(Panel::Inspector);
+        let first = video_clips(app, 1);
+        let both = qedit_core::edit::linked(app.ed.project().seq(), &first);
+        app.sel.set_clips(both);
+        app.seek(Time::from_secs(2.0));
+    });
+    let both = |s: &mut Stage| {
+        let q = s.app().ed.project().seq().clone();
+        (q.video[0].clips[0].clone(), q.audio[0].clips[0].clone())
+    };
+    let was = both(&mut s).0;
+    s.click("Transform"); // folded, so that the graph is in view
+    s.click("Speed curve");
+    s.click("Bullet time");
+    let known = q_edit::panels::inspector::ramp::ready_made(&both(&mut s).0);
+    assert_eq!(known, Some(4), "the ready-made curve is recognised");
+    if std::env::var_os("QEDIT_PICTURES").is_some() {
+        s.picture("speed-curve");
+    }
+    let (v, a) = both(&mut s);
+    assert_eq!((v.ramp.len(), &v.ramp, v.dur), (6, &a.ramp, a.dur));
+    assert!(v.dur < was.dur && v.link == a.link);
+    // faster in the graph, and to the side
+    let at = s.find("Speed point 3");
+    s.drag(at, (at.0 + 1.0, at.1 - 20.0));
+    let (up, sound) = both(&mut s);
+    assert!(up.ramp[2].speed > v.ramp[2].speed && up.ramp[2].at == v.ramp[2].at && up.ramp == sound.ramp);
+    let at = s.find("Speed point 3");
+    s.drag(at, (at.0 + 10.0, at.1));
+    let side = both(&mut s).0;
+    assert!(side.ramp[2].at > up.ramp[2].at && side.ramp[2].speed == up.ramp[2].speed);
+    s.click("Jump");
+    assert_eq!(both(&mut s).0.ramp[2].to, qedit_core::Glide::Hold);
+    s.click("Remove speed point");
+    assert_eq!(both(&mut s).1.ramp.len(), 5);
+    s.click("Reset speed");
+    let (v, a) = both(&mut s);
+    assert!(v.ramp.is_empty() && a.ramp.is_empty() && v.dur == a.dur);
+    // each change rounds to a whole frame of the timeline, which is several of the file where it is fast
+    assert!((v.dur - was.dur).abs().secs() < 0.2, "{:?} instead of {:?}", v.dur, was.dur);
+}
+
+#[test]
 fn keyframes_drag_and_open_in_the_curve_editor() {
     let mut s = open(|app| video_clips(app, 1));
     s.app().ed.edit("Keys", |p| {
@@ -113,6 +159,50 @@ fn keyframes_drag_and_open_in_the_curve_editor() {
     if std::env::var_os("QEDIT_PICTURES").is_some() {
         s.picture("curve-editor");
     }
+}
+
+#[test]
+fn transitions_get_another_speed() {
+    let mut s = Stage::sized(vec2(1400.0, 1100.0), 1.0, |app| {
+        app.set_project(testing::sample(), None);
+        app.dock.show_panel(Panel::Inspector);
+        let p = app.ed.project();
+        let c = p.seq().video[0].clips.iter().find(|c| c.trans_in.is_some()).unwrap();
+        let edge = q_edit::selection::Edge { clip: c.id, start: true };
+        app.sel.transition = Some(edge);
+    });
+    let all = |s: &mut Stage| -> Vec<(f64, Transition)> {
+        let clips = s.app().ed.project().seq().clone();
+        let clips = clips.video[0].clips.iter().filter_map(|c| c.trans_in);
+        clips.map(|t| ((t.dur.secs() * 100.0).round() / 100.0, t)).collect()
+    };
+    let before = all(&mut s);
+    assert!(before.len() > 1);
+    s.click("Speed");
+    s.key(Modifiers::NONE, egui::Key::Home);
+    if std::env::var_os("QEDIT_PICTURES").is_some() {
+        s.picture("transition-speed");
+    }
+    s.key(Modifiers::NONE, egui::Key::Escape);
+    s.app().sel.transition.unwrap();
+    s.app().ed.edit("x", |p| {
+        qedit_core::edit::change_transitions(p, None, |t| t.dur = Time::from_secs(0.5));
+    });
+    s.run();
+    s.click("Same transition");
+    let now = all(&mut s);
+    assert!(now.iter().all(|t| t.1.kind == now[0].1.kind && t.0 == 0.5), "{now:?}");
+
+    // the dialog for all of them
+    s.app().sel.clear();
+    s.app().run("transition-speed");
+    s.run();
+    assert!(s.has("All transitions"));
+    if std::env::var_os("QEDIT_PICTURES").is_some() {
+        s.picture("transition-dialog");
+    }
+    s.key(Modifiers::NONE, egui::Key::Enter);
+    s.run();
 }
 
 fn dressed(app: &App) -> Vec<ClipId> {
@@ -164,4 +254,34 @@ fn pictures() {
         s.run();
         s.picture(&format!("inspector-audio-{tag}"));
     }
+}
+
+#[test]
+fn slow_motion_is_made_smooth() {
+    let mut s = Stage::sized(vec2(1400.0, 2400.0), 1.0, |app| {
+        app.set_project(testing::sample(), None);
+        app.dock.show_panel(Panel::Inspector);
+        let ids = video_clips(app, 2);
+        app.sel.set_clips(ids);
+        app.seek(Time::from_secs(2.0));
+    });
+    let ways = |s: &mut Stage| -> Vec<Between> {
+        s.app().ed.project().seq().video[0].clips.iter().take(2).map(|c| c.between).collect()
+    };
+    // what the preferences say, for clips that become slow
+    let ids = s.app().sel.clips.iter().collect::<Vec<_>>();
+    s.app().ed.edit("Speed", |p| {
+        edit::smooth_when_slowed(p, &ids, Between::Blend, |p| edit::set_speed(p, &ids, 0.5, true, true));
+    });
+    s.run();
+    assert_eq!(ways(&mut s), [Between::Blend; 2]);
+    s.click("Optical flow");
+    if std::env::var_os("QEDIT_PICTURES").is_some() {
+        s.picture("smooth");
+    }
+    assert_eq!(ways(&mut s), [Between::Motion; 2]);
+    s.key(Modifiers::CTRL, egui::Key::Z);
+    assert_eq!(ways(&mut s), [Between::Blend; 2]);
+    s.click("Add motion blur keyframe");
+    assert!(prop(&mut s, 0, Prop::MotionBlur).1);
 }

@@ -129,6 +129,7 @@ mod tests {
             mark_out: None,
             proxy: None,
             offline: false,
+            beats: None,
         });
         for (r, start, link) in [
             (TrackRef::video(0), 0.0, true),

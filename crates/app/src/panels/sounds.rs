@@ -85,7 +85,7 @@ fn media(i: usize) -> anyhow::Result<Media> {
         mark_in: None,
         mark_out: None,
         proxy: None,
-        offline: false,
+        offline: false, beats: None,
     })
 }
 
@@ -118,7 +118,7 @@ fn alone(sound: &Ready) -> Project {
         mark_in: None,
         mark_out: None,
         proxy: None,
-        offline: false,
+        offline: false, beats: None,
     });
     if let Some(t) = p.seq_mut().track_mut(TrackRef::audio(0)) {
         t.clips.push(Clip::new(clip, Source::Media { id, stream: 0 }, Time::ZERO, dur));
