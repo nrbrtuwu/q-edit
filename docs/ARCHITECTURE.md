@@ -82,6 +82,10 @@ it with everything it started; none of that waits.
   and scale along. Blending happens on gamma encoded values (as in most editors), in 16 bit float textures.
 - `clip_quad(project, sequence, clip, t)`: corners of a clip in sequence pixels, for selecting and dragging in the viewer.
 - `text.rs`: shaping (rustybuzz), outlines and boxes (tiny-skia), cached as textures.
+- `flow.rs`, `shaders/flow.wgsl`: pictures between two of a file (`Clip.between`) and motion blur (`Prop::MotionBlur`). For
+  slow clips `Need::each` asks for two neighbouring pictures, `Mid` says how far it is between them. Optical flow is kept for
+  a pair, falls back to a blend where it finds nothing, and isn't used without a graphics card. Nothing is mixed at a cut.
+  `cargo run --release -p qedit-render --example between` compares with real pictures and measures the time.
 - `Readback`: finished frames back to memory as NV12, several in flight, for the encoder.
 - `Scopes`: waveform, parade, vectorscope and histogram of a texture.
 
