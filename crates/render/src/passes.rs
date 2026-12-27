@@ -57,6 +57,8 @@ pipes! {
     Outline Effects "fs_outline" Rgba16Float false;
     Shadow Effects "fs_shadow" Rgba16Float false;
     Sharpen Effects "fs_sharpen" Rgba16Float false;
+    Cover Mix "fs_cover" Rgba16Float false;
+    Masked Mix "fs_masked" Rgba16Float false;
 }
 
 /// All shaders of a graphics card, each compiled when first used.
@@ -149,7 +151,10 @@ impl Pipes {
                 let code = match file {
                     File::Draw => [lib, include_str!("shaders/draw.wgsl"), ""].concat(),
                     File::Effects => [lib, numbers, include_str!("shaders/effects.wgsl")].concat(),
-                    File::Mix => [lib, numbers, include_str!("shaders/mix.wgsl")].concat(),
+                    File::Mix => {
+                        [lib, numbers, include_str!("shaders/mix.wgsl"), include_str!("shaders/mask.wgsl")]
+                            .concat()
+                    }
                 };
                 self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some(entry),

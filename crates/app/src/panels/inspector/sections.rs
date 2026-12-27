@@ -443,6 +443,10 @@ pub(super) fn video(app: &mut App, ui: &mut Ui, ids: &[ClipId]) {
     use Prop::*;
     let Some(lead) = clips(app, ids).into_iter().next() else { return };
     let adjustment = lead.source == Source::Adjustment;
+    // whoever has masks works on them
+    if ids.len() == 1 && !lead.masks.is_empty() {
+        super::masks::show(app, ui, &lead);
+    }
     if !adjustment {
         hide_box(app, ui, ids, &lead);
         transform(app, ui, ids, &lead);
@@ -450,6 +454,9 @@ pub(super) fn video(app: &mut App, ui: &mut Ui, ids: &[ClipId]) {
             let crop = [CropL, CropR, CropT, CropB, CropSoft, Round];
             section(app, ui, "Crop", ids, &crop, true, |app, ui| rows(app, ui, ids, &crop));
         }
+    }
+    if ids.len() == 1 && lead.masks.is_empty() {
+        super::masks::show(app, ui, &lead);
     }
     let changed = !lead.props.is_default(Opacity) || lead.blend != Blend::Normal;
     let out = w::Section::new("Composite").changed(changed).show(ui, |ui| {

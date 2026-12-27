@@ -6,6 +6,7 @@ mod director;
 mod engine;
 pub mod export;
 mod feed;
+pub mod follow;
 mod frames;
 mod snapshot;
 #[cfg(test)]

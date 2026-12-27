@@ -219,6 +219,9 @@ icons! {
     Beat "beat"
     BeatCut "beat-cut"
     Hit "hit"
+    MaskBox "mask-box"
+    Follow "follow"
+    TextBehind "text-behind"
 }
 
 impl Icon {

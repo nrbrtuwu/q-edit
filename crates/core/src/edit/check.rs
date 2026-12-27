@@ -30,6 +30,7 @@ pub fn check(p: &mut Project) {
     for s in &p.sequences {
         let ids = s.clips().flat_map(|(_, c)| [c.id.0, c.link.map_or(0, |l| l.0)]);
         let ids = ids.chain(s.all_tracks().map(|(_, t)| t.id.0)).chain(s.markers.iter().map(|m| m.id.0));
+        let ids = ids.chain(s.clips().flat_map(|(_, c)| c.masks.iter().map(|m| m.id.0)));
         last = ids.chain([s.id.0]).fold(last, u64::max);
     }
     let files = p.media.iter().map(|m| m.id.0).chain(p.bins.iter().map(|b| b.id.0));
@@ -112,6 +113,10 @@ pub fn check(p: &mut Project) {
                     }
                     end = to;
                     unique(&mut seen, &mut last, &mut c.id.0);
+                    // copies of a clip may have the same masks, so these only have to differ within it
+                    c.masks.retain_mut(Mask::repair);
+                    let mut mine = HashSet::new();
+                    c.masks.iter_mut().for_each(|m| unique(&mut mine, &mut last, &mut m.id.0));
                     true
                 });
             }

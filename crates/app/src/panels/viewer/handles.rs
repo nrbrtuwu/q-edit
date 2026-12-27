@@ -140,14 +140,14 @@ fn on_screen(view: &View, q: &[P; 4]) -> [Pos2; 4] {
 }
 
 /// Where the handles are: corners, middles of the sides, and the one for turning.
-struct Spots {
-    corners: [Pos2; 4],
-    sides: [Pos2; 4],
-    turn: Option<Pos2>,
-    small: bool,
+pub(super) struct Spots {
+    pub corners: [Pos2; 4],
+    pub sides: [Pos2; 4],
+    pub turn: Option<Pos2>,
+    pub small: bool,
 }
 
-fn spots(view: &View, q: &[P; 4]) -> Spots {
+pub(super) fn spots(view: &View, q: &[P; 4]) -> Spots {
     let c = on_screen(view, q);
     let mid = |a: usize, b: usize| c[a] + (c[b] - c[a]) / 2.0;
     let (sides, centre) = ([mid(0, 1), mid(1, 2), mid(2, 3), mid(3, 0)], mid(0, 2));
@@ -195,7 +195,7 @@ fn path(app: &App, id: ClipId) -> Option<Path> {
 }
 
 /// What the mouse is over at `at`.
-fn hit(app: &App, view: &View, at: Pos2) -> Option<Hit> {
+pub(super) fn hit(app: &App, view: &View, at: Pos2) -> Option<Hit> {
     let p = app.ed.project();
     let ids = movable(app);
     if app.ui.viewer.handles && !app.transport.playing() {
@@ -656,8 +656,8 @@ pub fn interact(app: &mut App, ui: &Ui, r: &Response, view: &View) {
     }
 }
 
-fn cursor(app: &App, view: &View, h: Hit) -> Option<CursorIcon> {
-    let q = group_quad(app, &movable(app));
+/// The arrow for a corner or a side of a box.
+pub(super) fn arrow(view: &View, q: &[P; 4], h: Hit) -> CursorIcon {
     let along = |a: Pos2, b: Pos2| {
         // the arrow that fits the direction best, also for turned clips
         let angle = (b - a).angle().to_degrees().rem_euclid(180.0);
@@ -668,9 +668,17 @@ fn cursor(app: &App, view: &View, h: Hit) -> Option<CursorIcon> {
             _ => CursorIcon::ResizeNeSw,
         }
     };
+    let mid = view.to_screen(middle(q[0], q[2]));
     match h {
-        Hit::Corner(i) => q.map(|q| along(view.to_screen(middle(q[0], q[2])), view.to_screen(q[i]))),
-        Hit::Side(i) => q.map(|q| along(view.to_screen(middle(q[0], q[2])), spots(view, &q).sides[i])),
+        Hit::Side(i) => along(mid, spots(view, q).sides[i]),
+        Hit::Corner(i) => along(mid, view.to_screen(q[i])),
+        _ => CursorIcon::Default,
+    }
+}
+
+fn cursor(app: &App, view: &View, h: Hit) -> Option<CursorIcon> {
+    match h {
+        Hit::Corner(_) | Hit::Side(_) => group_quad(app, &movable(app)).map(|q| arrow(view, &q, h)),
         Hit::Turn => Some(if app.ui.viewer.grab.is_some() { CursorIcon::Grabbing } else { CursorIcon::Grab }),
         Hit::Anchor => Some(CursorIcon::Crosshair),
         Hit::Key(_) => Some(CursorIcon::PointingHand),
@@ -699,7 +707,8 @@ pub fn nudge(app: &mut App, ui: &Ui) {
         // presses in quick succession are one step
         app.ed.begin("Nudge picture");
         app.ui.viewer.nudged = Some(now);
-        for id in movable(app) {
+        let clips = if super::masks::nudge(app, d) { vec![] } else { movable(app) };
+        for id in clips {
             let p = app.ed.project();
             let Some(w) = was(p, p.active, id, app.playhead) else { continue };
             let (x, y) = (w.pos.0 + d.0, w.pos.1 - d.1);
@@ -747,7 +756,9 @@ pub fn draw(app: &App, p: &Painter, view: &View, t: &Theme) {
             outline(&q, if Some(id) == ids.last() { 1.5 } else { 1.0 }, color);
         }
     }
-    let Some(q) = group_quad(app, &open).filter(|_| st.text.is_none()) else { return };
+    let Some(q) = group_quad(app, &open).filter(|_| st.text.is_none() && super::masks::selected(app).is_none()) else {
+        return;
+    };
     if open.len() > 1 {
         outline(&q, 1.0, t.accent.gamma_multiply(0.6));
     }

@@ -27,6 +27,7 @@ pub struct Attributes {
     pub composite: bool,
     pub color: bool,
     pub effects: bool,
+    pub masks: bool,
     pub speed: bool,
     /// Volume, pan, equalizer, voice cleaning.
     pub sound: bool,
@@ -43,6 +44,7 @@ impl Attributes {
         composite: true,
         color: true,
         effects: true,
+        masks: true,
         speed: true,
         sound: true,
         fades: true,
@@ -161,6 +163,10 @@ pub fn paste_attributes(p: &mut Project, from: &Clip, targets: &[ClipId], which:
             for k in clip.effects.iter_mut().flat_map(|e| &mut e.params).flat_map(|p| &mut p.keys) {
                 k.t += shift;
             }
+        }
+        if video && which.masks {
+            (clip.masks, clip.mask_effects) = (from.masks.clone(), from.mask_effects);
+            clip.masks.iter_mut().for_each(|m| m.shift_keys(shift));
         }
         if !video && which.sound {
             clip.clean_voice = from.clean_voice;
