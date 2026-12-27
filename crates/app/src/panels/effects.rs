@@ -489,7 +489,14 @@ mod tests {
         use_item(s.app(), Item::Preset(0));
         let other = s.app().ed.project().seq().video[0].clips[1].clone();
         assert_eq!(other.effects.last().map(|e| e.kind), Some(qedit_core::EffectKind::DeepGlow));
-        for _ in 0..3 {
+        // a colour look changes the colours only
+        use_item(s.app(), Item::Look(LOOKS.iter().position(|l| l.0 == "Noir").unwrap()));
+        let noir = s.app().ed.project().seq().video[0].clips[1].clone();
+        assert_eq!(
+            (noir.props.at(qedit_core::Prop::Saturation, Time::ZERO), noir.effects),
+            (-100.0, other.effects)
+        );
+        for _ in 0..4 {
             s.app().ed.undo();
         }
         assert_eq!(clip(&mut s), first);

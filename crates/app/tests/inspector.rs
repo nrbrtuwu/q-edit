@@ -71,7 +71,7 @@ fn text_and_effects() {
     s.app().dock.show_panel(Panel::Effects);
     s.run();
     s.click("Looks");
-    let at = s.find("Noir");
+    let at = s.find("Black and white punch");
     s.hover(at.0, at.1);
     let (pos, button) = (egui::pos2(at.0, at.1), egui::PointerButton::Secondary);
     for pressed in [true, false] {
