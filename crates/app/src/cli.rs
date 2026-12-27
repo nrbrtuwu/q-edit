@@ -1,4 +1,15 @@
 //! `q-edit render`: exports without a window, for scripts and tests.
+
+/// Like println! and the like, but an export goes on when nobody reads what it says any more.
+macro_rules! say {
+    ($($x:tt)*) => {{ let _ = writeln!(std::io::stdout(), $($x)*); }};
+}
+macro_rules! say_on {
+    ($($x:tt)*) => {{ let _ = write!(std::io::stdout(), $($x)*); }};
+}
+macro_rules! warn_out {
+    ($($x:tt)*) => {{ let _ = writeln!(std::io::stderr(), $($x)*); }};
+}
 use crate::settings;
 use qedit_core::{Fps, Project, Sequence, Time, clock, parse_time};
 use qedit_engine::export::{self as ex, Control, Format, Preset, Settings, Task};
@@ -157,12 +168,12 @@ pub fn render(args: &[String]) -> u8 {
         Err(Wrong(text)) => return wrong(&text),
     };
     if a.help {
-        println!("{HELP}");
+        say!("{HELP}");
         return 0;
     }
     if a.list {
         for p in all_presets() {
-            println!("{:<18} {:<26} {}", p.id, p.name, p.about);
+            say!("{:<18} {:<26} {}", p.id, p.name, p.about);
         }
         return 0;
     }
@@ -173,13 +184,13 @@ pub fn render(args: &[String]) -> u8 {
 }
 
 fn wrong(text: &str) -> u8 {
-    eprintln!("{text}\nq-edit render --help tells more.");
+    warn_out!("{text}\nq-edit render --help tells more.");
     2
 }
 
 fn failed(e: &anyhow::Error) -> u8 {
     log::error!("render: {e:#}");
-    eprintln!("{e:#}");
+    warn_out!("{e:#}");
     1
 }
 
@@ -193,7 +204,7 @@ fn work(a: &Args) -> Result<u8, Wrong> {
             Ok(p) => crate::files::with_sounds(p),
             Err(e) => return Ok(failed(&e)),
         };
-    notes.iter().for_each(|n| eprintln!("{n}"));
+    notes.iter().for_each(|n| warn_out!("{n}"));
     let seq = pick(&project, a)?;
     let out = absolute(&a.out);
     if out.exists() && !a.overwrite {
@@ -251,29 +262,25 @@ fn run(task: Task) -> u8 {
                     control.speed()
                 )
             });
-            print!("\r{percent:3} %{left}  {now:<60.60}");
+            say_on!("\r{percent:3} %{left}  {now:<60.60}");
         } else if percent >= told + 10 {
             told = percent / 10 * 10;
-            println!("{told} %");
+            say!("{told} %");
         } else if now != note && !now.is_empty() {
-            println!("{now}");
+            say!("{now}");
         }
         note = now;
         std::io::stdout().flush().ok();
     }
     if shown {
-        print!("\r{:78}\r", "");
+        say_on!("\r{:78}\r", "");
     }
     match work.join() {
         Ok(Ok(d)) => {
-            d.notes.iter().for_each(|n| println!("{n}"));
+            d.notes.iter().for_each(|n| say!("{n}"));
             let mb = d.bytes as f64 / 1e6;
             let speed = d.dur.secs() / d.took.as_secs_f64().max(0.001);
-            println!(
-                "{} ({mb:.1} MB, {}, {speed:.1} times as fast as it plays)",
-                d.path.display(),
-                clock(d.dur)
-            );
+            say!("{} ({mb:.1} MB, {}, {speed:.1} times as fast as it plays)", d.path.display(), clock(d.dur));
             0
         }
         Ok(Err(e)) => failed(&e),
