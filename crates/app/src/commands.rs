@@ -90,6 +90,7 @@ static ALL: LazyLock<Vec<&'static Cmd>> = LazyLock::new(|| {
         &crate::panels::inspector::ramp::CMDS,
         crate::dock::CMDS,
         crate::dialogs::CMDS,
+        crate::dialogs::beats::CMDS,
         crate::dialogs::preferences::CMDS,
         crate::dialogs::help::CMDS,
         crate::dialogs::notices::CMDS,

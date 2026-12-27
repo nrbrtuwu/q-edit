@@ -619,3 +619,17 @@ fn a_thousand_clips() {
     }
     println!("{:.2} ms a frame", t.elapsed().as_secs_f64() * 1000.0 / 60.0);
 }
+
+#[test]
+fn what_is_dragged_snaps_to_beats() {
+    let mut app = crate::testing::app(crate::testing::sample());
+    let mut p = qedit_core::Project::clone(app.ed.project());
+    let id = p.seq().audio[2].clips[0].media().unwrap();
+    let beats = (0..9).map(|i| Beat { t: Time::from_secs(0.35 + i as f64 * 0.7), strength: 0.5 }).collect();
+    edit::set_beats(&mut p, id, Some(Beats { bpm: 85.7, beats, ..Default::default() }));
+    let at = p.seq().fps.round(Time::from_secs(1.05));
+    let there = |app: &App| super::mouse::points(app, &p, &Default::default(), false).contains(&at);
+    assert!(there(&app));
+    app.settings.timeline.snap_beats = false;
+    assert!(!there(&app));
+}

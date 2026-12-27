@@ -216,6 +216,9 @@ icons! {
     Inspector "inspector"
     Minimize "minimize"
     Maximize "maximize"
+    Beat "beat"
+    BeatCut "beat-cut"
+    Hit "hit"
 }
 
 impl Icon {

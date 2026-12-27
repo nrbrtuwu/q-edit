@@ -7,20 +7,24 @@
 //!
 //! When time goes in or out (ripple), everything on unlocked tracks, the markers and the marked
 //! part move together.
+mod beats;
 mod check;
 mod clipboard;
 mod clips;
 mod find;
+mod hits;
 mod pace;
 mod place;
 mod range;
 mod speed;
 mod tracks;
 
+pub use beats::*;
 pub use check::check;
 pub use clipboard::*;
 pub use clips::*;
 pub use find::*;
+pub use hits::*;
 pub use pace::*;
 pub use place::*;
 pub use range::*;
@@ -28,6 +32,7 @@ pub use speed::*;
 pub use tracks::*;
 
 use crate::*;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 /// "As far as you like", in frames.
@@ -76,7 +81,7 @@ fn cx(p: &mut Project) -> Cx<'_> {
 }
 
 /// Shown pictures, as opposed to text, blur boxes and adjustment layers that only go along.
-fn is_picture(c: &Clip) -> bool {
+pub fn is_picture(c: &Clip) -> bool {
     matches!(c.source, Source::Media { .. } | Source::Sequence { .. } | Source::Solid { .. })
 }
 
@@ -410,5 +415,7 @@ impl Cx<'_> {
     }
 }
 
+#[cfg(test)]
+mod beat_tests;
 #[cfg(test)]
 mod tests;

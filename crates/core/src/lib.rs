@@ -1,6 +1,7 @@
 //! The project model of q-edit: what a project is made of and how it is edited. No I/O devices, no
 //! GPU, no UI in here, so everything can be tested on its own.
 pub mod autosave;
+pub mod beats;
 pub mod captions;
 pub mod edit;
 pub mod effects;
@@ -15,6 +16,7 @@ pub mod subtitles;
 pub mod templates;
 pub mod time;
 
+pub use beats::*;
 pub use effects::*;
 pub use history::*;
 pub use model::*;

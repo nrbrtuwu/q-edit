@@ -110,6 +110,7 @@ mod tests {
             mark_in: None,
             mark_out: None,
             proxy: None,
+            beats: None,
             offline: false,
         };
         let progress = Progress::new();

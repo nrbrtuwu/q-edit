@@ -1,5 +1,5 @@
 //! What a project consists of. Times are ticks on the timeline unless said otherwise.
-use crate::{Ease, Effect, Fps, Prop, Props, SpeedPoint, Time, Warp};
+use crate::{Beats, Ease, Effect, Fps, Prop, Props, SpeedPoint, Time, Warp};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -132,6 +132,9 @@ pub struct Media {
     /// Small, quick to decode copy for the preview.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy: Option<PathBuf>,
+    /// Where the beats of its sound are, once somebody has looked for them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beats: Option<Beats>,
     /// The file is missing; found out on loading, not saved.
     #[serde(skip)]
     pub offline: bool,

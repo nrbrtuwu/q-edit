@@ -75,6 +75,9 @@ it with everything it started; none of that waits.
   `Encoder::args`, `audio_args`, `Container` know what FFmpeg wants to hear.
 - `make_proxy(media, progress, cancel)`: small copies of key pictures only. `cache_size`, `limit_cache`, `clear_cache`.
 - `whisper` (captions), `loudness` and `silence` analysis.
+- `beats`: tempo, beats, bass hits and drops of a song, and `lively`, where in a video the most happens. Both are cached.
+  Beats are kept in `Media.beats`; `core::edit` has what is done with them: `beat_times`, `add_hits`, `speed_on_beats`,
+  `cut_to_beat`. A new kind of hit is a line in `HITS` (core/src/edit/hits.rs) and a command in app/src/dialogs/beats.rs.
 
 ## crates/render
 
