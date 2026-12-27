@@ -11,6 +11,8 @@ const H: usize = 32;
 const BLOCK: usize = 8;
 /// How far a block is looked for, in small pixels.
 const REACH: i32 = 4;
+/// Neighbours that differ less than this belong together.
+const SAME: f32 = 0.12;
 /// Pictures looked at on both sides of a possible cut; as long as a flash may take.
 const AROUND: usize = 12;
 
@@ -44,12 +46,19 @@ impl Small {
 
 /// 0 = the same, 1 = nothing in common.
 fn distance(a: &Small, b: &Small) -> f32 {
+    // most neighbours are so alike that nothing has to be looked for
+    let still = alike(a, b, 0);
+    if still < SAME { still } else { alike(a, b, REACH) }
+}
+
+/// distance() with blocks looked for up to `reach` pixels away.
+fn alike(a: &Small, b: &Small, reach: i32) -> f32 {
     let mut rest = 0;
     for y in (0..H).step_by(BLOCK) {
         for x in (0..W).step_by(BLOCK) {
             let mut best = u32::MAX;
-            for dy in -REACH..=REACH {
-                for dx in -REACH..=REACH {
+            for dy in -reach..=reach {
+                for dx in -reach..=reach {
                     let (sx, sy) = (x as i32 + dx, y as i32 + dy);
                     if sx < 0 || sy < 0 || sx as usize + BLOCK > W || sy as usize + BLOCK > H {
                         continue;
@@ -139,7 +148,7 @@ impl Shots {
 
 /// How surely a shot starts at `i`: the smallest difference between what is before and what is after.
 fn surely(near: &VecDeque<(Small, f32)>, i: usize) -> f32 {
-    if near[i].1 < 0.12 {
+    if near[i].1 < SAME {
         return 0.0;
     }
     // past white, black and flashes, which are brighter than what is on either side of them

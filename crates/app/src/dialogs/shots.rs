@@ -122,7 +122,10 @@ impl Dialog for SplitShots {
     }
     fn show(&mut self, app: &mut App, ui: &mut Ui) -> bool {
         let t = theme(ui);
-        let (done, end) = (self.reading.lock().done, self.reading.lock().end.clone());
+        let (done, end) = {
+            let r = self.reading.lock();
+            (r.done, r.end.clone())
+        };
         match end {
             Some(Ok(())) => {}
             Some(Err(e)) => {
