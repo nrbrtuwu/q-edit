@@ -283,7 +283,10 @@ fn has_curve(app: &App) -> bool {
 }
 
 fn apply(app: &mut App, ids: &[ClipId], shape: RampShape) {
-    app.ed.edit("Speed curve", |p| edit::set_ramp(p, ids, true, |c| shape.for_clip(c)));
+    let smooth = app.settings.editing.smooth_slow;
+    app.ed.edit("Speed curve", |p| {
+        edit::smooth_when_slowed(p, ids, smooth, |p| edit::set_ramp(p, ids, true, |c| shape.for_clip(c)));
+    });
 }
 
 fn remove(app: &mut App, ids: &[ClipId]) {

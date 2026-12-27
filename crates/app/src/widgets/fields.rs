@@ -24,7 +24,7 @@ pub const fn number(default: f64, min: f64, max: f64) -> Meta {
 /// How a unit is written after a number.
 pub fn unit_text(u: Unit) -> &'static str {
     match u {
-        Unit::None => "",
+        Unit::None | Unit::Switch => "",
         Unit::Px => "px",
         Unit::Percent => "%",
         Unit::Degrees => "°",

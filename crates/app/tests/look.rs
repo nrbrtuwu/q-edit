@@ -6,7 +6,7 @@ use q_edit::theme::{self, theme};
 use q_edit::widgets::{self as w, *};
 use q_edit::{App, Dialog, Panel, Tone, testing, testing::Stage};
 use qedit_core::captions;
-use qedit_core::{Color, Meta, Prop, Source, Time, TrackKind, Unit};
+use qedit_core::{Between, Color, Meta, Prop, Source, Time, TrackKind, Unit};
 use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
@@ -104,6 +104,15 @@ fn pick(s: &mut Stage, kind: TrackKind, track: usize, clip: usize) {
     s.run();
 }
 
+/// A sound is selected that has a style, with the numbers of it on the audio page.
+fn sound_style(s: &mut Stage) {
+    let app = s.app();
+    let id = app.ed.project().seq().audio.iter().flat_map(|t| &t.clips).next().map(|c| c.id);
+    app.sel.clips.only(id.expect("a sound"));
+    app.run("sound-slowed-reverb");
+    s.run();
+}
+
 /// Every workspace, panel, dialog and menu with the demo footage (QEDIT_DEMO). QEDIT_LOOK=edit,color makes only those
 /// whose names start like this.
 const ATLAS: &[Shot] = &[
@@ -128,6 +137,46 @@ const ATLAS: &[Shot] = &[
         pick(s, TrackKind::Audio, 1, 0);
     }),
     ("audio-1280", SMALL, 1.0, |s| at(s, "Audio")),
+    ("beat-cut", FULL, 1.0, |s| {
+        run(s, "beats-find");
+        settle(s);
+        s.app().sel.clear();
+        run(s, "cut-to-beat");
+    }),
+    ("beat-hits", (1280.0, 760.0), 1.5, |s| {
+        run(s, "beats-find");
+        settle(s);
+        run(s, "hits-on-beat");
+    }),
+    ("beat-speed", FULL, 1.0, |s| {
+        run(s, "beats-find");
+        settle(s);
+        run(s, "speed-on-beat");
+    }),
+    ("edit-looks", FULL, 1.0, |s| {
+        panel(s, Panel::Effects);
+        s.click("Looks");
+    }),
+    ("edit-shots", FULL, 1.0, |s| {
+        pick(s, TrackKind::Video, 0, 0);
+        run(s, "split-at-shots");
+        settle(s);
+    }),
+    ("edit-speed", FULL, 1.0, |s| {
+        pick(s, TrackKind::Video, 0, 0);
+        run(s, "ramp-bullet");
+        let id = s.app().ed.project().seq().video[0].clips[0].id;
+        s.app().ed.edit("x", |p| p.seq_mut().clip_mut(id).unwrap().between = Between::Motion);
+        s.click("Transform");
+    }),
+    ("beat-made", FULL, 1.0, |s| {
+        run(s, "beats-find");
+        settle(s);
+        s.app().sel.clear();
+        run(s, "cut-to-beat");
+        s.click("Cut");
+        settle(s);
+    }),
     ("captions", FULL, 1.0, |s| {
         at(s, "Captions");
         pick(s, TrackKind::Video, 2, 0);
@@ -136,6 +185,11 @@ const ATLAS: &[Shot] = &[
     ("export", FULL, 1.0, |s| at(s, "Export")),
     ("export-1280", SMALL, 1.0, |s| at(s, "Export")),
     ("panel-effects", FULL, 1.0, |s| panel(s, Panel::Effects)),
+    ("panel-sounds", FULL, 1.0, |s| {
+        panel(s, Panel::Sounds);
+        sound_style(s);
+    }),
+    ("panel-sounds-150", (1280.0, 760.0), 1.5, |s| panel(s, Panel::Sounds)),
     ("panel-titles", FULL, 1.0, |s| {
         panel(s, Panel::Titles);
         panel(s, Panel::History);

@@ -260,6 +260,9 @@ impl Pcm {
         let mut h = DefaultHasher::new();
         (2u32, &k.path, info.bytes, info.modified, k.stream, k.speed, k.keep_pitch, k.clean_voice)
             .hash(&mut h);
+        if k.pitch() != 1.0 {
+            k.pitch.hash(&mut h);
+        }
         let dir = root.join(format!("{:016x}", h.finish()));
         if self.whole.load(Acquire) >= 0 {
             return Ok(dir);
@@ -405,7 +408,7 @@ impl Pcm {
                 c.args(["-noaccurate_seek", "-seek_timestamp", "1", "-ss", &at]);
             }
             let mut f = vec![sound_filters(info, self.key.stream, zero)];
-            f.extend(speed_filters(self.key.speed(), self.key.keep_pitch));
+            f.extend(speed_filters(self.key.speed(), self.key.pitch(), self.key.keep_pitch));
             if self.key.clean_voice {
                 f.push(CLEAN_VOICE.into());
             }
@@ -437,16 +440,32 @@ pub(crate) fn sound_filters(info: &MediaInfo, stream: u32, zero: Time) -> String
 
 /// atempo keeps the pitch (best between half and double speed, so several share the work); otherwise
 /// it is played faster like a tape: r1 samples become r2, whatever rate they are said to have.
-fn speed_filters(mut k: f64, keep_pitch: bool) -> Vec<String> {
+/// `pitch`: how much higher, on top of what a changed speed does without `keep_pitch`.
+fn speed_filters(k: f64, pitch: f64, keep_pitch: bool) -> Vec<String> {
+    // like a tape by the change of pitch, then the length alone
+    let tape = if keep_pitch { pitch } else { k * pitch };
+    let mut out = tape_filters(tape);
+    out.extend(length_filters(k / tape));
+    out
+}
+
+/// Faster or slower like a tape.
+fn tape_filters(k: f64) -> Vec<String> {
     if k == 1.0 {
         return vec![];
     }
-    if !keep_pitch {
-        let off = |r2: i64| ((k * r2 as f64).round() / r2 as f64 / k - 1.0).abs();
-        let r2 = (32_000..64_000).min_by(|a, b| off(*a).total_cmp(&off(*b))).unwrap_or(RATE as i64);
-        return vec![format!("asetrate={},aresample={r2}", ((k * r2 as f64).round() as i64).max(1))];
-    }
+    let off = |r2: i64| ((k * r2 as f64).round() / r2 as f64 / k - 1.0).abs();
+    // over 49152 atempo, which may follow, would take steps twice as long as length_filters expects
+    let r2 = (32_000..49_000).min_by(|a, b| off(*a).total_cmp(&off(*b))).unwrap_or(RATE as i64);
+    vec![format!("asetrate={},aresample={r2}", ((k * r2 as f64).round() as i64).max(1))]
+}
+
+/// Faster or slower at the same pitch.
+fn length_filters(mut k: f64) -> Vec<String> {
     let mut out = vec![];
+    if (k - 1.0).abs() < 1e-9 {
+        return out;
+    }
     loop {
         let step = k.clamp(0.5, 2.0);
         // atempo is half a window ahead of itself, and swallows one at the end
@@ -555,7 +574,15 @@ mod tests {
 
     fn key(path: &Path) -> PcmKey {
         let speed = 1f64.to_bits();
-        PcmKey { path: path.into(), stream: 0, speed, keep_pitch: true, reversed: false, clean_voice: false }
+        PcmKey {
+            path: path.into(),
+            stream: 0,
+            speed,
+            keep_pitch: true,
+            reversed: false,
+            clean_voice: false,
+            pitch: 0,
+        }
     }
     fn all(s: &dyn Sound, len: usize) -> Vec<[f32; 2]> {
         s.wait(i64::MAX);
@@ -689,10 +716,16 @@ mod tests {
         let file = dir.path().join("a.wav");
         ff(&format!("-f lavfi -i {BEEPS}:s=48000:d=70 {}", q(&file)));
         let store = PcmStore::at(dir.path().join("cache"));
-        for (speed, keep_pitch, by) in
-            [(2.0, true, 0.01), (0.4, true, 0.025), (1.37, false, 0.0002), (3.0, false, 0.0002)]
-        {
-            let k = PcmKey { speed: f64::to_bits(speed), keep_pitch, ..key(&file) };
+        for (speed, keep_pitch, pitch, by) in [
+            (2.0, true, 0.0, 0.01),
+            (0.4, true, 0.0, 0.025),
+            (1.37, false, 0.0, 0.0002),
+            (3.0, false, 0.0, 0.0002),
+            (1.0, true, 5.0, 0.02),
+            (0.85, false, -12.0, 0.02),
+        ] {
+            let k =
+                PcmKey { speed: f64::to_bits(speed), keep_pitch, pitch: f64::to_bits(pitch), ..key(&file) };
             let s = store.get(&k);
             let last = (62.0 / speed * RATE as f64) as i64;
             s.wait_for(last, last + 1); // a jump: the seam must not be heard, nor move anything
@@ -701,6 +734,21 @@ mod tests {
             let want: Vec<f64> = (0..70).map(|n| (n as f64 + 0.5) / speed).collect();
             near(&beeps(&sound), &want, by, &format!("{speed} {keep_pitch}"));
             assert!((s.len().unwrap() - len as i64).abs() < 9600, "{:?} {len}", s.len());
+        }
+        // higher and lower, by itself and with a speed
+        let tone = dir.path().join("tone.wav");
+        ff(&format!("-f lavfi -i sine=f=440:r=48000:d=6 {}", q(&tone)));
+        for (speed, keep_pitch, pitch, hz) in [
+            (1.0, true, 12.0, 880.0),
+            (1.0, true, -7.0, 293.7),
+            (2.0, true, 3.0, 523.3),
+            (0.5, false, 12.0, 440.0),
+        ] {
+            let k =
+                PcmKey { speed: f64::to_bits(speed), keep_pitch, pitch: f64::to_bits(pitch), ..key(&tone) };
+            let sound = all(&*store.get(&k), 2 * RATE as usize);
+            let ups = sound[RATE as usize..].windows(2).filter(|w| w[0][0] < 0.0 && w[1][0] >= 0.0).count();
+            assert!((ups as f64 - hz).abs() < 4.0, "{speed} {pitch}: {ups} instead of {hz}");
         }
         let clean = store.get(&PcmKey { clean_voice: true, ..key(&file) });
         let sound = all(&*clean, 70 * RATE as usize);

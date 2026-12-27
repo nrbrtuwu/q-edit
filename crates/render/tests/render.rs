@@ -74,6 +74,7 @@ impl Stage {
             mark_in: None,
             mark_out: None,
             proxy: None,
+            beats: None,
             offline: false,
         });
         self.frames.insert(id, Arc::new(frame));
@@ -367,7 +368,7 @@ fn transitions_begin_and_end_exactly() {
                 [((64, 48), b(64, 48)), ((3, 3), a(3, 3))].map(|(p, c)| is(p, c)).iter().for_each(drop)
             }
             K::Clock => [(l, pa(l)), (r, pb(r))].map(|(p, c)| is(p, c)).iter().for_each(drop),
-            K::BlurOver | K::ZoomIn | K::ZoomOut | K::Spin | K::Glitch => {
+            _ => {
                 assert!(half.data.chunks(4).all(|p| p[3] == 255), "{name} has holes");
             }
         }
@@ -444,7 +445,8 @@ fn effects_change_the_picture_and_leave_no_holes() {
     for meta in EFFECTS {
         let mut s = Stage::new(320, 180);
         let id = s.picture(320, 180, photo);
-        let plain = s.draw(1.0);
+        // some are strongest when the clip begins
+        let plain = s.draw(0.08);
         let dir = tempfile::tempdir().unwrap();
         let e = s.effect(id, meta.kind, &[]);
         if meta.file {
@@ -454,10 +456,13 @@ fn effects_change_the_picture_and_leave_no_holes() {
             std::fs::write(&file, format!("LUT_3D_SIZE 2\n{cube}")).unwrap();
             e.file = Some(file);
         }
-        let i = s.draw(1.0);
+        let i = s.draw(0.08);
         assert!(i.data.chunks(4).all(|p| p[3] == 255), "{}", meta.name);
         // nothing is around a picture that fills the frame, so no shadow either
-        assert_eq!(i.differs(&plain) > 8, meta.kind != EffectKind::DropShadow, "{}", meta.name);
+        // and one that has no edge needs no outline and no copies; fewer pictures are chosen by the scene
+        use EffectKind as E;
+        let same = [E::DropShadow, E::StickerOutline, E::MotionTile, E::FewerPictures];
+        assert_eq!(i.differs(&plain) > 8, !same.contains(&meta.kind), "{}", meta.name);
         if meta.kind == EffectKind::Lut {
             for (x, y, p) in i.pixels() {
                 let [r, g, b, _] = photo(x as u32, y as u32);
@@ -713,7 +718,7 @@ fn a_small_viewer_shows_what_the_export_will_look_like() {
     for meta in EFFECTS.iter().filter(|m| !m.file) {
         s.clip(id).effects.clear();
         s.effect(id, meta.kind, &[]);
-        compare(&s, &s.scene(1.0), meta.name);
+        compare(&s, &s.scene(0.0), meta.name);
     }
     s.clip(id).effects.clear();
     for p in [Prop::Sharpen, Prop::Vignette, Prop::Grain] {
@@ -742,4 +747,303 @@ fn can_work_on_another_thread() {
     sent::<Renderer>();
     sent::<Readback>();
     sent::<Scopes>();
+}
+
+/// A file of 5 pictures per second on a timeline of 25, whose picture `n` is made by `f`.
+fn film(s: &mut Stage, count: u32, f: impl Fn(u32, u32, f64) -> Px) -> (ClipId, Vec<Arc<Frame>>) {
+    let (w, h) = (s.p.seq().width, s.p.seq().height);
+    let make = |n: u32| {
+        let data = (0..w * h).flat_map(|i| f(i % w, i / w, n as f64)).collect();
+        Arc::new(Frame::new(w, h, Layout::Rgba, data))
+    };
+    let frames: Vec<_> = (0..count).map(make).collect();
+    let clip = s.picture(w, h, |_, _| BLACK);
+    let m = s.p.media.last_mut().unwrap();
+    m.kind = MediaKind::Video;
+    m.info.fps = Some(Fps::new(5, 1));
+    m.info.dur = Time::from_secs(count as f64 / 5.0);
+    (clip, frames)
+}
+/// Draws one frame of the timeline.
+fn film_at(s: &Stage, frames: &[Arc<Frame>], n: i64) -> Image {
+    let (w, h) = (s.p.seq().width, s.p.seq().height);
+    let of = |t: Time| frames.get(Fps::new(5, 1).frame(t + Time(9)) as usize).cloned();
+    let mut r = renderer();
+    let scene = scene(&s.p, s.p.active, s.p.seq().fps.time(n));
+    let picture = r.render(&scene, &|n| of(n.source), w, h).clone();
+    let data = read_rgba(r.gpu(), &picture).unwrap();
+    Image { w: w as usize, h: h as usize, data }
+}
+fn psnr(a: &Image, b: &Image) -> f64 {
+    let sum: f64 = a.data.iter().zip(&b.data).map(|(a, b)| (a.abs_diff(*b) as f64).powi(2)).sum();
+    10.0 * (255.0f64.powi(2) * a.data.len() as f64 / sum.max(1.0)).log10()
+}
+
+/// Something with a pattern moves in front of a background that moves the other way. What optical flow makes between two
+/// pictures is much closer to the truth than a blend, at a cut nothing is mixed, and held drawings stay as they are.
+#[test]
+fn pictures_in_between_are_like_real_ones() {
+    let mut s = Stage::new(480, 270);
+    let look = |x: u32, y: u32, n: f64| {
+        let (px, py) = (x as f64 - 100.0 - 20.0 * n, y as f64 - 90.0 - 5.0 * n);
+        // spots of several sizes, never the same twice, like in a photo
+        let spots = |x: f64, y: f64, seed: i64| {
+            let dot = |x: f64, y: f64| {
+                let n = (x as i64 * 73_856_093) ^ (y as i64 * 19_349_663) ^ (seed * 83_492_791);
+                (n.wrapping_mul(n.wrapping_mul(n) & 0xffff_ffff) >> 11 & 255) as f64
+            };
+            let (i, j, u, v) = (x.floor(), y.floor(), x - x.floor(), y - y.floor());
+            let row = |j: f64| dot(i, j) * (1.0 - u) + dot(i + 1.0, j) * u;
+            row(j) * (1.0 - v) + row(j + 1.0) * v
+        };
+        let at = |x: f64, y: f64, a: f64| {
+            let c = |s: i64| {
+                let (x, y) = (x + 900.0, y + 900.0);
+                (0.6 * spots(x / 23.0, y / 23.0, s + a as i64) + 0.4 * spots(x / 6.0, y / 6.0, s + 50)) as u8
+            };
+            [c(1), c(2), c(3), 255]
+        };
+        if (0.0..120.0).contains(&px) && (0.0..100.0).contains(&py) {
+            at(px, py, 9.0)
+        } else {
+            at(x as f64 + 10.0 * n, y as f64, 0.0)
+        }
+    };
+    let (clip, mut frames) = film(&mut s, 4, look);
+    let mut draw = |frames: &[Arc<Frame>], way: Between, n: i64| {
+        s.clip(clip).between = way;
+        film_at(&s, frames, n)
+    };
+    for (n, share) in [(6, 1.2), (8, 1.6)] {
+        let data = (0..480 * 270).flat_map(|i| look(i % 480, i / 480, share)).collect();
+        let truth = Image { w: 480, h: 270, data };
+        let [off, blend, flow] = Between::ALL.map(|(way, _)| psnr(&draw(&frames, way, n), &truth));
+        if renderer().gpu().software {
+            assert_eq!(flow, blend, "without a graphics card it is a blend");
+        } else {
+            assert!(flow > blend + 8.0 && flow > off + 8.0, "{off:.1} {blend:.1} {flow:.1} dB");
+        }
+    }
+    let first = draw(&frames, Between::Nearest, 5);
+    assert!(psnr(&first, &draw(&frames, Between::Motion, 5)) > 60.0, "a real picture stays as it is");
+    if renderer().gpu().software {
+        return;
+    }
+    frames[2] = Arc::new(Frame::new(480, 270, Layout::Rgba, frames[1].data.to_vec()));
+    assert!(psnr(&first, &draw(&frames, Between::Motion, 7)) > 45.0, "a held drawing");
+    let other = (0..480 * 270).flat_map(|i| colourful(i % 480 / 9 + 7, i / 480 / 9)).collect();
+    frames[2] = Arc::new(Frame::new(480, 270, Layout::Rgba, other));
+    assert!(psnr(&first, &draw(&frames, Between::Motion, 6)) > 45.0, "before a cut");
+}
+
+/// Keyframed movement is smeared along its way, by as much as the shutter is open, and only while something moves.
+#[test]
+fn movement_is_blurred() {
+    let mut s = Stage::new(320, 180);
+    let id = s.solid(WHITE);
+    s.set(id, &[(Prop::Zoom, 25.0)]);
+    let x = s.clip(id).props.0.entry(Prop::PosX).or_insert(Param::new(0.0));
+    // 10 pixels a frame for a second, then it stands still
+    x.set_key(Time::ZERO, -125.0);
+    x.set_key(Time::SECOND, 125.0);
+    let sharp = s.draw(0.52);
+    let still = s.draw(2.0);
+    s.set(id, &[(Prop::MotionBlur, 100.0)]);
+    let soft = s.draw(0.52);
+    assert_eq!(still.differs(&s.draw(2.0)), 0, "nothing moves there");
+    let greys = |i: &Image| (0..320).filter(|x| (13..242).contains(&i.at(*x, 90)[0])).count();
+    let light = |i: &Image| i.pixels().map(|p| p.2[0] as f64).sum::<f64>();
+    assert!(greys(&sharp) <= 2, "{}", greys(&sharp));
+    // both edges are as wide as the way it goes in one frame
+    assert!((14..=22).contains(&greys(&soft)), "{}", greys(&soft));
+    assert!((light(&soft) / light(&sharp) - 1.0).abs() < 0.02);
+    assert_eq!(soft.at(160, 90), WHITE);
+}
+
+/// Blur of what moves in a video, of a transition that moves, and of shaking.
+#[test]
+fn other_movement_is_blurred_too() {
+    let mut s = Stage::new(320, 180);
+    let bar = |x: u32, y: u32, n: f64| {
+        let inside = (60.0..120.0).contains(&(x as f64 - 24.0 * n)) && (40..140).contains(&y);
+        if inside { [200 + (y % 40) as u8, 180, 90, 255] } else { [20, 30, 60 + (y % 30) as u8, 255] }
+    };
+    let (id, frames) = film(&mut s, 5, bar);
+    // the width of the bar's left edge in the middle row
+    let edge = |i: &Image| (0..320).filter(|x| (45..175).contains(&i.at(*x, 90)[1])).count();
+    let sharp = film_at(&s, &frames, 10);
+    s.set(id, &[(Prop::MotionBlur, 100.0)]);
+    assert_eq!(sharp.differs(&film_at(&s, &frames, 10)), 0, "nothing moves but the video");
+    s.clip(id).blur_of = BlurOf::Picture;
+    let soft = film_at(&s, &frames, 10);
+    if renderer().gpu().software {
+        return assert_eq!(sharp.differs(&soft), 0);
+    }
+    assert!(edge(&sharp) <= 2 && edge(&soft) >= 4, "{} {}", edge(&sharp), edge(&soft));
+    assert_eq!(soft.at(10, 90), sharp.at(10, 90), "what stands still stays sharp");
+
+    let mut s = Stage::new(320, 180);
+    let id = s.solid(WHITE);
+    let kind = TransitionKind::ALL.iter().find(|k| k.1.contains("Push")).unwrap().0;
+    s.clip(id).trans_in = Some(Transition { kind, dur: Time::SECOND, ease: Ease::Linear });
+    let sharp = s.draw(0.52);
+    s.set(id, &[(Prop::MotionBlur, 100.0)]);
+    assert!(s.draw(0.52).differs(&sharp) > 40, "a transition");
+
+    let mut s = Stage::new(320, 180);
+    let id = s.picture(320, 180, colourful);
+    s.effect(id, EffectKind::Shake, &[]);
+    let sharp = s.draw(0.52);
+    s.set(id, &[(Prop::MotionBlur, 100.0)]);
+    assert!(s.draw(0.52).differs(&sharp) > 10, "shaking");
+}
+
+#[test]
+fn a_motion_tile_fills_the_frame_with_mirrored_copies() {
+    let (w, h) = (160u32, 90u32);
+    let mut s = Stage::new(w, h);
+    s.solid([0, 255, 0, 255]);
+    let id = s.picture(w, h, photo);
+    s.effect(id, EffectKind::MotionTile, &[]);
+    // where it fills the frame it changes nothing
+    let plain = s.draw(0.0);
+    for (x, y, p) in plain.pixels() {
+        assert_eq!(p, photo(x as u32, y as u32), "{x} {y}");
+    }
+    // moved by 40 to the right and 20 up: the picture itself stays exact, beside it is its mirror image
+    s.set(id, &[(Prop::PosX, 40.0), (Prop::PosY, 20.0)]);
+    for (x, y, p) in s.draw(0.0).pixels() {
+        let from = |v: i32, n: i32| if v < 0 { -v - 1 } else if v >= n { 2 * n - 1 - v } else { v } as u32;
+        near(p, photo(from(x as i32 - 40, 160), from(y as i32 + 20, 90)), 1);
+    }
+    // small, turned and shaken: no green anywhere, although only this clip is asked for
+    s.set(id, &[(Prop::Zoom, 30.0), (Prop::Rotation, 25.0)]);
+    s.effect(id, EffectKind::Shake, &[100.0, 100.0, 300.0, 300.0]);
+    let now = s.scene(0.7);
+    assert_eq!(now.items.len(), 1, "it covers what is below");
+    let i = s.draw_scene(&now, w, h);
+    let mean = |n: usize| i.pixels().map(|p| p.2[n] as f64).sum::<f64>() / (w * h) as f64;
+    assert!((90.0..165.0).contains(&mean(0)) && (90.0..165.0).contains(&mean(1)), "{} {}", mean(0), mean(1));
+    // next to each other instead: 25 % large, four in a row
+    let mut s = Stage::new(w, h);
+    let id = s.picture(w, h, photo);
+    s.effect(id, EffectKind::MotionTile, &[25.0, 0.0, 0.0, 0.0]);
+    let i = s.draw(0.0);
+    for (x, y) in [(3, 7), (17, 20), (30, 60)] {
+        near(i.at(x, y), i.at(x + 80, y), 3);
+        near(i.at(x, y), i.at(x + 40, y), 3);
+    }
+}
+
+/// What edits are full of: a fast zoom and a shake with motion blur, with mirrored copies around the picture.
+#[test]
+fn blurred_movement_over_a_motion_tile_has_no_gaps() {
+    let (w, h) = (160u32, 90u32);
+    let mut s = Stage::new(w, h);
+    s.solid([0, 255, 0, 255]);
+    let id = s.picture(
+        w,
+        h,
+        |x, y| if (x / 10 + y / 10) % 2 == 0 { [200, 0, 60, 255] } else { [90, 0, 200, 255] },
+    );
+    s.effect(id, EffectKind::Shake, &[]);
+    s.effect(id, EffectKind::MotionTile, &[]);
+    let x = s.clip(id).props.0.entry(Prop::PosX).or_insert(Param::new(0.0));
+    x.set_key(Time::ZERO, -80.0);
+    x.set_key(Time::SECOND, 80.0);
+    let zoom = s.clip(id).props.0.entry(Prop::Zoom).or_insert(Param::new(100.0));
+    zoom.set_key(Time::ZERO, 60.0);
+    zoom.set_key(Time::SECOND, 90.0);
+    let sharp = s.draw(0.4);
+    s.set(id, &[(Prop::MotionBlur, 150.0)]);
+    let soft = s.draw(0.4);
+    for i in [&sharp, &soft] {
+        let green = i.pixels().filter(|p| p.2[1] > 6).count();
+        assert_eq!(green, 0, "what is below shows through");
+    }
+    assert!(sharp.differs(&soft) > 40, "{}", sharp.differs(&soft));
+    // cut out with a mask, it doesn't cover what is below any more
+    s.clip(id).masks.push(qedit_core::Mask::new(qedit_core::MaskId(77), qedit_core::MaskShape::Ellipse));
+    assert_eq!(s.scene(0.4).items.len(), 2);
+}
+
+#[test]
+fn a_sticker_outline_follows_the_shape() {
+    let mut s = Stage::new(200, 200);
+    s.solid(BLACK);
+    let disc = |x: u32, y: u32| {
+        let far = (x as f32 - 99.5).hypot(y as f32 - 99.5);
+        [200, 40, 40, ((40.5 - far).clamp(0.0, 1.0) * 255.0) as u8]
+    };
+    let id = s.picture(200, 200, disc);
+    s.effect(id, EffectKind::StickerOutline, &[12.0, 0.0, 0.0, 0.0]);
+    let i = s.draw(0.0);
+    for (x, y, p) in i.pixels() {
+        let far = (x as f64 - 99.5).hypot(y as f64 - 99.5);
+        match far {
+            f if f < 38.0 => near(p, [200, 40, 40, 255], 1),
+            f if (42.5..50.5).contains(&f) => near(p, WHITE, 1),
+            f if f > 54.0 => near(p, BLACK, 1),
+            _ => {}
+        }
+    }
+    s.clip(id).effects[0].params[2].value = 100.0;
+    s.clip(id).effects[0].params[3].value = 30.0;
+    let i = s.draw(0.0);
+    let glow: Vec<u8> = (0..5).map(|n| i.at(155 + n * 6, 100)[1]).collect();
+    assert!(glow.is_sorted_by(|a, b| a > b) && glow[0] > 120, "{glow:?}");
+    assert_eq!(i.at(190, 100), BLACK);
+}
+
+#[test]
+fn flashes_and_impact_frames_count_from_the_clips_start() {
+    let mut s = Stage::new(64, 64);
+    let id = s.picture(64, 64, |x, _| if x < 32 { [30, 30, 30, 255] } else { [220, 220, 220, 255] });
+    s.effect(id, EffectKind::ImpactFrame, &[100.0, 2.0, 50.0, 0.0, 1.0, 1.0]);
+    let sides = |t: f64| {
+        let i = s.draw(t);
+        (i.at(8, 8)[0], i.at(56, 8)[0])
+    };
+    assert_eq!((sides(0.0), sides(0.04), sides(0.08)), ((255, 0), (0, 255), (30, 220)));
+    s.clip(id).effects.clear();
+    s.effect(id, EffectKind::Flash, &[100.0, 5.0, 50.0]);
+    let at = |t: f64| s.draw(t).at(8, 8)[0];
+    assert_eq!((at(0.0), at(0.2), at(0.16)), (255, 255, 30));
+    assert!((60..250).contains(&at(0.08)), "{}", at(0.08));
+}
+
+#[test]
+fn fast_transitions_leave_no_gaps_at_the_edges() {
+    use TransitionKind as K;
+    let mut s = Stage::new(160, 90);
+    s.picture(160, 90, |_, _| WHITE);
+    let id = s.picture(160, 90, |_, _| WHITE);
+    let mut next = s.p.seq_mut().video[1].clips.remove(0);
+    assert_eq!(next.id, id);
+    next.start = Time::from_secs(4.0);
+    next.trans_in =
+        Some(Transition { kind: K::Cube, dur: Time::from_secs(1.0), ease: qedit_core::Ease::Linear });
+    s.p.seq_mut().video[0].clips.push(next);
+    let mut now = s.scene(4.5);
+    // the cube has a dark side, but there is one everywhere
+    for (kind, least) in [
+        (K::WhipLeft, 254),
+        (K::WhipDown, 254),
+        (K::ThroughIn, 254),
+        (K::ThroughOut, 254),
+        (K::Whirl, 254),
+        (K::ShakeCut, 254),
+        (K::Stretch, 254),
+        (K::Elastic, 254),
+        (K::Shutter, 254),
+        (K::RgbSplit, 254),
+        (K::Cube, 80),
+    ] {
+        for step in 0..=40 {
+            let qedit_render::Item::Transition { kind: k, at, .. } = &mut now.items[0] else { panic!() };
+            (*k, *at) = (kind, step as f64 / 40.0);
+            let darkest = s.draw_scene(&now, 160, 90).pixels().map(|p| p.2[0]).min().unwrap();
+            assert!(darkest >= least, "{kind:?} at {step}/40: {darkest}");
+        }
+    }
 }

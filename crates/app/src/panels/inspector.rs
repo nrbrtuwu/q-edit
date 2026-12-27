@@ -1,6 +1,7 @@
 //! Inspector: the settings of what is selected.
 mod keys;
 pub mod ramp;
+mod masks;
 mod sections;
 mod stack;
 pub mod text;
@@ -238,7 +239,9 @@ impl Dialog for Paste {
             (&mut a.composite, "Opacity, blend and backdrop"),
             (&mut a.color, "Colour"),
             (&mut a.effects, "Effects"),
+            (&mut a.masks, "Masks"),
             (&mut a.speed, "Speed"),
+            (&mut a.motion, "Smooth slow motion and motion blur"),
             (&mut a.sound, "Sound"),
             (&mut a.fades, "Fades and transitions"),
             (&mut a.text_style, "Text style"),

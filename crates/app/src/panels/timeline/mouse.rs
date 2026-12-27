@@ -214,6 +214,10 @@ pub(super) fn points(app: &App, p: &Project, without: &HashSet<ClipId>, playhead
     if s.snap_marks {
         v.extend([seq.mark_in, seq.mark_out].into_iter().flatten());
     }
+    if s.snap_beats {
+        let clips = seq.audio.iter().flat_map(|t| &t.clips).filter(|c| !without.contains(&c.id));
+        v.extend(clips.flat_map(|c| edit::clip_beats(p, c, qedit_core::Rhythm::Every)).map(|b| seq.fps.round(b.t)));
+    }
     v.sort_unstable();
     v.dedup();
     v

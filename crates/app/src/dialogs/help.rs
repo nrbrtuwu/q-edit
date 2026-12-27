@@ -39,9 +39,13 @@ const STEPS: &[(Icon, &str, &str)] = &[
 
 /// What changed, newest version first. Shown once after an update.
 const NEW: &[&str] = &[
-    "Rebuilt from the ground up: the picture is drawn by the graphics card.",
-    "A new timeline, inspector, effects and captions.",
-    "Preferences, shortcuts you can change, and a search for every command (Ctrl+K).",
+    "Speed curves: the speed of a clip changes within it. Drag the points on the clip or in the inspector.",
+    "Edits to music: q-edit finds the beat, and Add > Cut to the beat makes a whole edit from your clips and a song.",
+    "Smooth slow motion with optical flow, and motion blur.",
+    "Masks that follow what moves, and text behind a person.",
+    "18 effects, 18 transitions, looks for edits, and your own presets.",
+    "Sound styles such as slowed + reverb, and a panel with whooshes, impacts and risers.",
+    "Clip > Split at every shot finds the cuts in a video.",
 ];
 
 /// Shown one at a time in the status bar while the mouse rests on nothing.
@@ -52,6 +56,8 @@ const TIPS: &[&str] = &[
     "Double click a track's lower edge or drag it to change its height.",
     "F1 shows the shortcuts, and lets you change them.",
     "Space plays; J, K and L shuttle.",
+    "Ctrl+Shift+K makes an edit from your clips, cut to the beat of a song.",
+    "Alt+R adds a point to the speed curve of a clip, at the playhead.",
 ];
 
 /// The tip of this half minute, if people want tips and a project is open.

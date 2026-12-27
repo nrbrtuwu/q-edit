@@ -6,7 +6,7 @@ use crate::overlay::{self, Dialog};
 use crate::theme::{self, theme};
 use crate::widgets as w;
 use egui::{Align, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
-use qedit_core::{Clip, ClipId, Ease, EffectKind, Meta, Param, Prop, Time, timecode};
+use qedit_core::{Clip, ClipId, Ease, EffectKind, MaskId, Meta, Param, Prop, Time, Unit, timecode};
 use std::borrow::Cow;
 
 /// One number of a clip: from the table of properties, or a parameter of one of its effects.
@@ -15,12 +15,14 @@ pub enum Num {
     Prop(Prop),
     /// Place of the effect in the clip, its kind (clips without the same one there are left alone), parameter.
     Fx(usize, EffectKind, usize),
+    /// Of a mask.
+    Mask(MaskId, Prop),
 }
 
 impl Num {
     pub fn meta(self) -> Meta {
         match self {
-            Num::Prop(p) => *p.meta(),
+            Num::Prop(p) | Num::Mask(_, p) => *p.meta(),
             Num::Fx(_, k, i) => k.meta().params[i],
         }
     }
@@ -29,6 +31,7 @@ impl Num {
         match self {
             Num::Prop(p) => Some(c.props.param(p)),
             Num::Fx(e, k, i) => c.effects.get(e).filter(|x| x.kind == k)?.params.get(i).cloned(),
+            Num::Mask(id, p) => Some(c.mask(id)?.props.param(p)),
         }
     }
     /// Changes it; a property that ends up at its default is dropped from the clip.
@@ -37,6 +40,12 @@ impl Num {
             Num::Prop(p) => {
                 f(c.props.param_mut(p));
                 c.props.tidy(p);
+            }
+            Num::Mask(id, p) => {
+                if let Some(m) = c.mask_mut(id) {
+                    f(m.props.param_mut(p));
+                    m.props.tidy(p);
+                }
             }
             Num::Fx(e, k, i) => {
                 if let Some(x) = c.effects.get_mut(e).filter(|x| x.kind == k)
@@ -60,7 +69,10 @@ fn animated(c: &Clip) -> Vec<Num> {
     let fx = c.effects.iter().enumerate().flat_map(|(e, x)| {
         x.params.iter().enumerate().filter(|(_, v)| v.animated()).map(move |(i, _)| Num::Fx(e, x.kind, i))
     });
-    props.chain(fx).collect()
+    let masks = c.masks.iter().flat_map(|m| {
+        m.props.0.iter().filter(|(_, v)| v.animated()).map(move |(p, _)| Num::Mask(m.id, *p))
+    });
+    props.chain(fx).chain(masks).collect()
 }
 
 /// The "Add keyframe" command.
@@ -87,8 +99,9 @@ pub(super) fn jump(app: &mut App, num: Option<Num>, forward: bool) {
     let nums = num.map_or_else(|| animated(c), |n| vec![n]);
     let frame = app.fps().frame_dur();
     let half = Time(frame.0 / 2);
-    let times = nums.iter().filter_map(|n| n.param(c)).flat_map(|p| p.keys);
-    let times = times.map(|k| c.timeline_time(k.t)).filter(|&t| t >= c.start - half && t <= c.end());
+    let times = nums.iter().filter_map(|n| n.param(c)).flat_map(|p| p.keys).map(|k| k.t);
+    let paths = c.masks.iter().filter(|_| num.is_none()).filter_map(|m| m.outline()).flat_map(|o| &o.keys);
+    let times = times.chain(paths.map(|k| k.t)).map(|t| c.timeline_time(t)).filter(|&t| t >= c.start - half && t <= c.end());
     let to = if forward {
         times.filter(|&t| t > app.playhead + half).min()
     } else {
@@ -150,7 +163,18 @@ pub(super) fn number(app: &mut App, ui: &mut Ui, ids: &[ClipId], num: Num, label
         let room = ui.available_width() - 2.0 * 20.0 - 2.0 * ui.spacing().item_spacing.x;
         let size = vec2(room.max(40.0), ui.available_height());
         let layout = egui::Layout::left_to_right(Align::Center);
-        let e = ui.allocate_ui_with_layout(size, layout, |ui| w::slider_mixed(ui, &mut v, &meta, mixed)).inner;
+        let control = |ui: &mut Ui| {
+            if meta.unit != Unit::Switch {
+                return w::slider_mixed(ui, &mut v, &meta, mixed);
+            }
+            let mut on = v >= 0.5;
+            let r = w::switch(ui, &mut on, label);
+            v = f64::from(on);
+            // as wide as a slider, so that what follows stands below the others
+            ui.add_space(ui.available_width());
+            w::Edit::at_once(r)
+        };
+        let e = ui.allocate_ui_with_layout(size, layout, control).inner;
         let f = set_all(app, ids, num, v);
         app.change(&e, &format!("Change {}", label.to_lowercase()), f);
         if changed {

@@ -3,7 +3,7 @@
 //! [`Settings`] are choices made on purpose: settings3.json, shown in the preferences window. [`Memory`] is what q-edit
 //! keeps between two runs without being asked: state3.json, with recent projects, the window's place and layouts.
 //! Resetting the settings leaves the memory alone.
-use qedit_core::{Color, Label, TransitionKind, paths};
+use qedit_core::{Between, Color, Label, TransitionKind, paths};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -214,6 +214,10 @@ settings! {
         snap_clips: bool = true;
         /// Snap to the in and out marks.
         snap_marks: bool = true;
+        /// Snap to the beats of music.
+        snap_beats: bool = true;
+        /// Show the beats of music on its clips, once they were looked for.
+        beats: bool = true;
         /// Selecting a video also selects its sound, and the other way round.
         linked: bool = true;
         /// A click on an empty place also moves the playhead there.
@@ -269,6 +273,13 @@ settings! {
         marker_number: bool = false;
         /// Ask for name and note as soon as a marker is added.
         marker_ask: bool = false;
+        /// What clips get when you make them slower than normal. Blend fades from picture to picture, optical flow follows
+        /// what moves. It can be changed for each clip in the inspector.
+        smooth_slow: Between = Between::Nearest;
+        /// How strong a hit on a beat is, in %.
+        hit_strength: f64 = 100.0;
+        /// Seconds until a hit is over.
+        hit_length: f64 = 0.4;
     }
     /// The preview.
     playback Playback {

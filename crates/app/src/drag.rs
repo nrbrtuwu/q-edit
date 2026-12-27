@@ -4,7 +4,9 @@ use crate::App;
 use crate::icons::Icon;
 use crate::theme::{self, theme};
 use egui::{Context, DragAndDrop, Id, LayerId, Order, Rect, Response, Ui, pos2, vec2};
-use qedit_core::{Effect, MediaId, MediaKind, Project, Props, Source, Text, Time, TransitionKind};
+use qedit_core::{
+    Effect, Media, MediaId, MediaKind, Preset, Project, Props, Source, Text, Time, TransitionKind,
+};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -16,14 +18,23 @@ pub enum Drag {
     /// From the media panel, or from the source viewer, where it can be only the picture or only the sound. The in and
     /// out marks of the media count.
     Media { ids: Vec<MediaId>, part: Part },
+    /// Parts of files that may not be in the project yet: sound effects, shots of a film. A new file goes into `bin`.
+    Parts { name: String, bin: Option<String>, parts: Vec<FilePart> },
     /// A clip without a file: title, colour, adjustment layer, blur box, another sequence.
     New(Box<NewClip>),
-    /// Effects and numbers to add to the clip they are dropped on: an effect, a colour look, a LUT.
-    Look(Box<LookDrag>),
+    /// Effects and numbers to add to the clip they are dropped on: an effect, a look, a preset.
+    Look(Box<Preset>),
     /// For the cut or the clip's end it is dropped on.
     Transition(TransitionKind),
     /// The appearance of a text (not its words), for the text clip it is dropped on.
     TextStyle { name: String, text: Box<Text> },
+}
+
+/// A file, or what is between two places in it. The file is known to the project by its path.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FilePart {
+    pub media: Media,
+    pub part: Option<(Time, Time)>,
 }
 
 /// Which side of a media file is dragged.
@@ -45,14 +56,6 @@ pub struct NewClip {
     pub effects: Vec<Effect>,
 }
 
-/// Something to put on an existing clip.
-#[derive(Clone, Debug, PartialEq)]
-pub struct LookDrag {
-    pub name: String,
-    pub props: Props,
-    pub effects: Vec<Effect>,
-}
-
 impl Drag {
     /// Icon and text of the tag at the mouse.
     pub fn label(&self, p: &Project) -> (Icon, String) {
@@ -70,6 +73,10 @@ impl Drag {
                     _ => Icon::Video,
                 };
                 (icon, count(ids.len(), m.map_or_else(String::new, |m| m.name.clone())))
+            }
+            Drag::Parts { name, parts, .. } => {
+                let sound = parts.first().is_some_and(|p| p.media.kind == MediaKind::Audio);
+                (if sound { Icon::Audio } else { Icon::Video }, count(parts.len(), name.clone()))
             }
             Drag::New(c) => (clip_icon(&c.source), c.name.clone()),
             Drag::Look(l) => (Icon::Effects, l.name.clone()),

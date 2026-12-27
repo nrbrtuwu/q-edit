@@ -190,7 +190,7 @@ fn absolute(p: &Path) -> PathBuf {
 fn work(a: &Args) -> Result<u8, Wrong> {
     let (project, notes) =
         match qedit_core::file::open(&absolute(&a.project), &|p| qedit_media::probe(p).ok()) {
-            Ok(p) => p,
+            Ok(p) => crate::files::with_sounds(p),
             Err(e) => return Ok(failed(&e)),
         };
     notes.iter().for_each(|n| eprintln!("{n}"));

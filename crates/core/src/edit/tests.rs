@@ -1,7 +1,7 @@
 use super::clips::edge_time;
 use super::*;
 
-fn s(x: f64) -> Time {
+pub(super) fn s(x: f64) -> Time {
     Time::from_secs(x)
 }
 
@@ -9,11 +9,11 @@ const V1: TrackRef = TrackRef::video(0);
 const V2: TrackRef = TrackRef::video(1);
 const A1: TrackRef = TrackRef::audio(0);
 const A2: TrackRef = TrackRef::audio(1);
-const VIDEO: MediaId = MediaId(901);
+pub(super) const VIDEO: MediaId = MediaId(901);
 const IMAGE: MediaId = MediaId(902);
-const MUSIC: MediaId = MediaId(903);
+pub(super) const MUSIC: MediaId = MediaId(903);
 
-fn project(fps: Fps) -> Project {
+pub(super) fn project(fps: Fps) -> Project {
     let mut p = Project::new(1920, 1080, fps, 3, 3);
     for (id, kind, dur, streams) in [
         (VIDEO, MediaKind::Video, 10.0, 1),
@@ -40,6 +40,7 @@ fn project(fps: Fps) -> Project {
             mark_in: None,
             mark_out: None,
             proxy: None,
+            beats: None,
             offline: false,
         });
     }

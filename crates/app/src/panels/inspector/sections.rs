@@ -2,6 +2,7 @@
 use super::keys::{self, Num};
 use super::{caption, ramp, source_at};
 use crate::App;
+use crate::dialogs::treat;
 use crate::icons::Icon;
 use crate::panels::timeline::change_transition;
 use crate::panels::timeline::pace::{EASES, PACES, pace};
@@ -10,8 +11,8 @@ use crate::theme::{self, theme};
 use crate::widgets as w;
 use egui::{Pos2, Sense, Shape, Stroke, Ui, pos2, vec2};
 use qedit_core::{
-    Backdrop, Blend, Clip, ClipId, Color, Ease, Group, HideStyle, Meta, Project, Prop, Source, Time, Transition,
-    TransitionKind, Unit, edit,
+    Backdrop, Between, Blend, BlurOf, Clip, ClipId, Color, Group, HideStyle, MediaKind, Meta, Project, Prop, Source, TREATMENTS,
+    Time, TrackKind, Transition, TransitionKind, Unit, edit, treatment_of,
 };
 
 fn clips(app: &App, ids: &[ClipId]) -> Vec<Clip> {
@@ -252,8 +253,13 @@ fn transition_rows(app: &mut App, ui: &mut Ui, ids: &[ClipId], lead: &Clip, star
         let current: String = name(selected);
         if let Some(i) = w::Combo::new(&current).search("Search transitions").show(ui, Some(selected), n, name) {
             let new = i.checked_sub(1).map(|i| {
-                let was = now.unwrap_or(Transition { kind: TransitionKind::Dissolve, dur, ease: Ease::InOut });
-                Transition { kind: TransitionKind::ALL[i].0, ..was }
+                let kind = TransitionKind::ALL[i].0;
+                match now {
+                    // a movement chosen by hand stays
+                    Some(was) if was.ease != was.kind.ease() => Transition { kind, ..was },
+                    Some(was) => Transition { kind, ease: kind.ease(), ..was },
+                    None => Transition { kind, dur, ease: kind.ease() },
+                }
             });
             each(app, ids, "Change transition", |c| set(c, new));
         }
@@ -347,7 +353,10 @@ fn speed(app: &mut App, ui: &mut Ui, ids: &[ClipId], lead: &Clip) {
             if e.changed && !app.drag_cancelled() {
                 app.ed.begin("Change speed");
                 app.ed.restart();
-                app.ed.live(|p| edit::set_speed(p, ids, percent / 100.0, keep, true));
+                let smooth = app.settings.editing.smooth_slow;
+                app.ed.live(|p| {
+                    edit::smooth_when_slowed(p, ids, smooth, |p| edit::set_speed(p, ids, percent / 100.0, keep, true));
+                });
             }
             if e.ended {
                 app.ed.end();
@@ -367,6 +376,7 @@ fn speed(app: &mut App, ui: &mut Ui, ids: &[ClipId], lead: &Clip) {
                 each(app, ids, "Keep pitch", |c| c.keep_pitch = keep);
             }
         });
+        smooth(app, ui, ids, lead);
     });
     if out.reset {
         app.ed.edit("Reset speed", |p| {
@@ -379,7 +389,47 @@ fn speed(app: &mut App, ui: &mut Ui, ids: &[ClipId], lead: &Clip) {
     }
 }
 
-fn hide_box(app: &mut App, ui: &mut Ui, ids: &[ClipId], lead: &Clip) {
+/// Whether a clip shows a video, so that there is something between its pictures.
+fn is_video(app: &App, c: &Clip) -> bool {
+    let p = app.ed.project();
+    let seen = p.seq().find(c.id).is_some_and(|(t, _)| t.kind == TrackKind::Video);
+    seen && c.media().and_then(|m| p.media(m)).is_some_and(|m| m.kind == MediaKind::Video)
+}
+
+fn smooth(app: &mut App, ui: &mut Ui, ids: &[ClipId], lead: &Clip) {
+    if !is_video(app, lead) {
+        return;
+    }
+    let mut way = lead.between;
+    let help = "Makes the pictures that slow motion lacks. Blend fades from one to the next. Optical flow follows what moves \
+                and is the smoothest, but needs a good graphics card. Clips at normal speed stay as they are.";
+    w::Row::new("Smooth motion").changed(way != Between::Nearest).help(help).show(ui, |ui| {
+        if w::segmented(ui, &mut way, &Between::ALL).changed() {
+            each(app, ids, "Smooth slow motion", |c| c.between = way);
+        }
+    });
+}
+
+fn motion_blur(app: &mut App, ui: &mut Ui, ids: &[ClipId], lead: &Clip) {
+    let video = is_video(app, lead);
+    section(app, ui, "Motion blur", ids, &[Prop::MotionBlur], false, |app, ui| {
+        rows(app, ui, ids, &[Prop::MotionBlur]);
+        if !video {
+            return;
+        }
+        let mut of = lead.blur_of;
+        let help = "Animation blurs movement made here: keyframes, transitions and shaking. Video blurs what moves in the \
+                    picture itself.";
+        w::Row::new("Blur").changed(of != BlurOf::Made).help(help).show(ui, |ui| {
+            if w::segmented(ui, &mut of, &BlurOf::ALL).changed() {
+                each(app, ids, "Motion blur", |c| c.blur_of = of);
+            }
+        });
+    });
+}
+
+fn hide_box(
+app: &mut App, ui: &mut Ui, ids: &[ClipId], lead: &Clip) {
     let Source::Hide { style, ellipse, color } = lead.source else { return };
     section(app, ui, "Blur box", ids, &[Prop::BoxW, Prop::BoxH, Prop::Strength], false, |app, ui| {
         let set = |c: &mut Clip, s: HideStyle, e: bool, col: Color| {
@@ -443,6 +493,10 @@ pub(super) fn video(app: &mut App, ui: &mut Ui, ids: &[ClipId]) {
     use Prop::*;
     let Some(lead) = clips(app, ids).into_iter().next() else { return };
     let adjustment = lead.source == Source::Adjustment;
+    // whoever has masks works on them
+    if ids.len() == 1 && !lead.masks.is_empty() {
+        super::masks::show(app, ui, &lead);
+    }
     if !adjustment {
         hide_box(app, ui, ids, &lead);
         transform(app, ui, ids, &lead);
@@ -450,6 +504,9 @@ pub(super) fn video(app: &mut App, ui: &mut Ui, ids: &[ClipId]) {
             let crop = [CropL, CropR, CropT, CropB, CropSoft, Round];
             section(app, ui, "Crop", ids, &crop, true, |app, ui| rows(app, ui, ids, &crop));
         }
+    }
+    if ids.len() == 1 && lead.masks.is_empty() {
+        super::masks::show(app, ui, &lead);
     }
     let changed = !lead.props.is_default(Opacity) || lead.blend != Blend::Normal;
     let out = w::Section::new("Composite").changed(changed).show(ui, |ui| {
@@ -477,6 +534,7 @@ pub(super) fn video(app: &mut App, ui: &mut Ui, ids: &[ClipId]) {
         });
     }
     speed(app, ui, ids, &lead);
+    motion_blur(app, ui, ids, &lead);
     backdrop(app, ui, ids, &lead);
     if !adjustment {
         let closed = lead.props.is_default(SlowZoom);
@@ -529,11 +587,66 @@ fn curve(ui: &mut Ui, low: f64, mid: f64, high: f64) {
     p.add(Shape::line(points, Stroke::new(1.5, t.accent)));
 }
 
+/// Slowed + reverb, muffled, phone and so on: everything set at once.
+fn style(app: &mut App, ui: &mut Ui, ids: &[ClipId], lead: &Clip) {
+    let is = treatment_of(lead);
+    w::Row::new("Style").changed(is != Some(0)).show(ui, |ui| {
+        let text = is.map_or("My own", |i| TREATMENTS[i].name);
+        let name = |i: usize| TREATMENTS[i].name.to_owned();
+        if let Some(i) = w::Combo::new(text).name("Sound style").show(ui, is, TREATMENTS.len(), name) {
+            treat::apply(app, ids, i);
+        }
+    });
+}
+
+/// The numbers behind the styles.
+fn tone(app: &mut App, ui: &mut Ui, ids: &[ClipId], lead: &Clip) {
+    use Prop::*;
+    let all = [Muffle, Thin, Bass, Reverb, Room, Echo, EchoTime, EchoBack];
+    let changed = lead.pitch != 0.0 || lead.props.any(Group::Treat);
+    let mut s = w::Section::new("Tone, reverb and echo").changed(changed);
+    if !changed {
+        s = s.closed();
+    }
+    let out = s.show(ui, |ui| {
+        let mut pitch = lead.pitch;
+        let meta = Meta { unit: Unit::Semitones, step: 1.0, decimals: 1, ..w::number(0.0, -12.0, 12.0) };
+        w::Row::new("Pitch").changed(pitch != 0.0).show(ui, |ui| {
+            let e = w::slider(ui, &mut pitch, &meta);
+            drag_each(app, &e, ids, "Change pitch", |c| c.pitch = pitch);
+        });
+        rows(app, ui, ids, &[Muffle, Thin, Bass, Reverb]);
+        if !lead.props.is_default(Reverb) {
+            rows(app, ui, ids, &[Room]);
+        }
+        rows(app, ui, ids, &[Echo]);
+        if !lead.props.is_default(Echo) {
+            rows(app, ui, ids, &[EchoTime, EchoBack]);
+        }
+        w::row(ui, "", |ui| {
+            let b = w::Btn::new("Muffled until the playhead").quiet().small().icon(Icon::Curve).show(ui);
+            if w::tip(b, "Muffled until the playhead", "", "Put the playhead on the drop: muffled before, clear after.").clicked() {
+                treat::clear_here(app, ids);
+            }
+        });
+    });
+    if out.reset {
+        each(app, ids, "Reset tone, reverb and echo", |c| {
+            c.pitch = 0.0;
+            all.iter().for_each(|p| c.props.reset(*p));
+        });
+    }
+}
+
 /// The audio page.
 pub(super) fn audio(app: &mut App, ui: &mut Ui, ids: &[ClipId]) {
     use Prop::*;
     let Some(lead) = clips(app, ids).into_iter().next() else { return };
-    section(app, ui, "Sound", ids, &[Gain, Pan], false, |app, ui| rows(app, ui, ids, &[Gain, Pan]));
+    section(app, ui, "Sound", ids, &[Gain, Pan], false, |app, ui| {
+        rows(app, ui, ids, &[Gain, Pan]);
+        style(app, ui, ids, &lead);
+    });
+    tone(app, ui, ids, &lead);
     let eq = [EqLow, EqMid, EqHigh];
     section(app, ui, "Equaliser", ids, &eq, !lead.props.any(Group::Equalizer), |app, ui| {
         let at = source_at(app, &lead);

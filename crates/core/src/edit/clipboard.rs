@@ -27,6 +27,7 @@ pub struct Attributes {
     pub composite: bool,
     pub color: bool,
     pub effects: bool,
+    pub masks: bool,
     pub speed: bool,
     /// Volume, pan, equalizer, voice cleaning.
     pub sound: bool,
@@ -34,6 +35,8 @@ pub struct Attributes {
     pub fades: bool,
     /// Everything about text but the words.
     pub text_style: bool,
+    /// Smooth slow motion and motion blur.
+    pub motion: bool,
 }
 
 impl Attributes {
@@ -43,10 +46,12 @@ impl Attributes {
         composite: true,
         color: true,
         effects: true,
+        masks: true,
         speed: true,
         sound: true,
         fades: true,
         text_style: true,
+        motion: true,
     };
 }
 
@@ -133,12 +138,13 @@ pub fn paste_attributes(p: &mut Project, from: &Clip, targets: &[ClipId], which:
     for (r, clip) in c.open_clips_mut().filter(|(_, c)| targets.contains(&c.id)) {
         let video = r.kind == TrackKind::Video;
         let shift = clip.offset - from.offset;
-        let groups: [(bool, &[Group]); 5] = [
+        let groups: [(bool, &[Group]); 6] = [
             (video && which.transform, &[Group::Transform]),
             (video && which.crop, &[Group::Crop]),
             (video && which.composite, &[Group::Composite]),
             (video && which.color, &[Group::Color, Group::Wheels, Group::Detail]),
-            (!video && which.sound, &[Group::Sound, Group::Equalizer]),
+            (!video && which.sound, &[Group::Sound, Group::Equalizer, Group::Treat]),
+            (video && which.motion, &[Group::Motion]),
         ];
         for (_, groups) in groups.iter().filter(|g| g.0) {
             clip.props.0.retain(|p, _| !groups.contains(&p.group()));
@@ -162,8 +168,15 @@ pub fn paste_attributes(p: &mut Project, from: &Clip, targets: &[ClipId], which:
                 k.t += shift;
             }
         }
+        if video && which.motion {
+            (clip.between, clip.blur_of) = (from.between, from.blur_of);
+        }
+        if video && which.masks {
+            (clip.masks, clip.mask_effects) = (from.masks.clone(), from.mask_effects);
+            clip.masks.iter_mut().for_each(|m| m.shift_keys(shift));
+        }
         if !video && which.sound {
-            clip.clean_voice = from.clean_voice;
+            (clip.clean_voice, clip.pitch) = (from.clean_voice, from.pitch);
         }
         if which.fades {
             (clip.fade_in, clip.fade_out) = (from.fade_in, from.fade_out);

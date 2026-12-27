@@ -576,6 +576,7 @@ pub fn freeze(p: &mut Project, id: ClipId, t: Time, image: MediaId, dur: Time) -
     for param in still.props.0.values_mut() {
         *param = Param::new(param.at(src));
     }
+    still.masks.iter_mut().for_each(|m| m.hold(src));
     still.source = Source::Media { id: image, stream: 0 };
     still.start = t;
     still.dur = c.at(c.fr(t) + n) - t;
@@ -592,7 +593,7 @@ fn transition(c: &Cx, clip: &Clip, before: Option<&Clip>, kind: TransitionKind, 
     if let Some(b) = before {
         most = most.min(b.dur);
     }
-    Transition { kind, dur: c.q(dur).max(c.fps.frame_dur()).min(most), ease: Ease::InOut }
+    Transition { kind, dur: c.q(dur).max(c.fps.frame_dur()).min(most), ease: kind.ease() }
 }
 
 impl Cx<'_> {

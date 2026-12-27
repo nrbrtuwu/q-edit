@@ -13,6 +13,28 @@ pub fn set_speed(p: &mut Project, ids: &[ClipId], speed: f64, keep_pitch: bool, 
     retime(p, ids, ripple, |c| (c.speed, c.keep_pitch) = (speed, keep_pitch));
 }
 
+/// Clips that `f` makes slower than normal get their pictures in between made in this way, if nothing else was chosen.
+pub fn smooth_when_slowed(p: &mut Project, ids: &[ClipId], way: Between, f: impl FnOnce(&mut Project)) {
+    // also if only a part of its curve is slow
+    let slow = |c: &Clip| match &c.ramp[..] {
+        [] => c.speed < 1.0,
+        r => r.iter().any(|k| k.speed * c.speed < 1.0),
+    };
+    let before: Vec<ClipId> =
+        ids.iter().copied().filter(|&i| p.seq().clip(i).is_some_and(|c| !slow(c))).collect();
+    f(p);
+    if way == Between::Nearest {
+        return;
+    }
+    for t in &mut p.seq_mut().video {
+        for c in t.clips.iter_mut().filter(|c| before.contains(&c.id) && slow(c)) {
+            if matches!(c.source, Source::Media { .. }) && c.between == Between::Nearest {
+                c.between = way;
+            }
+        }
+    }
+}
+
 /// Gives clips the speed points that `points` makes for each of them (none = no more changes). Lengths and what follows
 /// are treated as in `set_speed`.
 pub fn set_ramp(p: &mut Project, ids: &[ClipId], ripple: bool, points: impl Fn(&Clip) -> Vec<SpeedPoint>) {

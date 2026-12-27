@@ -4,18 +4,32 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Dat
 GitHub releases. Versions 1.1.1 to 1.7.1 were put on GitHub together when the code was published.
 There is no 1.6.0 installer.
 
-## [3.1.0] - unreleased
+## [3.1.0] - 2026-12-27
 
 Tools for edits to music, as on TikTok, and for AMVs.
 
 ### Added
 - Speed curves (time remapping): the speed of a clip changes within it. Points are dragged on the timeline or in the
   inspector's graph, with nine ready-made curves; the sound follows, with its pitch kept or like a tape.
+- Smooth slow motion: pictures in between are blended or made with optical flow.
+- Motion blur for animated clips, transitions and shaking, or for the video itself.
+- q-edit finds the beats of music, shows them on the clip and snaps to them. "Cut to the beat" (Ctrl+Shift+K) makes an
+  edit from your clips and a song. Zoom punches, flashes, shakes and five more hits go on every beat or on single ones,
+  and clips can slow down on the beat and speed up between.
+- Masks: cut out a part of a clip with a rectangle, an ellipse or a line you draw, or limit effects to it. They can be
+  animated and follow what moves. "Text behind a person" puts a text between somebody and the background.
+- 18 effects, among them motion tile, deep glow, VHS, speed lines and impact frame; 18 transitions, among them whips,
+  zoom through and 3D cube; 12 looks for edits with adjustable strength. Camera shake has more settings.
+- Effects, colours and movement of a clip can be saved as a preset.
+- "Split at every shot" finds the cuts in a video.
+- Sound styles such as slowed + reverb, muffled or phone, with pitch, reverb and echo, and a Sounds panel with 30
+  whooshes, impacts, risers and drops.
 - Transitions have a speed, from very fast to very slow. "Speed of transitions" (Ctrl+Alt+T) changes all of them at once.
 - Titles and captions come and go faster or slower, and "Speed of animations" speeds up keyframes.
 
 ### Fixed
 - Changing the speed of a video in the inspector left its sound behind.
+- Clips played backwards could lose their last picture, and were read more slowly than needed in exports.
 
 ## [3.0.0] - 2026-12-25
 

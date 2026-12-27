@@ -1,5 +1,5 @@
 //! What a project consists of. Times are ticks on the timeline unless said otherwise.
-use crate::{Ease, Effect, Fps, Prop, Props, SpeedPoint, Time, Warp};
+use crate::{Beats, Ease, Effect, Fps, Mask, Prop, Props, SpeedPoint, Time, Warp};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -10,7 +10,7 @@ macro_rules! ids {
         pub struct $name(pub u64);
     )*};
 }
-ids!(MediaId BinId SeqId TrackId ClipId LinkId MarkerId);
+ids!(MediaId BinId SeqId TrackId ClipId LinkId MarkerId MaskId);
 
 /// Written as "#rrggbb" or "#rrggbbaa".
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -132,6 +132,9 @@ pub struct Media {
     /// Small, quick to decode copy for the preview.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy: Option<PathBuf>,
+    /// Where the beats of its sound are, once somebody has looked for them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beats: Option<Beats>,
     /// The file is missing; found out on loading, not saved.
     #[serde(skip)]
     pub offline: bool,
@@ -329,6 +332,12 @@ pub struct Clip {
     pub ramp: Vec<SpeedPoint>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub reversed: bool,
+    /// What is shown between two pictures of a file that plays slower than the timeline runs.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub between: Between,
+    /// Which movement Prop::MotionBlur smears.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub blur_of: BlurOf,
     /// Another speed doesn't change the pitch of the sound.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub keep_pitch: bool,
@@ -355,6 +364,12 @@ pub struct Clip {
     pub backdrop: Backdrop,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub effects: Vec<Effect>,
+    /// Shapes that say which part of the picture is seen, the first one first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub masks: Vec<Mask>,
+    /// They cut nothing away: they say where the clip's colours and effects work.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub mask_effects: bool,
     /// Fades of picture or sound at the clip's ends, on top of everything else.
     #[serde(default, skip_serializing_if = "is_default")]
     pub fade_in: Time,
@@ -370,6 +385,9 @@ pub struct Clip {
     /// Sound: hum, hiss and noise between the words are taken out.
     #[serde(default, skip_serializing_if = "is_default")]
     pub clean_voice: bool,
+    /// Sound: how many semitones higher or lower it is, without getting shorter or longer.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub pitch: f64,
     /// From a template: always as long as the other clips together.
     #[serde(default, skip_serializing_if = "is_default")]
     pub fill: bool,
@@ -472,6 +490,47 @@ impl Blend {
     ];
 }
 
+/// How slow motion gets the pictures that the file doesn't have.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Between {
+    /// None: every picture of the file stays until the next one.
+    #[default]
+    Nearest,
+    /// One picture fades into the next.
+    Blend,
+    /// What moves is found and put where it is at that moment.
+    Motion,
+}
+
+impl Between {
+    pub const ALL: [(Between, &str); 3] =
+        [(Between::Nearest, "Off"), (Between::Blend, "Blend"), (Between::Motion, "Optical flow")];
+}
+
+/// The movement that motion blur is made of.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlurOf {
+    /// Made in the editor: keyframes, transitions, shaking, animated text.
+    #[default]
+    Made,
+    /// What moves in the video itself.
+    Picture,
+    Both,
+}
+
+impl BlurOf {
+    pub const ALL: [(BlurOf, &str); 3] =
+        [(BlurOf::Made, "Animation"), (BlurOf::Picture, "Video"), (BlurOf::Both, "Both")];
+    pub fn made(self) -> bool {
+        self != BlurOf::Picture
+    }
+    pub fn picture(self) -> bool {
+        self != BlurOf::Made
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Transition {
     pub kind: TransitionKind,
@@ -497,6 +556,11 @@ transitions! {
     DipBlack "Dissolve" "Dip to black";
     DipWhite "Dissolve" "Dip to white";
     BlurOver "Dissolve" "Blur over";
+    Flash "Dissolve" "Flash";
+    LumaFade "Dissolve" "Luma fade";
+    Ink "Dissolve" "Ink";
+    FilmBurn "Dissolve" "Film burn";
+    RgbSplit "Dissolve" "RGB split";
     SlideLeft "Slide" "Slide left";
     SlideRight "Slide" "Slide right";
     SlideUp "Slide" "Slide up";
@@ -511,10 +575,35 @@ transitions! {
     WipeDown "Wipe" "Wipe down";
     Iris "Wipe" "Iris";
     Clock "Wipe" "Clock wipe";
+    Shutter "Wipe" "Shutter";
     ZoomIn "Motion" "Zoom in";
     ZoomOut "Motion" "Zoom out";
     Spin "Motion" "Spin";
     Glitch "Motion" "Glitch";
+    WhipLeft "Motion" "Whip left";
+    WhipRight "Motion" "Whip right";
+    WhipUp "Motion" "Whip up";
+    WhipDown "Motion" "Whip down";
+    ThroughIn "Motion" "Zoom through";
+    ThroughOut "Motion" "Zoom through, out";
+    Whirl "Motion" "Whirl";
+    ShakeCut "Motion" "Shake cut";
+    Stretch "Motion" "Stretch";
+    Elastic "Motion" "Elastic push";
+    Flip "Motion" "3D flip";
+    Cube "Motion" "3D cube";
+}
+
+impl TransitionKind {
+    /// The movement a new one starts with. Those made for fast cuts speed up and slow down by themselves.
+    pub fn ease(self) -> Ease {
+        use TransitionKind::*;
+        match self {
+            WhipLeft | WhipRight | WhipUp | WhipDown | ThroughIn | ThroughOut | Whirl | ShakeCut
+            | Stretch | Elastic | Flip | Cube | Flash | FilmBurn | RgbSplit | Shutter => Ease::Linear,
+            _ => Ease::InOut,
+        }
+    }
 }
 
 // ---------------------------------------------------------------- text and captions
@@ -653,6 +742,8 @@ impl Clip {
             speed: 1.0,
             ramp: vec![],
             reversed: false,
+            between: Between::Nearest,
+            blur_of: BlurOf::Made,
             keep_pitch: true,
             link: None,
             name: None,
@@ -664,11 +755,14 @@ impl Clip {
             blend: Blend::Normal,
             backdrop: Backdrop::None,
             effects: vec![],
+            masks: vec![],
+            mask_effects: false,
             fade_in: Time::ZERO,
             fade_out: Time::ZERO,
             trans_in: None,
             trans_out: None,
             clean_voice: false,
+            pitch: 0.0,
             fill: false,
         }
     }
@@ -755,6 +849,12 @@ impl Clip {
             Source::Text(t) => Some(t),
             _ => None,
         }
+    }
+    pub fn mask(&self, id: MaskId) -> Option<&Mask> {
+        self.masks.iter().find(|m| m.id == id)
+    }
+    pub fn mask_mut(&mut self, id: MaskId) -> Option<&mut Mask> {
+        self.masks.iter_mut().find(|m| m.id == id)
     }
     pub fn is_caption(&self) -> bool {
         self.text().is_some_and(|t| t.caption)

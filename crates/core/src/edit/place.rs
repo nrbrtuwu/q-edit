@@ -144,7 +144,30 @@ pub fn add_media(
     mode: Place,
     still: Time,
 ) -> Vec<ClipId> {
-    let files: Vec<Media> = media.iter().filter_map(|&id| p.media(id).cloned()).collect();
+    let parts: Vec<MediaPart> = media.iter().map(|&id| (id, None)).collect();
+    add_parts(p, &parts, at, track, mode, still)
+}
+
+/// A file of the project and from where to where in it; None = between its own marks.
+pub type MediaPart = (MediaId, Option<(Time, Time)>);
+
+/// Like [`add_media`], with a part of each file.
+pub fn add_parts(
+    p: &mut Project,
+    parts: &[MediaPart],
+    at: Time,
+    track: Option<TrackRef>,
+    mode: Place,
+    still: Time,
+) -> Vec<ClipId> {
+    let part = |&(id, part): &MediaPart| {
+        let mut m = p.media(id)?.clone();
+        if let Some((from, to)) = part {
+            (m.mark_in, m.mark_out) = (Some(from), Some(to));
+        }
+        Some(m)
+    };
+    let files: Vec<Media> = parts.iter().filter_map(part).collect();
     if p.seq().fps_open
         && let Some(fps) = files.iter().find(|m| m.kind == MediaKind::Video).and_then(|m| m.info.fps)
     {

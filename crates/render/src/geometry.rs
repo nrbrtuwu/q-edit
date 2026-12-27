@@ -80,7 +80,7 @@ pub fn fit(size: (f64, f64), frame: (f64, f64)) -> (f64, f64) {
 }
 
 /// Size of a layer's content at zoom 100 %. That of a text comes from the text engine.
-fn natural_size(l: &Layer, frame: (f64, f64)) -> (f64, f64) {
+pub(crate) fn natural_size(l: &Layer, frame: (f64, f64)) -> (f64, f64) {
     match &l.content {
         Content::Text { text, .. } => crate::text_engine().measure(text, (frame.0 as u32, frame.1 as u32)),
         _ => l.size,
@@ -110,6 +110,45 @@ pub fn clip_place(p: &Project, seq: SeqId, clip: ClipId, t: Time) -> Option<Plac
     place_of(p, seq, clip, t).map(|(_, place)| place)
 }
 
+/// The way between the frame and a clip's own picture, for masks: "picture pixels" are those of the sequence at a zoom of
+/// 100 %, from the picture's middle, before it is flipped.
+#[derive(Clone, Copy, Debug)]
+pub struct PictureSpace {
+    pub place: Place,
+    /// The picture at a zoom of 100 %.
+    pub size: (f64, f64),
+    flip: (f64, f64),
+}
+
+impl PictureSpace {
+    fn scale(&self) -> (f64, f64) {
+        let part = |v: f64, of: f64| (v / of.max(1e-6)).max(1e-6);
+        (part(self.place.w, self.size.0), part(self.place.h, self.size.1))
+    }
+    pub fn to_frame(&self, p: (f64, f64)) -> (f64, f64) {
+        let k = self.scale();
+        self.place.to_frame(p.0 * k.0 * self.flip.0, p.1 * k.1 * self.flip.1)
+    }
+    pub fn from_frame(&self, p: (f64, f64)) -> (f64, f64) {
+        let (k, p) = (self.scale(), self.place.from_frame(p.0, p.1));
+        (p.0 / k.0 * self.flip.0, p.1 / k.1 * self.flip.1)
+    }
+    /// Pixels of the frame per picture pixel.
+    pub fn zoom(&self) -> f64 {
+        let k = self.scale();
+        (k.0 * k.1).sqrt()
+    }
+}
+
+/// None when the clip isn't on screen at t, or has no picture.
+pub fn clip_space(p: &Project, seq: SeqId, clip: ClipId, t: Time) -> Option<PictureSpace> {
+    let (l, place) = place_of(p, seq, clip, t)?;
+    let s = p.sequence(seq)?;
+    let way = |f: bool| if f { -1.0 } else { 1.0 };
+    let size = natural_size(&l, (s.width as f64, s.height as f64));
+    Some(PictureSpace { place, size, flip: (way(l.flip.0), way(l.flip.1)) })
+}
+
 /// The point a clip turns and grows around.
 pub fn clip_anchor(p: &Project, seq: SeqId, clip: ClipId, t: Time) -> Option<(f64, f64)> {
     let (l, place) = place_of(p, seq, clip, t)?;
@@ -133,6 +172,14 @@ pub fn clip_at(p: &Project, seq: SeqId, t: Time, point: (f64, f64)) -> Option<Cl
             let (a, b) = (q[i], q[(i + 1) % 4]);
             (b.0 - a.0) * (point.1 - a.1) - (b.1 - a.1) * (point.0 - a.0)
         };
-        (0..4).all(|i| side(i) >= 0.0).then_some(c.id)
+        if !(0..4).all(|i| side(i) >= 0.0) {
+            return None;
+        }
+        let masks: Vec<_> =
+            c.masks.iter().filter(|m| m.on && !c.mask_effects).map(|m| m.now(c.source_time(t))).collect();
+        let shown = masks.is_empty()
+            || clip_space(p, seq, c.id, t)
+                .is_none_or(|s| qedit_core::masks_show(&masks, s.from_frame(point), s.size));
+        shown.then_some(c.id)
     })
 }

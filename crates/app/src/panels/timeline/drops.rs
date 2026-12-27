@@ -4,12 +4,12 @@ use super::mouse;
 use super::view::{self, Map, Zone};
 use super::{Shown, take_new};
 use crate::App;
-use crate::drag::{self, Drag, Part};
+use crate::drag::{self, Drag, FilePart, Part};
 use crate::panels::captions;
 use crate::selection::Edge as Cut;
 use crate::settings::{DropMode, FitMode};
 use egui::{Rect, Ui};
-use qedit_core::edit::{self, Attributes, Place};
+use qedit_core::edit::{self, Attributes, MediaPart, Place};
 use qedit_core::{
     Clip, ClipId, Label, Media, MediaId, MediaInfo, MediaKind, Project, Prop, Source, Time, TrackKind, TrackRef,
 };
@@ -153,6 +153,7 @@ fn bring(p: &mut Project, files: &[PathBuf], found: &HashMap<PathBuf, Found>) ->
             mark_in: None,
             mark_out: None,
             proxy: None,
+            beats: None,
             offline: false,
         });
         ids.push(id);
@@ -160,13 +161,34 @@ fn bring(p: &mut Project, files: &[PathBuf], found: &HashMap<PathBuf, Found>) ->
     Some(ids)
 }
 
+/// These files with the numbers the project knows them by; what it doesn't have yet is added.
+pub fn have(p: &mut Project, bin: Option<&str>, parts: &[FilePart]) -> Vec<MediaPart> {
+    let mut out = vec![];
+    for f in parts {
+        let known = p.media.iter().find(|m| m.path == f.media.path).map(|m| m.id);
+        let id = known.unwrap_or_else(|| {
+            let bin = bin.map(|name| crate::panels::media::import::bin(p, None, name));
+            let id = MediaId(p.new_id());
+            p.media.push(Media { id, bin, ..f.media.clone() });
+            id
+        });
+        out.push((id, f.part));
+    }
+    out
+}
+
+/// Whole files.
+fn whole(ids: &[MediaId]) -> Vec<MediaPart> {
+    ids.iter().map(|&id| (id, None)).collect()
+}
+
 /// Clips for one side of these files, one after another from 0.
-fn half(p: &Project, ids: &[MediaId], kind: TrackKind, still: Time) -> Vec<(TrackRef, Clip)> {
+fn half(p: &Project, parts: &[MediaPart], kind: TrackKind, still: Time) -> Vec<(TrackRef, Clip)> {
     let s = p.seq();
     let mut q = Project::new(s.width, s.height, s.fps, 1, 1);
     q.seq_mut().fps_open = false;
-    q.media = ids.iter().filter_map(|id| p.media(*id).cloned()).collect();
-    edit::add_media(&mut q, ids, Time::ZERO, None, Place::Overwrite, still);
+    q.media = p.media.iter().filter(|m| parts.iter().any(|x| x.0 == m.id)).cloned().collect();
+    edit::add_parts(&mut q, parts, Time::ZERO, None, Place::Overwrite, still);
     let clips = q.seq().all_tracks().filter(|(r, _)| r.kind == kind).flat_map(|(r, t)| {
         t.clips.iter().map(move |c| (r, Clip { link: None, ..c.clone() }))
     });
@@ -175,17 +197,17 @@ fn half(p: &Project, ids: &[MediaId], kind: TrackKind, still: Time) -> Vec<(Trac
 
 fn media(
     p: &mut Project,
-    ids: &[MediaId],
+    parts: &[MediaPart],
     part: Part,
     (at, track, mode): (Time, Option<TrackRef>, Place),
     rules: &Rules,
 ) -> Vec<ClipId> {
     let new = match part {
-        Part::Both => edit::add_media(p, ids, at, track, mode, rules.still),
+        Part::Both => edit::add_parts(p, parts, at, track, mode, rules.still),
         Part::Picture | Part::Sound => {
             let kind = if part == Part::Picture { TrackKind::Video } else { TrackKind::Audio };
             let n = track.map_or(0, |t| t.index);
-            let mut clips = half(p, ids, kind, rules.still);
+            let mut clips = half(p, parts, kind, rules.still);
             for (r, c) in &mut clips {
                 r.index += n;
                 c.start += at;
@@ -246,7 +268,11 @@ fn targets(p: &Project, id: ClipId, picked: &HashSet<ClipId>) -> Vec<ClipId> {
 fn put(p: &mut Project, what: &Drag, to: &Target, rules: &Rules, picked: &HashSet<ClipId>) -> Vec<ClipId> {
     let mode = if to.insert { Place::Insert } else { Place::Overwrite };
     match what {
-        Drag::Media { ids, part } => media(p, ids, *part, (to.at, to.track, mode), rules),
+        Drag::Media { ids, part } => media(p, &whole(ids), *part, (to.at, to.track, mode), rules),
+        Drag::Parts { bin, parts, .. } => {
+            let parts = have(p, bin.as_deref(), parts);
+            media(p, &parts, Part::Both, (to.at, to.track, mode), rules)
+        }
         // read or imported first, see show()
         Drag::Files(_) => vec![],
         Drag::New(n) => {
@@ -254,13 +280,10 @@ fn put(p: &mut Project, what: &Drag, to: &Target, rules: &Rules, picked: &HashSe
             element(p, Clip { props: n.props.clone(), effects: n.effects.clone(), ..base }, to)
         }
         Drag::Look(l) => {
+            let frame = (p.seq().width, p.seq().height);
             for id in to.clip.map_or(vec![], |id| targets(p, id, picked)) {
                 if let Some(c) = p.seq_mut().clip_mut(id) {
-                    for (prop, param) in &l.props.0 {
-                        c.props.0.insert(*prop, param.clone());
-                        c.props.tidy(*prop);
-                    }
-                    c.effects.extend(l.effects.iter().cloned());
+                    l.put(c, frame);
                 }
             }
             vec![]
@@ -298,11 +321,15 @@ fn known(p: &Project, files: &[PathBuf]) -> Vec<MediaId> {
 fn length(p: &Project, what: &Drag, rules: &Rules) -> Time {
     let of = |ids: &[MediaId]| {
         let both = [TrackKind::Video, TrackKind::Audio];
-        let clips = both.into_iter().flat_map(|k| half(p, ids, k, rules.still));
+        let clips = both.into_iter().flat_map(|k| half(p, &whole(ids), k, rules.still));
         clips.map(|c| c.1.end()).max().unwrap_or(Time::ZERO)
     };
     match what {
         Drag::Media { ids, .. } => of(ids),
+        Drag::Parts { parts, .. } => {
+            let one = |f: &FilePart| f.part.map_or(f.media.info.dur, |(a, b)| b - a);
+            parts.iter().map(one).fold(Time::ZERO, |a, b| a + b)
+        }
         Drag::New(n) => n.dur,
         Drag::TextStyle { .. } => rules.still,
         Drag::Files(_) | Drag::Look(_) | Drag::Transition(_) => Time::ZERO,
@@ -481,7 +508,7 @@ fn wait(app: &mut App, ui: &Ui) {
     if ids.len() == x.files.len() || calm {
         let rules = Rules::of(app);
         let mode = if x.to.insert { Place::Insert } else { Place::Overwrite };
-        let new = app.ed.edit("Add clips", |p| media(p, &ids, Part::Both, (x.to.at, x.to.track, mode), &rules));
+        let new = app.ed.edit("Add clips", |p| media(p, &whole(&ids), Part::Both, (x.to.at, x.to.track, mode), &rules));
         take_new(app, &new);
     } else if x.since.elapsed() < Duration::from_secs(120) {
         app.ui.timeline.waiting = Some(x);
@@ -491,9 +518,12 @@ fn wait(app: &mut App, ui: &Ui) {
 
 /// The first tracks where these files find nothing in their way, or new ones.
 pub fn room(app: &App, ids: &[MediaId], at: Time) -> TrackRef {
-    let (p, rules) = (app.ed.project(), Rules::of(app));
-    let mut new = half(p, ids, TrackKind::Video, rules.still);
-    new.extend(half(p, ids, TrackKind::Audio, rules.still));
+    room_in(app.ed.project(), &whole(ids), at, &Rules::of(app))
+}
+
+fn room_in(p: &Project, parts: &[MediaPart], at: Time, rules: &Rules) -> TrackRef {
+    let mut new = half(p, parts, TrackKind::Video, rules.still);
+    new.extend(half(p, parts, TrackKind::Audio, rules.still));
     let seq = p.seq();
     let free = |n: usize| {
         new.iter().all(|(r, c)| {
@@ -517,9 +547,25 @@ pub fn add_media(
 ) -> Vec<ClipId> {
     let rules = Rules::of(app);
     let new = app.ed.edit("Add clips", |p| {
-        media(p, ids, part, (at, track, mode), &rules)
+        media(p, &whole(ids), part, (at, track, mode), &rules)
     });
     if new.is_empty() && !ids.is_empty() {
+        app.toasts.warn("Nothing was added: the track is locked.");
+    }
+    take_new(app, &new);
+    new
+}
+
+/// Puts parts of files on the first track that is free at `at`, or behind everything with Append, and selects them.
+/// Files the project doesn't have yet go into `bin`.
+pub fn add_parts(app: &mut App, label: &str, bin: Option<&str>, parts: &[FilePart], at: Time, mode: Place) -> Vec<ClipId> {
+    let rules = Rules::of(app);
+    let new = app.ed.edit(label, |p| {
+        let parts = have(p, bin, parts);
+        let track = (mode != Place::Append).then(|| room_in(p, &parts, at, &rules));
+        media(p, &parts, Part::Both, (at, track, mode), &rules)
+    });
+    if new.is_empty() && !parts.is_empty() {
         app.toasts.warn("Nothing was added: the track is locked.");
     }
     take_new(app, &new);

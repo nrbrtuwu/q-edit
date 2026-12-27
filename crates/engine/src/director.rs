@@ -552,9 +552,15 @@ impl Director {
         scene.view = part;
         self.drawn.extend(scene.needs().iter().map(|n| n.clip));
         let (feed, project) = (&self.feed, &n.project);
+        // nothing is made between a picture that is only a stand-in and the next one
+        let instead = std::cell::Cell::new(false);
         let find = |need: &Need| {
             let w = feed.want(project, need, k, Use::Sharp)?;
             let mut f = feed.frames.lock();
+            if need.extra && (instead.get() || !f.has_any(w.key)) {
+                return None;
+            }
+            instead.set(!f.has_any(w.key));
             let near = || f.near(w.key, INSTEAD);
             let key = if f.has_any(w.key) { w.key } else { near()? };
             f.get(key, w.size).map(|(p, _)| p)

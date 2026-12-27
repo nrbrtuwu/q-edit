@@ -13,6 +13,8 @@ enum File {
     Draw,
     Effects,
     Mix,
+    Edits,
+    Moves,
 }
 
 macro_rules! pipes {
@@ -57,6 +59,37 @@ pipes! {
     Outline Effects "fs_outline" Rgba16Float false;
     Shadow Effects "fs_shadow" Rgba16Float false;
     Sharpen Effects "fs_sharpen" Rgba16Float false;
+    MaskShape Mix "fs_mask_shape" Rgba16Float false;
+    Masked Mix "fs_masked" Rgba16Float false;
+    Turn Edits "fs_turn" Rgba16Float false;
+    Fringe Edits "fs_fringe" Rgba16Float false;
+    Shining Edits "fs_shining" Rgba16Float false;
+    Gather Edits "fs_gather" Rgba16Float false;
+    Shine Edits "fs_shine" Rgba16Float false;
+    Streak Edits "fs_streak" Rgba16Float false;
+    Neon Edits "fs_neon" Rgba16Float false;
+    NeonMix Edits "fs_neon_mix" Rgba16Float false;
+    Light Edits "fs_light" Rgba16Float false;
+    Burn Edits "fs_burn" Rgba16Float false;
+    Vhs Edits "fs_vhs" Rgba16Float false;
+    Dust Edits "fs_dust" Rgba16Float false;
+    Rush Edits "fs_rush" Rgba16Float false;
+    Impact Edits "fs_impact" Rgba16Float false;
+    ShakeBlur Edits "fs_shake_blur" Rgba16Float false;
+    Tile Edits "fs_tile" Rgba16Float false;
+    Bend Edits "fs_bend" Rgba16Float false;
+    Kaleido Edits "fs_kaleido" Rgba16Float false;
+    Seed Edits "fs_seed" Rgba16Float false;
+    Flood Edits "fs_flood" Rgba16Float false;
+    Sticker Edits "fs_sticker" Rgba16Float false;
+    Move Moves "fs_move" Rgba16Float true;
+    Pull Moves "fs_pull" Rgba16Float true;
+    Card Moves "fs_card" Rgba16Float true;
+    Cube Moves "fs_cube" Rgba16Float true;
+    Cover Moves "fs_cover" Rgba16Float true;
+    Melt Moves "fs_melt" Rgba16Float true;
+    Ink Moves "fs_ink" Rgba16Float true;
+    Burnt Moves "fs_burnt" Rgba16Float true;
 }
 
 /// All shaders of a graphics card, each compiled when first used.
@@ -64,10 +97,11 @@ pub(crate) struct Pipes {
     device: wgpu::Device,
     bind: wgpu::BindGroupLayout,
     layout: wgpu::PipelineLayout,
-    files: [OnceLock<wgpu::ShaderModule>; 3],
+    files: [OnceLock<wgpu::ShaderModule>; 5],
     made: Vec<OnceLock<wgpu::RenderPipeline>>,
     sampler: wgpu::Sampler,
     blank: wgpu::TextureView,
+    pub flow: OnceLock<crate::flow::Pipes>,
 }
 
 impl Pipes {
@@ -137,6 +171,7 @@ impl Pipes {
             made: (0..PIPES.len()).map(|_| OnceLock::new()).collect(),
             sampler,
             blank: blank.create_view(&Default::default()),
+            flow: OnceLock::new(),
         }
     }
 
@@ -146,10 +181,20 @@ impl Pipes {
             let module = self.files[file as usize].get_or_init(|| {
                 let lib = include_str!("shaders/lib.wgsl");
                 let numbers = include_str!("shaders/numbers.wgsl");
+                let shots = include_str!("shaders/shots.wgsl");
                 let code = match file {
                     File::Draw => [lib, include_str!("shaders/draw.wgsl"), ""].concat(),
                     File::Effects => [lib, numbers, include_str!("shaders/effects.wgsl")].concat(),
-                    File::Mix => [lib, numbers, include_str!("shaders/mix.wgsl")].concat(),
+                    File::Mix => [
+                        lib,
+                        numbers,
+                        shots,
+                        include_str!("shaders/mix.wgsl"),
+                        include_str!("shaders/mask.wgsl"),
+                    ]
+                    .concat(),
+                    File::Edits => [lib, numbers, include_str!("shaders/edits.wgsl")].concat(),
+                    File::Moves => [lib, numbers, shots, include_str!("shaders/moves.wgsl")].concat(),
                 };
                 self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some(entry),
@@ -254,8 +299,8 @@ impl Canvas {
 
 pub(crate) struct Work {
     pub gpu: Gpu,
-    pipes: Arc<Pipes>,
-    numbers: wgpu::Buffer,
+    pub pipes: Arc<Pipes>,
+    pub numbers: wgpu::Buffer,
     data: Vec<u8>,
     enc: Option<wgpu::CommandEncoder>,
     free: Vec<Target>,
@@ -306,9 +351,20 @@ impl Work {
         self.free.push(Target { used: self.tick, ..c.target });
     }
 
-    fn encoder(&mut self) -> &mut wgpu::CommandEncoder {
+    pub fn encoder(&mut self) -> &mut wgpu::CommandEncoder {
         let device = &self.gpu.device;
         self.enc.get_or_insert_with(|| device.create_command_encoder(&Default::default()))
+    }
+
+    /// Keeps the numbers of the next pass; returns where they are in the buffer.
+    pub fn store<U: bytemuck::Pod>(&mut self, u: &U) -> u32 {
+        assert_eq!(size_of::<U>(), SLOT);
+        if self.data.len() == SLOT * PASSES {
+            self.flush();
+        }
+        let offset = self.data.len() as u32;
+        self.data.extend_from_slice(bytemuck::bytes_of(u));
+        offset
     }
 
     /// Makes sure that a canvas nothing was drawn on is empty before it is read.
@@ -336,12 +392,7 @@ impl Work {
         tex: &[&wgpu::TextureView],
         u: &U,
     ) {
-        assert_eq!(size_of::<U>(), SLOT);
-        if self.data.len() == SLOT * PASSES {
-            self.flush();
-        }
-        let offset = self.data.len() as u32;
-        self.data.extend_from_slice(bytemuck::bytes_of(u));
+        let offset = self.store(u);
         let pipes = self.pipes.clone();
         let texture = |i: usize| wgpu::BindGroupEntry {
             binding: 2 + i as u32,

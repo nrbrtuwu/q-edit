@@ -3,14 +3,13 @@
 use crate::App;
 use crate::commands::{self, Cmd};
 use crate::dialogs::preferences::{self, Preferences};
-use crate::drag::LookDrag;
 use crate::icons::Icon;
 use crate::overlay::Dialog;
 use crate::panels::{self, Panel};
 use crate::theme::{self, theme};
 use crate::widgets as w;
 use egui::{Align, Key, Modifiers, Rect, ScrollArea, Sense, Ui, vec2};
-use qedit_core::{EFFECTS, Effect, MarkerId, MediaId, Props, SeqId, Time, TransitionKind};
+use qedit_core::{EFFECTS, Effect, MarkerId, MediaId, Preset, SeqId, Time, TransitionKind, edit_looks};
 use std::borrow::Cow;
 
 /// How many things used lately are remembered.
@@ -28,6 +27,8 @@ enum What {
     Cmd(&'static Cmd),
     Setting(&'static str, &'static str),
     Effect(usize),
+    /// Place among the looks for edits.
+    Look(usize),
     Transition(TransitionKind),
     Sequence(SeqId),
     Marker(MarkerId, Time),
@@ -114,6 +115,12 @@ fn entries(app: &App) -> Vec<Entry> {
             What::Effect(n),
         ));
     }
+    let on = app.sel.clips.lead().is_some();
+    for (n, (look, hint)) in edit_looks().iter().enumerate() {
+        let key = format!("look:{}", look.name);
+        let more = format!("look preset {hint}");
+        all.push(entry(key, look.name.clone(), "Look".into(), more, Icon::ColorWheels, on, What::Look(n)));
+    }
     for t in TransitionKind::ALL {
         let more = format!("transition {}", t.1);
         let what = What::Transition(t.0);
@@ -176,10 +183,11 @@ fn choose(app: &mut App, what: What) {
         What::Setting(group, field) => app.open(Preferences::at(group, field)),
         What::Effect(n) => {
             let e = &EFFECTS[n];
-            let look =
-                LookDrag { name: e.name.into(), props: Props::default(), effects: vec![Effect::new(e.kind)] };
+            let effects = vec![Effect::new(e.kind)];
+            let look = Preset { name: e.name.into(), effects, ..Preset::default() };
             panels::effects::apply(app, &look);
         }
+        What::Look(n) => panels::effects::apply(app, &edit_looks()[n].0),
         What::Transition(kind) => {
             let usual = std::mem::replace(&mut app.settings.editing.default_transition, kind);
             app.run("transition-add");

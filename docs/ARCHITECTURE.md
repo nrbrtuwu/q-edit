@@ -53,6 +53,10 @@ with names, ranges and defaults; keyframes), `effects.rs` (table of effects), `h
 - `file.rs`: `.qedit` project files (JSON of `Project`); `legacy.rs`: import of versions 1.x and 2.x; `templates.rs`;
   `autosave.rs`: recovery and backups; `subtitles.rs`: .srt / .vtt; `captions.rs`: words to captions, text styles.
 
+- `mask.rs`: masks on clips (`Clip.masks`): rectangle, ellipse or a path, with numbers and paths that can have keyframes. They
+  live in the clip's own picture, so they move with it. `Clip.mask_effects`: they don't cut, they say where colours and
+  effects work. `edit::add_mask`, `edit::text_behind`.
+
 ## crates/media
 
 FFmpeg runs as a program of its own, through pipes. Dropping a `Program`, using its `Cancel` or the end of q-edit kills
@@ -75,6 +79,10 @@ it with everything it started; none of that waits.
   `Encoder::args`, `audio_args`, `Container` know what FFmpeg wants to hear.
 - `make_proxy(media, progress, cancel)`: small copies of key pictures only. `cache_size`, `limit_cache`, `clear_cache`.
 - `whisper` (captions), `loudness` and `silence` analysis.
+- `shots` compares the pictures of a clip, very small, and says where a new shot starts.
+- `beats`: tempo, beats, bass hits and drops of a song, and `lively`, where in a video the most happens. Both are cached.
+  Beats are kept in `Media.beats`; `core::edit` has what is done with them: `beat_times`, `add_hits`, `speed_on_beats`,
+  `cut_to_beat`. A new kind of hit is a line in `HITS` (core/src/edit/hits.rs) and a command in app/src/dialogs/beats.rs.
 
 ## crates/render
 
@@ -85,8 +93,19 @@ it with everything it started; none of that waits.
   and scale along. Blending happens on gamma encoded values (as in most editors), in 16 bit float textures.
 - `clip_quad(project, sequence, clip, t)`: corners of a clip in sequence pixels, for selecting and dragging in the viewer.
 - `text.rs`: shaping (rustybuzz), outlines and boxes (tiny-skia), cached as textures.
+- `flow.rs`, `shaders/flow.wgsl`: pictures between two of a file (`Clip.between`) and motion blur (`Prop::MotionBlur`). For
+  slow clips `Need::each` asks for two neighbouring pictures, `Mid` says how far it is between them. Optical flow is kept for
+  a pair, falls back to a blend where it finds nothing, and isn't used without a graphics card. Nothing is mixed at a cut.
+  `cargo run --release -p qedit-render --example between` compares with real pictures and measures the time.
 - `Readback`: finished frames back to memory as NV12, several in flight, for the encoder.
 - `Scopes`: waveform, parade, vectorscope and histogram of a texture.
+- Effects and transitions for edits: which passes they are made of is in `edits.rs` and `moves.rs`, what they look like in
+  `shaders/edits.wgsl` and `shaders/moves.wgsl`. Direct3D's compiler gives up on `v[i] = ..` for vectors in loops: run the
+  tests with `QEDIT_SOFTWARE=1` after changing a shader. `examples/sheet.rs` draws all of them (`TALL=1`, `TIME=1`).
+
+- Masks (renderer/mask.rs) are drawn small by the processor, kept as long as they don't change, and softened and applied on the
+  graphics card before the effects, so that shadows and glow go around what is cut out. `clip_space` is the way between the
+  frame and a clip's own picture.
 
 ## crates/audio
 
@@ -94,6 +113,12 @@ it with everything it started; none of that waits.
   equalizer, track volume, solo, ducking, a limiter on the sum. Same result whether for the sound card or a file.
 - `Output`: the sound card (cpal). Its clock is the playback clock. `Recorder`: microphone to WAV.
 - `Meters`: peak and RMS for every track and the sum.
+
+- `treat.rs`: muffled, thin, bass boost, echo and reverb of a clip (the props of `Group::Treat`). Echo and reverb go on after
+  the clip's end; after a jump they are run over what came before, so that it sounds the same wherever playing starts.
+  The pitch is changed by FFmpeg (`PcmKey::pitch`). Ready-made styles are in `core/treat.rs`.
+- `sounds.rs`: sound effects that are calculated. Projects use them as WAV files in the user folder, which are made again
+  when they are missing. Never change the `id` of one.
 
 ## crates/engine
 
@@ -118,6 +143,8 @@ it with everything it started; none of that waits.
     the `Mixer` through a named pipe (`media::SideInput`). If an encoder fails, the next one that works takes over.
   - `presets()` and `Settings` say what can be chosen; `Settings::frame / fps / estimate / encoders` what comes of it.
   - `still(...)`, `Stills`: single pictures exactly as exported, in the background for the export page.
+
+- `follow::follow(&Follow, ..)`: finds out how something moves through a file, for masks and what is attached to them.
 
 ## crates/app
 

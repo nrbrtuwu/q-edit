@@ -3,8 +3,9 @@
 use crate::geometry::{Motion, Place, fit};
 use crate::grade::Grade;
 use qedit_core::{
-    Backdrop, Blend, Clip, ClipId, Color, EffectKind, Fps, HideStyle, Media, MediaId, MediaKind, Project,
-    Prop, Rect, SeqId, Sequence, Source, Text, TextAnim, Time, Track, TrackRef, TransitionKind,
+    Backdrop, Between, Blend, Clip, ClipId, Color, EffectKind, Fps, HideStyle, MOST_PARAMS, MaskNow, Media,
+    MediaId, MediaKind, Project, Prop, Rect, SeqId, Sequence, Source, Text, TextAnim, Time, Track, TrackRef,
+    TransitionKind,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -22,6 +23,22 @@ pub struct Need {
     pub source: Time,
     /// How large the whole picture is shown, in pixels of the sequence being rendered.
     pub size: (f64, f64),
+    /// `source` is where a picture of the file begins, and the ones after it are asked for in turn: slow motion with
+    /// pictures in between. A decoder had better deliver every picture then.
+    pub each: bool,
+    /// Only for what is between two pictures; without it the other one is shown.
+    pub extra: bool,
+}
+
+/// How a clip gets from the picture of its layer to the next one of the file.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mid {
+    pub next: Need,
+    /// Where it is on this way: 0 = the layer's picture, 1 = `next`.
+    pub share: f64,
+    pub way: Between,
+    /// How much of the way the shutter is open: movement in the picture is smeared. 0 = not at all.
+    pub smear: f64,
 }
 
 /// One moment of a sequence.
@@ -49,6 +66,8 @@ pub enum Item {
         to: Option<Box<Item>>,
         kind: TransitionKind,
         at: f64,
+        /// Motion blur: `at` when the shutter opens and closes. Both the same = none.
+        sweep: (f64, f64),
     },
 }
 
@@ -60,9 +79,16 @@ pub struct Layer {
     /// Size at zoom 100 %, in pixels of the sequence; not known here for texts.
     pub size: (f64, f64),
     pub motion: Motion,
+    /// Motion blur: its places while the shutter is open, in even steps of time. Empty = it doesn't move.
+    pub trail: Vec<Motion>,
+    /// How long the shutter is open, in seconds of the source: for effects that move the picture.
+    pub shutter: f64,
     /// Nothing moves it at the moment, so it may be put on whole pixels to be sharp.
     pub still: bool,
     pub mask: Mask,
+    /// Shapes drawn on the clip that cut it out, or say where its colours and effects work.
+    pub masks: Vec<MaskNow>,
+    pub mask_effects: bool,
     pub flip: (bool, bool),
     /// 0..1, with fades.
     pub opacity: f64,
@@ -80,6 +106,7 @@ pub enum Content {
     Media {
         need: Need,
         alpha: bool,
+        mid: Option<Mid>,
     },
     /// The file is missing.
     Offline,
@@ -119,7 +146,7 @@ pub struct Mask {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fx {
     pub kind: EffectKind,
-    pub v: [f64; 4],
+    pub v: [f64; MOST_PARAMS],
     pub color: Color,
     pub file: Option<PathBuf>,
 }
@@ -129,6 +156,12 @@ impl Fx {
     pub fn idle(&self) -> bool {
         match self.kind {
             EffectKind::Posterize | EffectKind::ChromaKey | EffectKind::LumaKey | EffectKind::Mirror => false,
+            EffectKind::MotionTile | EffectKind::Kaleidoscope => false,
+            // the clip shows other frames, that is all
+            EffectKind::FewerPictures => true,
+            EffectKind::ZoomBlur => self.v[0] == 0.0 && self.v[3] == 0.0,
+            EffectKind::FilmDust => self.v[..3] == [0.0; 3],
+            EffectKind::StickerOutline => self.v[0] == 0.0 && self.v[2] == 0.0,
             EffectKind::Pixelate => self.v[0] <= 1.0,
             EffectKind::Scanlines => self.v[0] == 0.0 && self.v[1] == 0.0,
             EffectKind::Halftone => self.v[1] == 0.0,
@@ -161,7 +194,10 @@ impl Scene {
 fn gather(item: &Item, to: &mut Vec<Need>) {
     match item {
         Item::Layer(l) => match &l.content {
-            Content::Media { need, .. } => to.push(*need),
+            Content::Media { need, mid, .. } => {
+                to.push(*need);
+                to.extend(mid.map(|m| m.next));
+            }
             Content::Nested(s) => to.extend(s.needs()),
             _ => {}
         },
@@ -191,19 +227,26 @@ impl Item {
             _ => {}
         }
         let keyed = |f: &Fx| matches!(f.kind, EffectKind::ChromaKey | EffectKind::LumaKey);
-        let place = l.motion.place(frame, l.size);
-        let grown = Place { w: place.w + 0.02, h: place.h + 0.02, ..place };
+        let tiled = l.effects.iter().any(|f| f.kind == EffectKind::MotionTile);
+        if solid && tiled && l.masks.is_empty() && !l.effects.iter().any(keyed) {
+            return true;
+        }
+        let covered = |m: &Motion, (x, y): (f64, f64)| {
+            let place = m.place(frame, l.size);
+            Place { w: place.w + 0.02, h: place.h + 0.02, ..place }.contains(x, y)
+        };
         let corners = [(0.0, 0.0), (frame.0, 0.0), (0.0, frame.1), frame];
         solid
             && l.mask == Mask::default()
+            && (l.masks.is_empty() || l.mask_effects)
             && !l.effects.iter().any(keyed)
-            && corners.iter().all(|&(x, y)| grown.contains(x, y))
+            && corners.iter().all(|&c| covered(&l.motion, c) && l.trail.iter().all(|m| covered(m, c)))
     }
 }
 
 /// What is to be seen of a sequence at t.
 pub fn scene(p: &Project, seq: SeqId, t: Time) -> Scene {
-    build(p, seq, t, 1.0, 0)
+    build(p, seq, t, 1.0, 0, Pace::default())
 }
 
 /// The frames that will be needed for the first time in the next `ahead`, and when: those of clips
@@ -256,13 +299,24 @@ pub(crate) fn layer_of(p: &Project, seq: SeqId, clip: ClipId, t: Time) -> Option
     }
     let frame = (s.width as f64, s.height as f64);
     // what is inside a nested sequence doesn't matter for its place
-    Builder { p, s, frame, scale: 1.0, depth: DEEPEST }.layer(c, t, true)
+    let step = s.fps.frame_dur();
+    Builder { p, s, frame, scale: 1.0, depth: DEEPEST, step, way: Between::Nearest }.layer(c, t, true)
 }
 
-fn build(p: &Project, seq: SeqId, t: Time, scale: f64, depth: usize) -> Scene {
+/// How a sequence inside of another one is played.
+#[derive(Clone, Copy, Default)]
+struct Pace {
+    /// How much of its time passes from one picture that is shown to the next. None = one of its frames.
+    step: Option<Time>,
+    /// What its clips do between pictures if they don't say it themselves.
+    way: Between,
+}
+
+fn build(p: &Project, seq: SeqId, t: Time, scale: f64, depth: usize, pace: Pace) -> Scene {
     let Some(s) = p.sequence(seq) else { return Scene::blank(1920, 1080) };
     let frame = (s.width as f64, s.height as f64);
-    let b = Builder { p, s, frame, scale, depth };
+    let step = pace.step.unwrap_or(s.fps.frame_dur());
+    let b = Builder { p, s, frame, scale, depth, step, way: pace.way };
     let mut items: Vec<Item> = vec![];
     for (i, track) in s.video.iter().enumerate() {
         if !s.audible(TrackRef::video(i)) {
@@ -290,6 +344,8 @@ struct Builder<'a> {
     /// How large this sequence is shown in the outermost one.
     scale: f64,
     depth: usize,
+    step: Time,
+    way: Between,
 }
 
 /// 0 at the end of something that lasts `dur`, 1 from `dur` before it on.
@@ -302,21 +358,29 @@ impl Builder<'_> {
     fn item(&self, track: &Track, i: usize, t: Time) -> Option<Item> {
         let c = &track.clips[i];
         let mut item = self.layer(c, t, false).map(|l| Item::Layer(Box::new(l)));
+        // progress while the shutter is open
+        let sweep = |open: f64, at: &dyn Fn(Time) -> f64| {
+            let half = self.step.scale(open / 2.0);
+            (at(t - half), at(t + half))
+        };
         let taken = |n: &Clip| n.on && n.start == c.end() && n.trans_in.is_some();
         if let Some(tr) = c.trans_out.filter(|_| !track.clips.get(i + 1).is_some_and(taken))
             && t < c.end()
             && c.end() - t <= tr.dur
         {
-            let at = tr.ease.apply(1.0 - ramp(c.end() - t, tr.dur));
-            item = Some(Item::Transition { from: item.map(Box::new), to: None, kind: tr.kind, at });
+            let at = |t| tr.ease.apply(1.0 - ramp(c.end() - t, tr.dur));
+            let (at, sweep) = (at(t), sweep(made_blur(c, t), &at));
+            item = Some(Item::Transition { from: item.map(Box::new), to: None, kind: tr.kind, at, sweep });
         }
         if let Some(tr) = c.trans_in
             && t < c.start + tr.dur
         {
             let before = i.checked_sub(1).filter(|&b| track.clips[b].on && track.clips[b].end() == c.start);
             let from = before.and_then(|b| self.item(track, b, t)).map(Box::new);
-            let at = tr.ease.apply(ramp(t - c.start, tr.dur));
-            item = Some(Item::Transition { from, to: item.map(Box::new), kind: tr.kind, at });
+            let at = |t| tr.ease.apply(ramp(t - c.start, tr.dur));
+            let open = before.map_or(0.0, |b| made_blur(&track.clips[b], t)).max(made_blur(c, t));
+            let (at, sweep) = (at(t), sweep(open, &at));
+            item = Some(Item::Transition { from, to: item.map(Box::new), kind: tr.kind, at, sweep });
         }
         item.filter(|i| !matches!(i, Item::Transition { from: None, to: None, .. }))
     }
@@ -347,7 +411,9 @@ impl Builder<'_> {
             .iter()
             .filter(|e| e.on)
             .map(|e| {
-                let v = std::array::from_fn(|i| e.params.get(i).map_or(0.0, |p| p.at(src)));
+                let new = |i: usize| e.kind.meta().params.get(i).map_or(0.0, |m| m.default);
+                let mut v = std::array::from_fn(|i| e.params.get(i).map_or(new(i), |p| p.at(src)));
+                self.now(e.kind, &mut v, t - c.start);
                 let color = e.color.or(e.kind.meta().color).unwrap_or(Color::WHITE);
                 Fx { kind: e.kind, v, color, file: e.file.clone() }
             })
@@ -361,9 +427,9 @@ impl Builder<'_> {
             Source::Media { id, .. } => {
                 let m = self.p.media(*id).filter(|m| m.kind != MediaKind::Audio)?;
                 let size = fit((m.info.width as f64, m.info.height as f64), self.frame);
-                let need = Need { clip: c.id, media: *id, source: self.file_time(c, t, m), size: (0.0, 0.0) };
+                let (need, mid) = self.pictures(c, t, m);
                 let alpha = m.info.alpha;
-                (if m.offline { Content::Offline } else { Content::Media { need, alpha } }, size)
+                (if m.offline { Content::Offline } else { Content::Media { need, alpha, mid } }, size)
             }
             Source::Text(text) => {
                 let ends = (c.source_time(c.start), c.source_time(c.end()));
@@ -373,7 +439,8 @@ impl Builder<'_> {
                 pos.1 += a.down * self.frame.1;
                 still &= a.scale == 1.0 && a.down == 0.0;
                 if a.blur > 0.0 {
-                    let v = [a.blur * self.frame.0.min(self.frame.1), 0.0, 0.0, 0.0];
+                    let mut v = [0.0; MOST_PARAMS];
+                    v[0] = a.blur * self.frame.0.min(self.frame.1);
                     effects.push(Fx { kind: EffectKind::Blur, v, color: Color::WHITE, file: None });
                 }
                 (Content::Text { text: Arc::new((**text).clone()), source: src, clip: ends }, (0.0, 0.0))
@@ -390,9 +457,14 @@ impl Builder<'_> {
                 let size = fit((inner.width as f64, inner.height as f64), self.frame);
                 let shown = self.scale * zoom * size.0 / inner.width.max(1) as f64;
                 let last = inner.end() - inner.fps.frame_dur();
-                let at = inner.fps.floor(self.source_frame(c, t).min(last).max(Time::ZERO));
+                let at = self.source_frame(c, t).min(last).max(Time::ZERO);
+                // slowed down with pictures in between, everything in it moves on for every one of them
+                let (step, way) = (self.step.scale(c.speed_at(t)), self.way_of(c));
+                let smooth = way != Between::Nearest && step < inner.fps.frame_dur().scale(SLOW);
+                let at = if smooth { at } else { inner.fps.floor(at) };
+                let step = Some(if smooth { step } else { step.max(inner.fps.frame_dur()) });
                 let deeper = if self.depth < DEEPEST {
-                    build(self.p, *id, at, shown, self.depth + 1)
+                    build(self.p, *id, at, shown, self.depth + 1, Pace { step, way })
                 } else {
                     Scene { background: None, ..Scene::blank(inner.width, inner.height) }
                 };
@@ -419,13 +491,18 @@ impl Builder<'_> {
             turn: get(Prop::Rotation),
             anchor: (part(Prop::AnchorX), -part(Prop::AnchorY)),
         };
+        let shutter = made_blur(c, t);
         let mut l = Layer {
             clip: c.id,
             content,
             size,
             motion,
+            trail: if shutter > 0.0 { self.trail(c, t, shutter) } else { vec![] },
+            shutter: shutter * self.step.scale(c.speed_at(t)).secs(),
             still,
             mask,
+            masks: c.masks.iter().filter(|m| m.on).map(|m| m.now(src)).collect(),
+            mask_effects: c.mask_effects,
             flip: (c.flip_h, c.flip_v),
             opacity,
             blend: c.blend,
@@ -434,14 +511,132 @@ impl Builder<'_> {
             effects,
             time: src.secs(),
         };
-        if let Content::Media { need, .. } = &mut l.content {
+        if let Content::Media { need, mid, .. } = &mut l.content {
             need.size = (size.0 * motion.scale.0 * self.scale, size.1 * motion.scale.1 * self.scale);
+            if let Some(m) = mid {
+                m.next.size = need.size;
+            }
         }
         Some(l)
     }
 
+    /// The places of a clip while the shutter is open for `shutter` frames around t.
+    fn trail(&self, c: &Clip, t: Time, shutter: f64) -> Vec<Motion> {
+        let text = matches!(c.source, Source::Text(_));
+        if !text && c.props.at(Prop::SlowZoom, Time::ZERO) == 0.0 && !c.props.0.values().any(|p| p.animated())
+        {
+            return vec![];
+        }
+        // only its place counts
+        let mut bare = Clip { effects: vec![], backdrop: Backdrop::None, ..c.clone() };
+        bare.props.reset(Prop::MotionBlur);
+        if !text {
+            bare.source = Source::Solid { color: Color::BLACK };
+        }
+        let (first, last) = (c.start.min(t), (c.end() - Time(1)).max(t));
+        let open = self.step.scale(shutter);
+        let at = |i: usize| (t + open.scale(i as f64 / (TRAIL - 1) as f64 - 0.5)).clamp(first, last);
+        let all: Vec<Motion> =
+            (0..TRAIL).filter_map(|i| self.layer(&bare, at(i), true)).map(|l| l.motion).collect();
+        if all.len() == TRAIL && all.iter().any(|m| *m != all[0]) { all } else { vec![] }
+    }
+
+    fn way_of(&self, c: &Clip) -> Between {
+        if c.between == Between::Nearest { self.way } else { c.between }
+    }
+
+    /// The picture of a video at t, and what comes between it and the next one.
+    fn pictures(&self, c: &Clip, t: Time, m: &Media) -> (Need, Option<Mid>) {
+        let source = self.file_time(c, t, m);
+        let mut need = Need { clip: c.id, media: m.id, source, size: (0.0, 0.0), each: false, extra: false };
+        let way = self.way_of(c);
+        let open =
+            if c.blur_of.picture() { c.props.at(Prop::MotionBlur, c.source_time(t)) / 100.0 } else { 0.0 };
+        let wanted = m.kind == MediaKind::Video && (way != Between::Nearest || open > 0.0);
+        let Some(fps) = m.info.fps.filter(|_| wanted) else { return (need, None) };
+        let frame = fps.frame_dur();
+        // pictures of the file from one frame of the timeline to the next
+        let step = self.step.scale(c.speed_at(t)).0 as f64 / frame.0 as f64;
+        let slow = way != Between::Nearest && step < SLOW;
+        if !slow && open <= 0.0 {
+            return (need, None);
+        }
+        // a picture counts from a little before its own time on, as for the decoders
+        let early = Time((frame.0 / 4).min(qedit_core::TICKS / 1000));
+        let last = fps.frame(m.info.dur - frame + early);
+        let mut k = fps.frame(source + early);
+        let mut share = if slow { (source - fps.time(k)).0 as f64 / frame.0 as f64 } else { 0.0 };
+        if share > 1.0 - CLOSE && k < last {
+            (k, share) = (k + 1, 0.0);
+        } else if share < CLOSE || k >= last {
+            share = 0.0;
+        }
+        (need.source, need.each) = (fps.time(k), true);
+        if share == 0.0 && open <= 0.0 {
+            return (need, None);
+        }
+        if k >= last {
+            // there is none after it: how it came to this one says as much
+            if k <= 0 {
+                return (need, None);
+            }
+            (k, share) = (k - 1, 1.0);
+            need.source = fps.time(k);
+        }
+        let next = Need { source: fps.time(k + 1), extra: true, ..need };
+        let way = if slow { way } else { Between::Nearest };
+        // where pictures stay for several frames, the shutter does so for as long
+        let smear = open * if slow { step } else { step.max(1.0) };
+        (need, Some(Mid { next, share, way, smear }))
+    }
+
+    /// Effects that count from the clip's start: how strong they are `into` it.
+    fn now(&self, kind: EffectKind, v: &mut [f64; MOST_PARAMS], into: Time) {
+        let secs = into.secs();
+        match kind {
+            EffectKind::Flash if v[1] > 0.0 => {
+                let (x, fade) = ((secs * v[1] + 1e-6).fract(), v[2] / 100.0);
+                let left = 1.0 - (x - 0.5 * (1.0 - fade)).max(0.0) / fade.max(1e-3);
+                v[0] *= left.clamp(0.0, 1.0).powf(1.5);
+            }
+            EffectKind::Flicker => {
+                // an exposure: mostly a little darker, now and then a jump
+                let at = 46.2 + secs * (3.0 + 15.0 * v[1] / 100.0);
+                let (n, x) = (at.floor(), at.fract());
+                let one = |i: f64| ((i * 127.1 + 11.7).sin() * 43758.547).rem_euclid(1.0);
+                let slow = one(n) + (one(n + 1.0) - one(n)) * x * x * (3.0 - 2.0 * x);
+                let jump = if one(n + 0.5) > 0.8 { -0.5 } else { 0.0 };
+                v[0] *= 0.9 * slow - 0.6 + jump;
+            }
+            EffectKind::ImpactFrame => {
+                let frame = self.s.fps.frame(into);
+                if v[1] >= 1.0 && frame >= v[1].round() as i64 {
+                    v[0] = 0.0;
+                }
+                if v[5] > 0.5 && frame % 2 == 1 {
+                    v[4] = 1.0 - v[4];
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// With fewer pictures a second, each stays for several frames.
+    fn held(&self, c: &Clip, t: Time) -> Time {
+        let few = c.effects.iter().find(|e| e.on && e.kind == EffectKind::FewerPictures);
+        let Some(p) = few.and_then(|e| e.params.first()) else { return t };
+        let rate = p.at(c.source_time(t)).max(0.1);
+        if rate >= self.s.fps.as_f64() {
+            return t;
+        }
+        let one = Time::from_secs(1.0 / rate);
+        let n = ((t - c.start).0 as f64 / one.0 as f64 + 1e-6).floor();
+        c.start + self.s.fps.floor(one.scale(n) + Time(self.s.fps.frame_dur().0 / 100))
+    }
+
     /// Source time of the frame at t; for a reversed clip that of the frame which ends there.
     fn source_frame(&self, c: &Clip, t: Time) -> Time {
+        let t = self.held(c, t);
         c.source_time(if c.reversed { t + self.s.fps.frame_dur() } else { t })
     }
     fn file_time(&self, c: &Clip, t: Time, m: &Media) -> Time {
@@ -453,6 +648,18 @@ impl Builder<'_> {
         let at = if m.info.dur > Time::ZERO { at.min(last) } else { at };
         at.max(Time::ZERO)
     }
+}
+
+/// Fewer pictures of the file than this per frame count as slow motion; a file with 29.97 in a sequence with 30 doesn't.
+const SLOW: f64 = 0.98;
+/// So close to a picture of the file (as a share of the way to the next) that one is shown as it is.
+const CLOSE: f64 = 0.02;
+/// Places in a trail.
+pub(crate) const TRAIL: usize = 8;
+
+/// How long the shutter is open for what is moved in the editor, in frames of the timeline.
+fn made_blur(c: &Clip, t: Time) -> f64 {
+    if c.blur_of.made() { c.props.at(Prop::MotionBlur, c.source_time(t)) / 100.0 } else { 0.0 }
 }
 
 /// How a text differs from its place and look while it comes in or leaves.
@@ -537,6 +744,7 @@ mod tests {
                 mark_in: None,
                 mark_out: None,
                 proxy: None,
+                beats: None,
                 offline: false,
             });
             let mut c = Clip::new(ClipId(p.new_id()), Source::Media { id, stream: 0 }, s(start), s(4.0));
@@ -576,6 +784,23 @@ mod tests {
         assert_eq!(need(&p, 5.0).source, s(7.0));
         // the file ends at 10 s; its last frame stays
         assert_eq!(need(&p, 7.9).source, s(9.96));
+    }
+
+    #[test]
+    fn fewer_pictures_stay_longer() {
+        let (mut p, a, _) = project();
+        let mut e = qedit_core::Effect::new(EffectKind::FewerPictures);
+        e.params[0].value = 10.0;
+        p.seq_mut().clip_mut(a).unwrap().effects.push(e);
+        let need = |p: &Project, frame: i64| {
+            let now = scene(p, p.active, p.seq().fps.time(frame));
+            assert!(matches!(&now.items[..], [Item::Layer(l)] if l.effects.is_empty()));
+            p.seq().fps.frame(now.needs()[0].source) - 25
+        };
+        let shown: Vec<i64> = (0..11).map(|n| need(&p, n)).collect();
+        assert_eq!(shown, [0, 0, 0, 2, 2, 5, 5, 5, 7, 7, 10]);
+        p.seq_mut().clip_mut(a).unwrap().effects[0].params[0].value = 30.0;
+        assert_eq!((need(&p, 1), need(&p, 7)), (1, 7));
     }
 
     #[test]

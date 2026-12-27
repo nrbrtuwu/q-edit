@@ -1,12 +1,12 @@
 //! The effects of the selected clips, one section each, in the order they are applied.
 use super::keys::{self, Num};
 use crate::App;
-use crate::drag::{self, Drag, LookDrag};
+use crate::drag::{self, Drag};
 use crate::icons::Icon;
 use crate::panels::{Panel, effects as library};
 use crate::widgets as w;
 use egui::{Rect, Stroke, Ui};
-use qedit_core::{Clip, ClipId, Effect, EffectKind};
+use qedit_core::{Clip, ClipId, Effect, EffectKind, Preset};
 
 fn each(app: &mut App, ids: &[ClipId], label: &str, f: impl Fn(&mut Clip)) {
     app.ed.edit(label, |p| {
@@ -49,7 +49,8 @@ fn add_menu(app: &mut App, ui: &mut Ui) {
         w::submenu(ui, None, group, |ui| {
             for m in qedit_core::EFFECTS.iter().filter(|x| x.group == m.group) {
                 if w::menu_item(ui, None, m.name) {
-                    let look = LookDrag { name: m.name.into(), props: Default::default(), effects: vec![Effect::new(m.kind)] };
+                    let effects = vec![Effect::new(m.kind)];
+                    let look = Preset { name: m.name.into(), effects, ..Preset::default() };
                     library::apply(app, &look);
                     ui.close();
                 }
@@ -197,7 +198,7 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, ids: &[ClipId]) {
             let effect = lead.effects[i].clone();
             each(app, &ids[1..], "Copy effect", |c| c.effects.push(effect.clone()));
         }
-        Some(Do::Save(i)) => library::save_preset(app, vec![lead.effects[i].clone()]),
+        Some(Do::Save(i)) => library::save_effect(app, &lead, i),
         _ => {}
     }
     // effects, looks and presets dragged here from the library
