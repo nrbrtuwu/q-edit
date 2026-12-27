@@ -125,6 +125,16 @@ fn pictures() {
             q_edit::masks::change(s.app(), (clip, id), "Feather", |m| {
                 m.props.set(Prop::MaskFeather, Time::ZERO, 80.0)
             });
+            s.app().run("mask-follow");
+            for _ in 0..1500 {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                s.run();
+                if s.app().ui.viewer.masks.job.is_none() {
+                    break;
+                }
+            }
+            println!("keyframes: {:?}", s.app().toasts.texts());
+            assert!(mask(&mut s).key_times().count() > 1);
         }
         for _ in 0..60 {
             std::thread::sleep(std::time::Duration::from_millis(10));
