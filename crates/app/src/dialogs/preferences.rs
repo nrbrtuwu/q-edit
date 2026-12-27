@@ -206,6 +206,7 @@ pub fn items() -> Vec<Item> {
                 ("marker_color", "New marker colour", pick(&labels)),
                 ("marker_number", "Number new markers", Check),
                 ("marker_ask", "Name new markers at once", Check),
+                ("smooth_slow", "New slow motion", pick(&qedit_core::Between::ALL)),
             ],
         ),
         (

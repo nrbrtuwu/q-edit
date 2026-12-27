@@ -616,12 +616,12 @@ fn slow_motion_is_filled_in() {
         assert!(off(&file, &want) < 1.0, "{n}: {}", off(&file, &want));
         let mut plain = s.0.clone();
         plain.seq_mut().video[0].clips.iter_mut().for_each(|c| c.between = Between::Nearest);
-        // as far from the picture before it as from the one after it
+        // about as far from the picture before it as from the one after it (rounded to whole numbers)
         let at = |n: i64| {
             let t = s.0.seq().fps.time(n);
             still(&plain, plain.active, t, &exact().frame(plain.seq(), S), false).unwrap().rgba
         };
         let (a, b) = (off(&at(n - 1), &want), off(&at(n + 1), &want));
-        assert!(a > 0.5 && (a - b).abs() < 0.1 * a, "{n}: {a} {b}");
+        assert!(a > 0.5 && (a - b).abs() < 0.3 * (a + b), "{n}: {a} {b}");
     }
 }

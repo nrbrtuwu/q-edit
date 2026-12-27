@@ -14,8 +14,6 @@ use wgpu::{TextureUsages, TextureView};
 
 /// The finest level has at most so many texels: half the size for 1080p, a quarter for 4K.
 const FINEST: u32 = 600_000;
-/// On the processor less has to do.
-const FINEST_SOFTWARE: u32 = 80_000;
 /// More of the picture than this looks different although movement was looked for: it is a cut.
 const CUT: f32 = 0.62;
 /// Texels a tile of the motion blur covers.
@@ -254,10 +252,6 @@ impl Flows {
     }
 }
 
-pub fn knob(name: &str, d: f32) -> f32 {
-    std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(d)
-}
-
 fn target(work: &Work, w: u32, h: u32) -> TextureView {
     let usage = TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING;
     texture_2d(&work.gpu.device, w, h, Rgba16Float, usage).create_view(&Default::default())
@@ -344,9 +338,8 @@ impl<'a> Pass<'a> {
 
 impl Desk {
     fn new(work: &Work, size: (u32, u32)) -> Desk {
-        let most = if work.gpu.software { FINEST_SOFTWARE } else { FINEST };
         let mut part = 1;
-        while (size.0 / part) * (size.1 / part) > most {
+        while (size.0 / part) * (size.1 / part) > FINEST {
             part *= 2;
         }
         let (mut w, mut h) = (size.0.div_ceil(part).max(2), size.1.div_ceil(part).max(2));
@@ -410,20 +403,26 @@ impl Desk {
                 ),
                 Some(c) => {
                     let first = if i == 0 { 0.0 } else { 1.0 };
-                    let n = Numbers::new(size, (c.w, c.h), &[[first, knob("PEN", 0.0008), knob("STAY", 12.0), 0.0]]);
+                    let n = Numbers::new(size, (c.w, c.h), &[[first, 0.0008, 12.0, 0.0]]);
                     Pass::new(Op::Match, &[&l.flow[0]], l.w, rows).run(work, &[&l.features, &c.flow[0]], &n);
                 }
             }
-            let (warps, rounds) = if i == 0 { (knob("W0", 2.0) as i32, knob("R0", 5.0) as i32) } else { (knob("W1", 3.0) as i32, knob("R1", 8.0) as i32) };
+            let (warps, rounds) = if i == 0 { (2, 5) } else { (3, 8) };
             for w in 0..warps {
                 let last = w + 1 == warps;
-                let n = Numbers::new(size, size, &[[knob("GK", 14.0), knob("GF", 0.04), knob("DE", 0.09), knob("DL", 0.05)]]);
+                let n = Numbers::new(size, size, &[[14.0, 0.04, 0.09, 0.05]]);
                 Pass::new(Op::Data, &[&l.data[0], &l.data[1]], l.w, rows).run(
                     work,
                     &[&l.features, &l.flow[0]],
                     &n,
                 );
-                let turns = [0.0, 1.0].map(|turn| Numbers::new(size, size, &[[if last { knob("A1", 0.12) } else { knob("A0", 0.12) }, knob("OM", 1.6), turn, if last { knob("E1", 0.01) } else { knob("E0", 0.01) }]]));
+                let turns = [0.0, 1.0].map(|turn| {
+                    Numbers::new(
+                        size,
+                        size,
+                        &[[if last { 0.12 } else { 0.3 }, 1.6, turn, if last { 0.01 } else { 1.0 }]],
+                    )
+                });
                 let mut now = 0;
                 for _ in 0..rounds {
                     for n in &turns {
@@ -443,7 +442,11 @@ impl Desk {
         }
         let field = target(work, top.w, 2 * top.h);
         let size = (top.w, top.h);
-        Pass::new(Op::Keep, &[&field], top.w, 2 * top.h).run(work, &[&top.flow[0]], &Numbers::new(size, size, &[]));
+        Pass::new(Op::Keep, &[&field], top.w, 2 * top.h).run(
+            work,
+            &[&top.flow[0]],
+            &Numbers::new(size, size, &[]),
+        );
         let (mut mean, mut at) = (field.clone(), (top.w, 2 * top.h));
         let mut areas = field.clone();
         while at != (1, 1) {
@@ -462,7 +465,7 @@ impl Desk {
     fn at(&self, work: &mut Work, f: &Flow, share: f32) {
         let (w, h) = f.size;
         // how far the pieces are apart
-        let g = if work.gpu.software { 4 } else { 2 };
+        let g = 2;
         let (across, down) = (w.div_ceil(g), h.div_ceil(g));
         let n = Numbers::new(f.size, f.size, &[[share, g as f32, across as f32, down as f32]]);
         Pass::new(Op::Under, &[&self.mid[0]], w, h).run(work, &[&f.field], &n);
@@ -522,10 +525,13 @@ impl Renderer {
             tex.extend((0..3).map(|i| side.get(i).unwrap_or(&blank)));
         }
         let share = mid.share as f32;
+        // without a graphics card it would take seconds
+        let slow = self.work.gpu.software;
+        let (way, smear) = if slow { (Between::Blend, 0.0) } else { (mid.way, mid.smear) };
         let mut out = self.work.canvas(w, h);
         self.work.ready(&mut out);
         let to = out.view();
-        if mid.way == Between::Blend && mid.smear <= 0.0 {
+        if way != Between::Motion && smear <= 0.0 {
             let n = Numbers::new((w, h), (w, h), &[[share, f32::from(yuv), 0.0, 0.0]]);
             Pass::new(Op::Fade, &[&to], w, h).run(&mut self.work, &tex, &n);
             return Some(out);
@@ -545,12 +551,12 @@ impl Renderer {
             .or_insert_with(|| desk.flow(&mut self.work, &a_views, &b_views, yuv));
         flow.used = tick;
         desk.at(&mut self.work, flow, share);
-        let op = if mid.way == Between::Motion { Op::Between } else { Op::Fade };
-        let n = Numbers::new((w, h), flow.size, &[[share, f32::from(yuv), CUT, knob("DEBUG", 0.0)]]);
+        let op = if way == Between::Motion { Op::Between } else { Op::Fade };
+        let n = Numbers::new((w, h), flow.size, &[[share, f32::from(yuv), CUT, 0.0]]);
         tex.extend([&desk.mid[1], &flow.field, &flow.mean, &flow.areas]);
         Pass::new(op, &[&to], w, h).run(&mut self.work, &tex, &n);
-        if mid.smear > 0.0 {
-            out = desk.smear(&mut self.work, out, flow, mid.smear as f32 / 2.0);
+        if smear > 0.0 {
+            out = desk.smear(&mut self.work, out, flow, smear as f32 / 2.0);
         }
         Some(out)
     }

@@ -493,7 +493,7 @@ pub enum Between {
 
 impl Between {
     pub const ALL: [(Between, &str); 3] =
-        [(Between::Nearest, "Off"), (Between::Blend, "Blend"), (Between::Motion, "Motion")];
+        [(Between::Nearest, "Off"), (Between::Blend, "Blend"), (Between::Motion, "Optical flow")];
 }
 
 /// The movement that motion blur is made of.

@@ -588,17 +588,6 @@ fn fs_between(@builtin(position) f: vec4f) -> @location(0) vec4f {
     let s = u.p[0].x;
     let k = u.size / u.base;
     let mean = textureLoad(t8, vec2i(0), 0);
-    //DEBUG
-    if u.p[0].w > 0.5 {
-        let q = x / k;
-        let mode = i32(u.p[0].w);
-        var c = vec4f(0.0);
-        if mode == 1 { c = tap(t6, q, u.base); }
-        if mode == 2 { c = read(t7, q, 0.0, u.base); }
-        if mode == 3 { c = read(t7, q, 1.0, u.base); }
-        return vec4f(0.5 + c.x * 0.006, 0.5 + c.y * 0.006, c.z, 1.0);
-    }
-    //END
     // two pictures that have nothing to do with each other: a cut
     if mean.w > u.p[0].z {
         return select(colour1(x), colour0(x), vec4<bool>(s < 0.5));

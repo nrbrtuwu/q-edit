@@ -3,7 +3,7 @@
 //! [`Settings`] are choices made on purpose: settings3.json, shown in the preferences window. [`Memory`] is what q-edit
 //! keeps between two runs without being asked: state3.json, with recent projects, the window's place and layouts.
 //! Resetting the settings leaves the memory alone.
-use qedit_core::{Color, Label, TransitionKind, paths};
+use qedit_core::{Between, Color, Label, TransitionKind, paths};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -269,6 +269,9 @@ settings! {
         marker_number: bool = false;
         /// Ask for name and note as soon as a marker is added.
         marker_ask: bool = false;
+        /// What clips get when you make them slower than normal. Blend fades from picture to picture, optical flow follows
+        /// what moves. It can be changed for each clip in the inspector.
+        smooth_slow: Between = Between::Nearest;
     }
     /// The preview.
     playback Playback {
