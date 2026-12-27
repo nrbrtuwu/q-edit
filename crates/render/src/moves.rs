@@ -129,6 +129,18 @@ impl Renderer {
             }
             K::Ink => {
                 set(12.0, right, zero, zero);
+                // where the drops fall, and how late
+                let drops = [
+                    [-0.28, 0.06, 0.0],
+                    [0.24, 0.20, 0.05],
+                    [0.05, -0.33, 0.10],
+                    [0.36, -0.24, 0.16],
+                    [-0.38, -0.30, 0.20],
+                    [-0.16, 0.38, 0.24],
+                ];
+                for (p, d) in n.p[4..].iter_mut().zip(drops) {
+                    *p = [d[0], d[1], d[2], 0.0];
+                }
                 Fine::None
             }
             K::FilmBurn => {
@@ -140,6 +152,16 @@ impl Renderer {
                 Fine::None
             }
         };
+        let of = match kind {
+            K::ShakeCut | K::Stretch | K::Elastic => Pipe::Pull,
+            K::Flip => Pipe::Card,
+            K::Cube => Pipe::Cube,
+            K::Shutter | K::Flash | K::RgbSplit => Pipe::Cover,
+            K::LumaFade => Pipe::Melt,
+            K::Ink => Pipe::Ink,
+            K::FilmBurn => Pipe::Burnt,
+            _ => Pipe::Move,
+        };
         let views = [sides[0].view(), sides[1].view()];
         let views = [&views[0], &views[1]];
         let least = 0.75;
@@ -149,10 +171,10 @@ impl Renderer {
                 (Pipe::Zoom, [w / 2.0, h / 2.0, (-k / 16.0).exp2(), 16.0])
             }
             Fine::Turn(a) if a * w.max(h) > least => (Pipe::Turn, [w / 2.0, h / 2.0, a / 16.0, 16.0]),
-            _ => return self.work.pass(Pipe::Move, to, &views, &n),
+            _ => return self.work.pass(of, to, &views, &n),
         };
         let mut c = self.work.canvas(to.w, to.h);
-        self.work.pass(Pipe::Move, &mut c, &views, &n);
+        self.work.pass(of, &mut c, &views, &n);
         let c = self.step(pipe, c, &[], 0.0, &[v]);
         self.over(&c, 1.0, to);
         self.work.give(c);

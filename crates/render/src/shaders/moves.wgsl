@@ -7,7 +7,8 @@ fn mixed(a: vec4f, b: vec4f, m: f32) -> vec4f {
 
 // 0 below, 1 above, soft in between, and exactly 0 at p = 0 and 1 at p = 1; `at` goes from 0 to 1
 fn reached(p: f32, at: f32, soft: f32) -> f32 {
-    return smoothstep(0.0, 1.0, (p * (1.0 + soft) - clamp(at, 0.0, 1.0)) / soft);
+    let x = clamp((p * (1.0 + soft) - clamp(at, 0.0, 1.0)) / soft, 0.0, 1.0);
+    return x * x * (3.0 - 2.0 * x);
 }
 
 // A picture that is turned about the vertical axis in the middle, `far` away: where in it one looks at from s (counted
@@ -20,6 +21,8 @@ fn turned(s: vec2f, c: f32, n: f32, far: f32) -> vec3f {
     let k = far * c / below;
     return vec3f(far * s.x / below, k * s.y, max(k, 0.0));
 }
+
+// Several programs, as Direct3D's compiler gives up on one with all of them.
 
 @fragment
 fn fs_move(@builtin(position) f: vec4f) -> @location(0) vec4f {
@@ -71,6 +74,26 @@ fn fs_move(@builtin(position) f: vec4f) -> @location(0) vec4f {
             }
             return sum / f32(N);
         }
+        default: {
+            return mixed(shot(false, x, 0.0), shot(true, x, 0.0), p);
+        }
+    }
+}
+
+@fragment
+fn fs_pull(@builtin(position) f: vec4f) -> @location(0) vec4f {
+    let x = f.xy;
+    let p = u.p[0].x;
+    let way = u.p[0].zw;
+    let v = u.p[2];
+    let size = u.size;
+    let mid = size * 0.5;
+    let full = u.p[1].xy;
+    const N = 16;
+    var sum = vec4f(0.0);
+    // the cut itself is hidden where everything is fastest
+    let m = smoothstep(0.4, 0.6, p);
+    switch u32(u.p[0].y) {
         case 3u: {   // shaking, with a hard cut: from p[2] to p[3], turn, offset, closer
             let next = p >= 0.5;
             let own = select(full.x, full.y, next);
@@ -105,6 +128,26 @@ fn fs_move(@builtin(position) f: vec4f) -> @location(0) vec4f {
             }
             return sum / f32(N);
         }
+        default: {
+            return mixed(shot(false, x, 0.0), shot(true, x, 0.0), p);
+        }
+    }
+}
+
+@fragment
+fn fs_card(@builtin(position) f: vec4f) -> @location(0) vec4f {
+    let x = f.xy;
+    let p = u.p[0].x;
+    let way = u.p[0].zw;
+    let v = u.p[2];
+    let size = u.size;
+    let mid = size * 0.5;
+    let full = u.p[1].xy;
+    const N = 16;
+    var sum = vec4f(0.0);
+    // the cut itself is hidden where everything is fastest
+    let m = smoothstep(0.4, 0.6, p);
+    switch u32(u.p[0].y) {
         case 6u: {   // a card is turned over: v = turn, blur, how far away, 1 = in the middle of it
             for (var i = 0; i < N; i++) {
                 let o = vec2f(f32(i % 4) - 1.5, f32(i / 4) - 1.5) * 0.25 * min(v.w * 8.0, 1.0);
@@ -120,6 +163,26 @@ fn fs_move(@builtin(position) f: vec4f) -> @location(0) vec4f {
             }
             return sum / f32(N);
         }
+        default: {
+            return mixed(shot(false, x, 0.0), shot(true, x, 0.0), p);
+        }
+    }
+}
+
+@fragment
+fn fs_cube(@builtin(position) f: vec4f) -> @location(0) vec4f {
+    let x = f.xy;
+    let p = u.p[0].x;
+    let way = u.p[0].zw;
+    let v = u.p[2];
+    let size = u.size;
+    let mid = size * 0.5;
+    let full = u.p[1].xy;
+    const N = 16;
+    var sum = vec4f(0.0);
+    // the cut itself is hidden where everything is fastest
+    let m = smoothstep(0.4, 0.6, p);
+    switch u32(u.p[0].y) {
         case 7u: {   // a cube turns to its next side: the same numbers, and how much closer
             let h = size.x * 0.5;
             for (var i = 0; i < N; i++) {
@@ -146,6 +209,26 @@ fn fs_move(@builtin(position) f: vec4f) -> @location(0) vec4f {
             }
             return sum / f32(N);
         }
+        default: {
+            return mixed(shot(false, x, 0.0), shot(true, x, 0.0), p);
+        }
+    }
+}
+
+@fragment
+fn fs_cover(@builtin(position) f: vec4f) -> @location(0) vec4f {
+    let x = f.xy;
+    let p = u.p[0].x;
+    let way = u.p[0].zw;
+    let v = u.p[2];
+    let size = u.size;
+    let mid = size * 0.5;
+    let full = u.p[1].xy;
+    const N = 16;
+    var sum = vec4f(0.0);
+    // the cut itself is hidden where everything is fastest
+    let m = smoothstep(0.4, 0.6, p);
+    switch u32(u.p[0].y) {
         case 8u: {   // stripes slide in from above and below, one after the other
             const STRIPES = 7.0;
             let i = min(floor(x.x / size.x * STRIPES), STRIPES - 1.0);
@@ -178,26 +261,68 @@ fn fs_move(@builtin(position) f: vec4f) -> @location(0) vec4f {
                 let part = smoothstep(0.0, 1.0, clamp((p - 0.15 * f32(i)) / 0.7, 0.0, 1.0));
                 let at = q + o * (f32(i) - 1.0);
                 let s = mixed(shot(false, at, full.x), shot(true, at, full.y), part);
-                c[i] = s[i];
-                c.a = max(c.a, s.a);
+                // not c[i]: Direct3D's compiler gives up on that
+                let one = vec3f(vec3<i32>(0, 1, 2) == vec3<i32>(i));
+                c = vec4f(c.rgb + s.rgb * one, max(c.a, s.a));
             }
             return c;
         }
+        default: {
+            return mixed(shot(false, x, 0.0), shot(true, x, 0.0), p);
+        }
+    }
+}
+
+@fragment
+fn fs_melt(@builtin(position) f: vec4f) -> @location(0) vec4f {
+    let x = f.xy;
+    let p = u.p[0].x;
+    let way = u.p[0].zw;
+    let v = u.p[2];
+    let size = u.size;
+    let mid = size * 0.5;
+    let full = u.p[1].xy;
+    const N = 16;
+    var sum = vec4f(0.0);
+    // the cut itself is hidden where everything is fastest
+    let m = smoothstep(0.4, 0.6, p);
+    switch u32(u.p[0].y) {
         case 11u: {   // the bright parts of the next picture come first
             let a = shot(false, x, 0.0);
             let b = shot(true, x, 0.0);
             return mixed(a, b, reached(p, 1.0 - luma(b.rgb), 0.35));
         }
+        default: {
+            return mixed(shot(false, x, 0.0), shot(true, x, 0.0), p);
+        }
+    }
+}
+
+// When a drop reaches q: its place and how late it falls.
+fn inked(q: vec2f, size: vec2f, one: vec4f) -> f32 {
+    return length(q - one.xy * size) * 1.15 + one.z;
+}
+
+@fragment
+fn fs_ink(@builtin(position) f: vec4f) -> @location(0) vec4f {
+    let x = f.xy;
+    let p = u.p[0].x;
+    let way = u.p[0].zw;
+    let v = u.p[2];
+    let size = u.size;
+    let mid = size * 0.5;
+    let full = u.p[1].xy;
+    const N = 16;
+    var sum = vec4f(0.0);
+    // the cut itself is hidden where everything is fastest
+    let m = smoothstep(0.4, 0.6, p);
+    switch u32(u.p[0].y) {
         case 12u: {   // drops of ink that spread
             let short = min(size.x, size.y);
             let q = (x - mid) / short;
-            let edge = clouds(vec3f(q * 4.0, 3.0)) + 0.35 * clouds(vec3f(q * 13.0, 9.0));
-            var at = 9.0;
-            for (var i = 0; i < 6; i++) {
-                let r = rand(i, 4, 21);
-                let drop_ = (r.xy - 0.5) * size / short * 0.9;
-                at = min(at, length(q - drop_) * 1.15 + 0.3 * r.z * step(0.5, f32(i)));
-            }
+            let edge = clouds(vec3f(q * 4.0, 3.0 + p * 0.4)) + 0.35 * clouds(vec3f(q * 13.0, 9.0 + p));
+            let s = size / short;
+            let at = min(min(inked(q, s, u.p[4]), inked(q, s, u.p[5])), min(min(inked(q, s, u.p[6]), inked(q, s, u.p[7])), min(inked(q, s, u.p[8]), inked(q, s, u.p[9]))));
             let far = clamp(at * 0.72 + (edge - 0.62) * 0.5 + 0.06, 0.0, 1.0);
             let k = reached(p, far, 0.055);
             let rim = reached(p, far, 0.2);
@@ -208,6 +333,26 @@ fn fs_move(@builtin(position) f: vec4f) -> @location(0) vec4f {
             let dark = 1.0 - 0.55 * 4.0 * rim * (1.0 - rim) * (1.0 - 0.6 * k) * min(p * 12.0, 1.0);
             return vec4f(c.rgb * dark, c.a);
         }
+        default: {
+            return mixed(shot(false, x, 0.0), shot(true, x, 0.0), p);
+        }
+    }
+}
+
+@fragment
+fn fs_burnt(@builtin(position) f: vec4f) -> @location(0) vec4f {
+    let x = f.xy;
+    let p = u.p[0].x;
+    let way = u.p[0].zw;
+    let v = u.p[2];
+    let size = u.size;
+    let mid = size * 0.5;
+    let full = u.p[1].xy;
+    const N = 16;
+    var sum = vec4f(0.0);
+    // the cut itself is hidden where everything is fastest
+    let m = smoothstep(0.4, 0.6, p);
+    switch u32(u.p[0].y) {
         case 13u: {   // the film burns through, from one side
             let short = min(size.x, size.y);
             let q = (x - mid) / short;
@@ -218,7 +363,7 @@ fn fs_move(@builtin(position) f: vec4f) -> @location(0) vec4f {
             let a = shot(false, x, 0.0);
             let b = shot(true, x, 0.0);
             let c = mixed(a, b, k);
-            let warm = 1.25 * exp(-pow(far / select(0.10, 0.20, far < 0.0), 2.0)) * smoothstep(0.0, 0.12, p) * smoothstep(0.0, 0.18, 1.0 - p);
+            let warm = 1.25 * bell(far / select(0.10, 0.20, far < 0.0)) * smoothstep(0.0, 0.12, p) * smoothstep(0.0, 0.18, 1.0 - p);
             let l = hot(warm, vec3f(1.0, 0.42, 0.1));
             let top = max(c.a, clamp(warm, 0.0, 1.0));
             let under = c.rgb * (1.0 - 0.6 * clamp(warm, 0.0, 1.0));

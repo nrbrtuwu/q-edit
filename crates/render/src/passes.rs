@@ -81,6 +81,13 @@ pipes! {
     Flood Edits "fs_flood" Rgba16Float false;
     Sticker Edits "fs_sticker" Rgba16Float false;
     Move Moves "fs_move" Rgba16Float true;
+    Pull Moves "fs_pull" Rgba16Float true;
+    Card Moves "fs_card" Rgba16Float true;
+    Cube Moves "fs_cube" Rgba16Float true;
+    Cover Moves "fs_cover" Rgba16Float true;
+    Melt Moves "fs_melt" Rgba16Float true;
+    Ink Moves "fs_ink" Rgba16Float true;
+    Burnt Moves "fs_burnt" Rgba16Float true;
 }
 
 /// All shaders of a graphics card, each compiled when first used.

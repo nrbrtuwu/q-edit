@@ -182,7 +182,7 @@ fn fs_vhs(@builtin(position) f: vec4f) -> @location(0) vec4f {
     var dx = wobble * px * (2.6 * sin(y * 9.0 + u.time * 2.7) + 1.2 * sin(y * 47.0 - u.time * 7.0) + 1.6 * (rand(row, now, 1).x - 0.5));
     // a disturbed band that wanders down, and the torn lines at the bottom
     let at = fract(u.time * 0.13 + 0.35) * 1.4 - 0.2;
-    let band = track * exp(-pow((y - at) / 0.035, 2.0));
+    let band = track * bell((y - at) / 0.035);
     let low = track * smoothstep(0.972, 0.985, y);
     dx += band * (rand(row / 2, now, 2).x - 0.25) * 60.0 * px + low * (28.0 + 26.0 * rand(row, now, 3).x + 200.0 * (y - 0.972)) * px;
     // every now and then everything jumps
