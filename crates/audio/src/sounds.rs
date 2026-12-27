@@ -276,8 +276,8 @@ fn finish(mut x: Vec<Frame>) -> Vec<Frame> {
     }
     let n = x.len();
     let (start, stop) = (len(0.0008).min(n / 4), len(0.012).min(n / 3));
-    for i in 0..start {
-        x[i] = x[i].map(|v| v * i as f32 / start as f32);
+    for (i, s) in x.iter_mut().take(start).enumerate() {
+        *s = s.map(|v| v * i as f32 / start as f32);
     }
     for i in 0..stop {
         let g = i as f32 / stop as f32;

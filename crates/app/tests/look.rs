@@ -113,7 +113,6 @@ fn sound_style(s: &mut Stage) {
     app.sel.clips.only(id.expect("a sound"));
     app.run("sound-slowed-reverb");
     s.run();
-    s.click("Audio");
 }
 
 const ATLAS: &[Shot] = &[
